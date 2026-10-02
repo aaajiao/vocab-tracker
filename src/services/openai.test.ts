@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { parseJSONResponse, getAIContent, detectAndAnalyze, sanitizeCategory } from './openai';
+import { parseJSONResponse, getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './openai';
+import type { Word } from '../types';
 
 describe('parseJSONResponse', () => {
     it('parses raw JSON without code fences', () => {
@@ -30,7 +31,7 @@ describe('parseJSONResponse', () => {
     });
 });
 
-describe('callOpenAI request body (via getAIContent)', () => {
+describe('callOpenAI request body', () => {
     let fetchSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(() => {
@@ -45,17 +46,56 @@ describe('callOpenAI request body (via getAIContent)', () => {
         fetchSpy.mockRestore();
     });
 
-    it('sends model "gpt-4.1" and uses max_tokens (NOT max_completion_tokens)', async () => {
+    it('sends model "gpt-6-luna" with reasoning disabled and the translation token limit', async () => {
         await getAIContent('hello', 'en', 'sk-test-key');
 
         expect(fetchSpy).toHaveBeenCalledOnce();
         const [, init] = fetchSpy.mock.calls[0];
         const body = JSON.parse(init!.body as string);
 
-        expect(body.model).toBe('gpt-4.1');
-        expect(body.max_tokens).toBeTypeOf('number');
-        expect(body.max_completion_tokens).toBeUndefined();
-        expect(body.reasoning_effort).toBeUndefined();
+        expect(body.model).toBe('gpt-6-luna');
+        expect(body.max_completion_tokens).toBe(2048);
+        expect(body.max_tokens).toBeUndefined();
+        expect(body.reasoning_effort).toBe('none');
+    });
+
+    const word: Word = {
+        id: 'test-word', word: 'hello', meaning: '你好', language: 'en',
+        example: 'Hello, friend!', exampleCn: '你好，朋友！', category: 'daily',
+        date: '2026-10-02', timestamp: 0
+    };
+
+    it.each([
+        {
+            operation: 'example regeneration', limit: 1024,
+            invoke: () => regenerateExample(word.word, word.meaning, word.language, 'sk-test-key'),
+            content: { example: 'Hello, everyone!', exampleCn: '大家好！' }
+        },
+        {
+            operation: 'combined sentence generation', limit: 2048,
+            invoke: () => generateCombinedSentence([word], word.language, 'sk-test-key'),
+            content: { scene: '日常对话', sentence: 'Hello, everyone!', sentenceCn: '大家好！' }
+        },
+        {
+            operation: 'vocabulary expansion', limit: 4096,
+            invoke: () => generateVocabularyExpansion(word, 'sk-test-key'),
+            content: { theme: '打招呼', expansions: [{ word: 'greet', meaning: '问候', sentence: 'Say hello to greet a friend.', sentenceCn: '说你好来问候朋友。', relationType: 'related' }] }
+        }
+    ])('preserves the $limit token limit and response for $operation', async ({ limit, invoke, content }) => {
+        fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(content) } }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+        expect(await invoke()).toEqual(content);
+        expect(fetchSpy).toHaveBeenCalledOnce();
+        const [url, init] = fetchSpy.mock.calls[0];
+        const body = JSON.parse(init!.body as string);
+
+        expect(url).toBe('/api/openai/v1/chat/completions');
+        expect(body.model).toBe('gpt-6-luna');
+        expect(body.max_completion_tokens).toBe(limit);
+        expect(body.max_tokens).toBeUndefined();
+        expect(body.reasoning_effort).toBe('none');
     });
 
     it('sends Authorization header with bearer token', async () => {
@@ -99,7 +139,7 @@ describe('detectAndAnalyze', () => {
         fetchSpy?.mockRestore();
     });
 
-    it('sends model "gpt-4.1" with max_tokens 2048 and a system prompt', async () => {
+    it('sends model "gpt-6-luna" with reasoning disabled, 2048 completion tokens and a system prompt', async () => {
         fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
             mockContent('{"inputType":"word","language":"en","translation":"你好","example":"hi","exampleCn":"你好","category":"daily","etymology":"none"}')
         );
@@ -110,10 +150,10 @@ describe('detectAndAnalyze', () => {
         const [, init] = fetchSpy.mock.calls[0];
         const body = JSON.parse(init!.body as string);
 
-        expect(body.model).toBe('gpt-4.1');
-        expect(body.max_tokens).toBe(2048);
-        expect(body.max_completion_tokens).toBeUndefined();
-        expect(body.reasoning_effort).toBeUndefined();
+        expect(body.model).toBe('gpt-6-luna');
+        expect(body.max_completion_tokens).toBe(2048);
+        expect(body.max_tokens).toBeUndefined();
+        expect(body.reasoning_effort).toBe('none');
         expect(body.messages[0].role).toBe('system');
         expect(body.messages[1].content).toContain('hello');
     });

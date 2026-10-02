@@ -5,11 +5,11 @@ A multi-language vocabulary learning app powered by AI. Enter a word and get Chi
 ![React](https://img.shields.io/badge/React-19.3-61DAFB?logo=react)
 ![Vite](https://img.shields.io/badge/Vite-8.3-646CFF?logo=vite)
 ![Tailwind](https://img.shields.io/badge/Tailwind_CSS-4.3-38B2AC?logo=tailwind-css)
-![OpenAI](https://img.shields.io/badge/OpenAI-GPT--4.1-412991?logo=openai)
+![OpenAI](https://img.shields.io/badge/OpenAI-GPT--6--Luna-412991?logo=openai)
 
 ## Features
 
-- **AI Translation** — Automatic Chinese translations via OpenAI gpt-4.1
+- **AI Translation** — Automatic Chinese translations via OpenAI gpt-6-luna
 - **Contextual Examples** — Sentences generated based on word context (Daily / Professional / Formal)
 - **Etymology Analysis** — Word origin breakdowns (Latin, Greek, etc.) with collapsible UI
 - **Combined Sentences** — AI creates sentences using multiple saved words to reinforce memory
@@ -79,7 +79,7 @@ Push to your Git repository. Vercel will auto-detect Vite and deploy. Configure 
 
 - **Frontend**: React 19, Vite 8, Tailwind CSS 4
 - **Backend / Storage**: Supabase (Auth + Postgres)
-- **AI**: OpenAI gpt-4.1 (translation & examples), OpenAI gpt-4o-mini-tts (audio)
+- **AI**: OpenAI gpt-6-luna with reasoning disabled (translation & examples), OpenAI gpt-realtime-2.1-mini with the marin voice (audio)
 - **Tooling / Runtime**: Bun 1.4.2, TypeScript 7 with TypeScript 6 API compatibility; Vercel functions run on Node.js 24. See [toolchain and local-network setup](docs/toolchain.md).
 
 ## Project Structure
@@ -98,6 +98,12 @@ src/
 ```
 
 Other top-level files: `CLAUDE.md` (agent dev guide), `SUPABASE_SETUP.md`, `schema.sql` (canonical DB schema), `migrations/` (one-shot SQL migrations), `vite.config.ts`, `package.json`, `bun.lock`.
+
+### AI model migration
+
+Text generation uses Chat Completions with `max_completion_tokens` and explicit `reasoning_effort: "none"`. Speech generation obtains a short-lived Realtime credential through the existing OpenAI proxy, connects directly to OpenAI over WebSocket, and converts completed PCM output into cached WAV clips. It uses text input only and does not request microphone access. Existing audio caches remain playable; new clips use `marin` at speed `0.9`, with explicit Standard German or General American pronunciation and complete word endings. Interrupted requests are cancelled, temporary errors are retried once, and failed generation falls back to browser speech.
+
+The [October 1, 2026 deprecation notice](https://developers.openai.com/api/docs/deprecations#2026-10-01-text-to-speech-models) retires the old GPT-4o Mini TTS snapshots on January 6, 2027 and recommends `gpt-realtime-2.1-mini`. See the [Realtime guide](https://developers.openai.com/api/docs/guides/realtime-conversations) and [GPT-6 migration guidance](https://developers.openai.com/api/docs/guides/latest-model#migration-quickstart).
 
 ## Supabase Setup
 

@@ -38,30 +38,53 @@ vi.mock('./audioCache', async (importOriginal) => {
     };
 });
 
+vi.mock('./realtimeSpeech', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./realtimeSpeech')>();
+    return { ...actual, generateSpeech: vi.fn() };
+});
+
+import { getCachedAudio, setCachedAudio, generateCacheKey } from './audioCache';
+import { generateSpeech, SpeechGenerationError } from './realtimeSpeech';
 import { speakWord } from './tts';
 
 // 冲刷 microtask + macrotask 队列，让 speakWord 内部的 await 链推进到下一个稳定点
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 let originalCreateObjectURL: typeof URL.createObjectURL;
+const browserSpeak = vi.fn();
+
+class MockSpeechSynthesisUtterance {
+    lang = '';
+    rate = 1;
+    constructor(public text: string) {}
+}
 
 beforeEach(() => {
     MockAudio.instances = [];
+    vi.mocked(getCachedAudio).mockReset().mockResolvedValue(new Blob(['cached audio']));
+    vi.mocked(setCachedAudio).mockReset().mockResolvedValue(undefined);
+    vi.mocked(generateSpeech).mockReset();
+    browserSpeak.mockReset();
     vi.stubGlobal('Audio', MockAudio as unknown as typeof Audio);
+    vi.stubGlobal('speechSynthesis', { cancel: vi.fn(), speak: browserSpeak });
+    vi.stubGlobal('SpeechSynthesisUtterance', MockSpeechSynthesisUtterance);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     originalCreateObjectURL = URL.createObjectURL;
     URL.createObjectURL = vi.fn(() => 'blob:mock-url') as unknown as typeof URL.createObjectURL;
 });
 
 afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     URL.createObjectURL = originalCreateObjectURL;
+    vi.restoreAllMocks();
     vi.clearAllMocks();
 });
 
 describe('speakWord 播放打断（B8：避免叠音 / 旧播放不清新指示）', () => {
     it('正常播放结束后清除 speakingId', async () => {
         const setSpeakingId = vi.fn();
-        const p = speakWord('hello', 'en', setSpeakingId, 'word-1', '');
+        const p = speakWord('cached completion', 'en', setSpeakingId, 'word-1', '');
         await flush();
 
         expect(MockAudio.instances).toHaveLength(1);
@@ -76,13 +99,13 @@ describe('speakWord 播放打断（B8：避免叠音 / 旧播放不清新指示�
 
     it('新播放开始时暂停并归零上一段音频，避免叠音', async () => {
         const setSpeakingId = vi.fn();
-        const p1 = speakWord('hello', 'en', setSpeakingId, 'word-1', '');
+        const p1 = speakWord('cached interruption first', 'en', setSpeakingId, 'word-1', '');
         await flush();
         const audio1 = MockAudio.instances[0];
         expect(audio1.paused).toBe(false);
 
         // 第二次调用应在开始时同步打断第一段
-        const p2 = speakWord('world', 'en', setSpeakingId, 'word-2', '');
+        const p2 = speakWord('cached interruption second', 'en', setSpeakingId, 'word-2', '');
         expect(audio1.pause).toHaveBeenCalledTimes(1);
         expect(audio1.currentTime).toBe(0);
 
@@ -102,11 +125,11 @@ describe('speakWord 播放打断（B8：避免叠音 / 旧播放不清新指示�
 
     it('旧音频即便随后触发 onended 也不会清掉新播放的 speakingId', async () => {
         const setSpeakingId = vi.fn();
-        const p1 = speakWord('hello', 'en', setSpeakingId, 'word-1', '');
+        const p1 = speakWord('cached late event first', 'en', setSpeakingId, 'word-1', '');
         await flush();
         const audio1 = MockAudio.instances[0];
 
-        const p2 = speakWord('world', 'en', setSpeakingId, 'word-2', '');
+        const p2 = speakWord('cached late event second', 'en', setSpeakingId, 'word-2', '');
         await flush();
 
         // 打断后旧 Audio 的 onended 已被清空（handler 置 null），迟到的结束事件不应生效
@@ -119,6 +142,117 @@ describe('speakWord 播放打断（B8：避免叠音 / 旧播放不清新指示�
 
         MockAudio.instances[1].end();
         await p2;
+        expect(setSpeakingId).toHaveBeenLastCalledWith(null);
+    });
+});
+
+describe('speakWord Realtime 生成与回退', () => {
+    it('缓存未命中时生成 WAV，保存缓存并等待播放结束后清除指示', async () => {
+        const text = 'Guten Morgen, neue Stimme.';
+        const cacheKey = generateCacheKey('de', text);
+        const wav = new Blob(['RIFF complete audio'], { type: 'audio/wav' });
+        vi.mocked(getCachedAudio).mockResolvedValue(null);
+        vi.mocked(generateSpeech).mockResolvedValue(wav);
+        const setSpeakingId = vi.fn();
+        const onCacheUpdate = vi.fn();
+
+        const playback = speakWord(text, 'de', setSpeakingId, 'generated-word', 'test-api-key', onCacheUpdate);
+        await flush();
+
+        expect(generateSpeech).toHaveBeenCalledExactlyOnceWith(text, 'de', 'test-api-key', expect.any(AbortSignal));
+        expect(setCachedAudio).toHaveBeenCalledExactlyOnceWith(cacheKey, wav);
+        expect(URL.createObjectURL).toHaveBeenCalledExactlyOnceWith(wav);
+        expect(onCacheUpdate).toHaveBeenCalledExactlyOnceWith(cacheKey);
+        expect(MockAudio.instances).toHaveLength(1);
+        expect(MockAudio.instances[0].play).toHaveBeenCalledOnce();
+        expect(setSpeakingId).toHaveBeenLastCalledWith('generated-word');
+        expect(browserSpeak).not.toHaveBeenCalled();
+
+        MockAudio.instances[0].end();
+        await playback;
+        expect(setSpeakingId).toHaveBeenLastCalledWith(null);
+    });
+
+    it('永久生成错误立即使用浏览器朗读，不重试也不写缓存', async () => {
+        const text = 'Diese Stimme ist nicht verfügbar.';
+        vi.mocked(getCachedAudio).mockResolvedValue(null);
+        vi.mocked(generateSpeech).mockRejectedValue(new SpeechGenerationError('Access denied', false));
+        const setSpeakingId = vi.fn();
+        const onCacheUpdate = vi.fn();
+
+        await speakWord(text, 'de', setSpeakingId, 'fallback-word', 'test-api-key', onCacheUpdate);
+
+        expect(generateSpeech).toHaveBeenCalledOnce();
+        expect(setCachedAudio).not.toHaveBeenCalled();
+        expect(onCacheUpdate).not.toHaveBeenCalled();
+        expect(MockAudio.instances).toHaveLength(0);
+        expect(browserSpeak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text, lang: 'de-DE', rate: 0.85 }));
+        expect(setSpeakingId).toHaveBeenLastCalledWith(null);
+    });
+
+    it('临时生成错误只重试一次，成功后缓存播放且不触发浏览器回退', async () => {
+        vi.useFakeTimers();
+        const text = 'Please read this after a brief retry.';
+        const wav = new Blob(['RIFF retried audio'], { type: 'audio/wav' });
+        vi.mocked(getCachedAudio).mockResolvedValue(null);
+        vi.mocked(generateSpeech)
+            .mockRejectedValueOnce(new SpeechGenerationError('Service unavailable', true))
+            .mockResolvedValueOnce(wav);
+        const setSpeakingId = vi.fn();
+
+        const playback = speakWord(text, 'en', setSpeakingId, 'retry-word', 'test-api-key');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(generateSpeech).toHaveBeenCalledOnce();
+        expect(setCachedAudio).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(500);
+        expect(generateSpeech).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(generateSpeech).mock.calls[1]).toEqual(vi.mocked(generateSpeech).mock.calls[0]);
+        expect(setCachedAudio).toHaveBeenCalledExactlyOnceWith(generateCacheKey('en', text), wav);
+        expect(MockAudio.instances).toHaveLength(1);
+        expect(browserSpeak).not.toHaveBeenCalled();
+
+        MockAudio.instances[0].end();
+        await playback;
+        expect(setSpeakingId).toHaveBeenLastCalledWith(null);
+    });
+
+    it('新朗读取消尚未完成的生成，旧请求不播放、不缓存也不清除新指示', async () => {
+        const oldText = 'Superseded generation.';
+        const newText = 'Current generation.';
+        const wav = new Blob(['RIFF current audio'], { type: 'audio/wav' });
+        let oldSignal: AbortSignal | undefined;
+        vi.mocked(getCachedAudio).mockResolvedValue(null);
+        vi.mocked(generateSpeech)
+            .mockImplementationOnce((_text, _language, _apiKey, signal) => new Promise((_resolve, reject) => {
+                oldSignal = signal;
+                signal?.addEventListener('abort', () => reject(new DOMException('Superseded', 'AbortError')), { once: true });
+            }))
+            .mockResolvedValueOnce(wav);
+        const setSpeakingId = vi.fn();
+        const oldCacheUpdate = vi.fn();
+        const newCacheUpdate = vi.fn();
+
+        const oldPlayback = speakWord(oldText, 'en', setSpeakingId, 'old-generation', 'test-api-key', oldCacheUpdate);
+        await flush();
+        expect(oldSignal?.aborted).toBe(false);
+
+        const newPlayback = speakWord(newText, 'en', setSpeakingId, 'new-generation', 'test-api-key', newCacheUpdate);
+        expect(oldSignal?.aborted).toBe(true);
+        await oldPlayback;
+        await flush();
+
+        expect(generateSpeech).toHaveBeenCalledTimes(2);
+        expect(setCachedAudio).toHaveBeenCalledExactlyOnceWith(generateCacheKey('en', newText), wav);
+        expect(oldCacheUpdate).not.toHaveBeenCalled();
+        expect(newCacheUpdate).toHaveBeenCalledExactlyOnceWith(generateCacheKey('en', newText));
+        expect(MockAudio.instances).toHaveLength(1);
+        expect(browserSpeak).not.toHaveBeenCalled();
+        expect(setSpeakingId).not.toHaveBeenCalledWith(null);
+        expect(setSpeakingId).toHaveBeenLastCalledWith('new-generation');
+
+        MockAudio.instances[0].end();
+        await newPlayback;
         expect(setSpeakingId).toHaveBeenLastCalledWith(null);
     });
 });

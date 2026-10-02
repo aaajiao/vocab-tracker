@@ -9,7 +9,7 @@ export interface ExpansionResponse {
 
 // Constants
 const OPENAI_API_ENDPOINT = "/api/openai/v1/chat/completions";
-const DEFAULT_MODEL = "gpt-4.1";
+const DEFAULT_MODEL = "gpt-6-luna";
 
 // Types for internal use
 interface OpenAIMessage {
@@ -69,7 +69,9 @@ async function callOpenAI<T>(
             },
             body: JSON.stringify({
                 model: DEFAULT_MODEL,
-                max_tokens: maxTokens,
+                max_completion_tokens: maxTokens,
+                // 保持翻译和例句生成的非推理模式，避免默认推理占用输出额度并增加等待时间。
+                reasoning_effort: "none",
                 messages
             })
         });

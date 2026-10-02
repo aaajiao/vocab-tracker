@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.12.0 (2026-10-02)
+- Migrated text generation from `gpt-4.1` to `gpt-6-luna`, using `max_completion_tokens` and explicit `reasoning_effort: "none"` while retaining existing prompts and per-feature output limits.
+- Migrated speech generation from `gpt-4o-mini-tts` to `gpt-realtime-2.1-mini` with the `marin` voice, short-lived WebSocket credentials and cached WAV output. Preserved existing audio caches and browser speech fallback, and added bounded generation, cancellation and partial-output rejection.
+- Added explicit Standard German and General American pronunciation instructions, with clear articulation, natural pauses and complete word endings at speed `0.9`.
+
 ## v1.11.0 (2026-09-23)
 - Isolated word/sentence caches and pending writes by account; retained legacy unowned data as an explicit recovery backup.
 - Added durable write identities, recoverable retries and pending-change projection so failed saves, refreshes and account changes cannot silently lose or misassign materials.

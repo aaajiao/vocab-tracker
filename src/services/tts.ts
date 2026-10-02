@@ -1,6 +1,7 @@
 // TTS (Text-to-Speech) service with IndexedDB caching
 
 import { getCachedAudio, setCachedAudio, generateCacheKey } from './audioCache';
+import { generateSpeech, SpeechGenerationError } from './realtimeSpeech';
 
 // Memory cache for current session (Blob URLs)
 const sessionCache = new Map<string, string>();
@@ -11,9 +12,13 @@ let currentAudio: HTMLAudioElement | null = null;
 let stopCurrentAudio: (() => void) | null = null;
 // 播放令牌：每次新的 speakWord 递增，用于识别过期回调，避免旧播放清掉新指示
 let playbackToken = 0;
+// 新朗读开始时，取消上一段尚未完成的生成，及时关闭 Realtime 连接。
+let currentGeneration: AbortController | null = null;
 
 // 停止当前正在播放的音频与浏览器语音合成
 function stopCurrentPlayback(): void {
+    currentGeneration?.abort();
+    currentGeneration = null;
     if (stopCurrentAudio) {
         stopCurrentAudio();
     }
@@ -140,67 +145,37 @@ export async function speakWord(
         return;
     }
 
-    // 4. Fetch from OpenAI API with retry logic
-    let retries = 0;
-    const maxRetries = 3;
-    let response: Response | undefined;
+    if (!isCurrent()) return;
 
-    while (retries <= maxRetries) {
-        try {
-            // Add period to short inputs to prevent cutoff
-            const apiInput = (text.length < 50 && !text.endsWith('.') && !text.endsWith('!') && !text.endsWith('?'))
-                ? `${text}.`
-                : text;
-
-            response = await fetch('/api/openai/v1/audio/speech', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`
-                },
-                body: JSON.stringify({
-                    model: 'gpt-4o-mini-tts',
-                    voice: 'nova',
-                    input: apiInput,
-                    speed: 0.9
-                }),
-                signal: AbortSignal.timeout(10000)
-            });
-
-            if (response.ok) break;
-
-            const errorData = await response.json().catch(() => ({}));
-            console.warn(`TTS attempt ${retries + 1} failed (${response.status}):`, errorData);
-
-            const delay = 500 * Math.pow(2, retries);
-            await new Promise(r => setTimeout(r, delay));
-        } catch (e) {
-            console.warn(`TTS network attempt ${retries + 1} failed:`, e);
-            const delay = 500 * Math.pow(2, retries);
-            await new Promise(r => setTimeout(r, delay));
-        }
-
-        retries++;
-        if (retries > maxRetries) {
-            if (isCurrent()) {
-                useBrowserTTS();
-                setSpeakingId(null);
-            }
-            return;
-        }
-    }
-
-    // 5. Process response and cache
+    // 4. 通过 Realtime 生成完整 WAV；永久错误立即回退，临时错误最多重试一次。
+    const controller = new AbortController();
+    currentGeneration = controller;
     try {
-        if (!response) {
-            if (isCurrent()) {
-                useBrowserTTS();
-                setSpeakingId(null);
-            }
-            return;
+        let audioBlob: Blob;
+        try {
+            audioBlob = await generateSpeech(text, language, apiKey, controller.signal);
+        } catch (error) {
+            if (controller.signal.aborted || !isCurrent()) return;
+            if (!(error instanceof SpeechGenerationError) || !error.retryable) throw error;
+            // 等待期间切换朗读也必须立即退出，不能重新打开旧连接。
+            await new Promise<void>((resolve, reject) => {
+                const cancel = () => {
+                    clearTimeout(timer);
+                    reject(new DOMException('Playback superseded', 'AbortError'));
+                };
+                const timer = setTimeout(() => {
+                    controller.signal.removeEventListener('abort', cancel);
+                    resolve();
+                }, 500);
+                controller.signal.addEventListener('abort', cancel, { once: true });
+            });
+            audioBlob = await generateSpeech(text, language, apiKey, controller.signal);
+        } finally {
+            if (currentGeneration === controller) currentGeneration = null;
         }
+        if (!isCurrent() || controller.signal.aborted) return;
 
-        const audioBlob = await response.blob();
+        // 5. 只有完整生成成功的音频才进入缓存。
         const audioUrl = URL.createObjectURL(audioBlob);
 
         // Save to IndexedDB (persistent) and session cache
@@ -211,7 +186,7 @@ export async function speakWord(
         if (onCacheUpdate) onCacheUpdate(cacheKey);
 
         // Play
-        // 已被更新的 speakWord 接管（fetch/重试期间用户点了别的词）：只写缓存，不开声，避免叠音
+        // 缓存写入期间若用户点了别的词，不再播放旧音频。
         if (!isCurrent()) return;
         const result = await playAudio(audioUrl);
         if (result === 'interrupted') return; // 已被新的播放接管
@@ -219,8 +194,10 @@ export async function speakWord(
             useBrowserTTS();
         }
     } catch (e) {
-        console.error('Final TTS processing error:', e);
-        if (isCurrent()) useBrowserTTS();
+        if (!isCurrent() || controller.signal.aborted) return;
+        // 不记录上游事件或凭证；朗读失败时继续使用浏览器语音。
+        console.warn('语音生成或播放失败，已切换浏览器朗读');
+        useBrowserTTS();
     }
     if (isCurrent()) setSpeakingId(null);
 }
