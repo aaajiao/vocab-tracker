@@ -8,7 +8,7 @@
     "dev": "vite",
     "dev:api": "bun server/dev.ts",
     "typecheck": "tsc --noEmit",
-    "build": "vite build",
+    "build": "node --version && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:codex": "bun test tests/codex",

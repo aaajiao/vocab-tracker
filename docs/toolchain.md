@@ -2,7 +2,7 @@
 
 The repository pins direct dependencies and commits `bun.lock`. Use Bun 1.4.2 and `bun install --frozen-lockfile` for repeatable installs. Node.js 24 is the deployment target, with 24.22.1 as the minimum security version (`engines.node`: `>=24.22.1 <25`). `.nvmrc` and `.node-version` select that baseline for local Node tooling; the host's global Node version is independent and should not be changed as part of a repository upgrade.
 
-The baseline includes the [October 21, 2026 Node.js security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases). Vercel manages patch versions within Node 24; the repository settings alone do not prove that a deployed function has received the patch. Verify the deployed runtime separately.
+The baseline includes the [October 21, 2026 Node.js security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases). Vercel manages patch versions within Node 24; the repository settings alone do not prove that a deployed function has received the patch. The build prints its Node version, and `api/learning.ts` logs `[runtime] node=...` once when a Vercel instance loads. Verify the deployment-scoped function logs separately; an `OPTIONS /api/v1/me` request returns 405 before authentication or database access.
 
 ## TypeScript
 
