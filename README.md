@@ -31,7 +31,7 @@ A multi-language vocabulary learning app powered by AI. Enter a word and get Chi
 
 ### Prerequisites
 
-- [Bun](https://bun.sh/) 1.4.2 for package management and project scripts; Node.js 24 LTS for deployment-compatible Node tooling
+- [Bun](https://bun.sh/) 1.4.2 for package management and project scripts; Node.js 24.22.1 or newer within 24.x for deployment-compatible Node tooling (`.nvmrc` / `.node-version` pin the security baseline)
 - [OpenAI API Key](https://platform.openai.com/api-keys) (required for AI features)
 
 ### Install & Run
