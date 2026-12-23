@@ -29,8 +29,9 @@ The custom hostname list is comma-separated. Vite's normal localhost/IP rules st
 
 - Take releases that have been public for at least three days. `minimumReleaseAge` in `bunfig.toml` enforces this whenever versions are resolved; it does not affect `--frozen-lockfile` installs. Make an exception only for a security fix that this app needs sooner.
 - Read the upstream release notes for everything that changed. Upstream may ship a behavior change as a fix: supabase-js 2.119 changed what `signOut()` does offline.
-- Set direct versions in `package.json`, then run `bun update` so transitive packages move too. Do not delete `bun.lock`.
-- Keep Bun on 1.4.x while Vercel installs with Bun 1.3. Bun 1.5 writes `lockfileVersion: 2`, which Bun 1.3.14 rejects, and the deployment fails. The version Vercel uses is printed at the top of its build log. `@types/bun` follows the pinned Bun version.
+- Set direct versions in `package.json`, then run `bun update` so transitive packages move too. Do not delete `bun.lock`: a regenerated file gets `lockfileVersion: 2`, while an update in place keeps version 1. Vercel ignores `packageManager` for Bun and picks its Bun version from the lockfile version (1 installs with Bun 1.3, 2 with Bun 1.4), and Bun 1.3 cannot read version 2.
+- Bun is only used for local work, so take a new minor version once its behavior changes have been checked against `server/dev.ts` and `tests/codex`. Bun 1.5 makes `Bun.serve()` default to production mode. `@types/bun` follows the pinned Bun version.
+- Write `minimumReleaseAge` as a number of seconds; Bun 1.3 on Vercel rejects strings such as `"3d"`.
 - Keep `@types/node` on 24.x, matching the deployment runtime, and `typescript` on the TypeScript 6 compatibility package.
 - When a Node.js 24 security release appears, raise the baseline in `engines.node`, `.nvmrc`, `.node-version` and this document.
 
