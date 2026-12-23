@@ -31,6 +31,7 @@ The custom hostname list is comma-separated. Vite's normal localhost/IP rules st
 - Read the upstream release notes for everything that changed. Upstream may ship a behavior change as a fix: supabase-js 2.119 changed what `signOut()` does offline.
 - Set direct versions in `package.json`, then run `bun update` so transitive packages move too. Do not delete `bun.lock`: a regenerated file gets `lockfileVersion: 2`, while an update in place keeps version 1. Vercel ignores `packageManager` for Bun and picks its Bun version from the lockfile version (1 installs with Bun 1.3, 2 with Bun 1.4), and Bun 1.3 cannot read version 2.
 - Bun is only used for local work, so take a new minor version once its behavior changes have been checked against `server/dev.ts` and `tests/codex`. Bun 1.5 makes `Bun.serve()` default to production mode. `@types/bun` follows the pinned Bun version.
+- Keep `--force` in the `installCommand` of `vercel.json`. Vercel restores `node_modules` from the previous build of the same branch, and Bun 1.3 loses nested packages when it upgrades that folder with an empty download cache; the build then fails with `No "exports" main defined in .../estree-walker/package.json`.
 - Write `minimumReleaseAge` as a number of seconds; Bun 1.3 on Vercel rejects strings such as `"3d"`.
 - Keep `@types/node` on 24.x, matching the deployment runtime, and `typescript` on the TypeScript 6 compatibility package.
 - When a Node.js 24 security release appears, raise the baseline in `engines.node`, `.nvmrc`, `.node-version` and this document.
