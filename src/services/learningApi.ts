@@ -64,7 +64,8 @@ export interface LearningApiResult<T> {
 }
 
 export class LearningApiError extends Error {
-    constructor(public readonly code: string, message: string, public readonly status = 0) {
+    /** serverTime：服务器给出响应的时间（毫秒），用于判断本机时钟偏差。 */
+    constructor(public readonly code: string, message: string, public readonly status = 0, public readonly serverTime?: number) {
         super(message);
         this.name = 'LearningApiError';
     }
@@ -81,7 +82,15 @@ function authError(): LearningApiError {
     return new LearningApiError('unauthorized', '登录已失效，请重新登录后再试。', 401);
 }
 
-function responseError(status: number, code?: string): LearningApiError {
+function networkError(): LearningApiError {
+    return new LearningApiError('network_error', '连接失败，请检查网络后再试。');
+}
+/** 登录服务暂时连不上不等于登录失效，不能提示用户重新登录。 */
+function sessionError(error: { name?: string } | null | undefined): LearningApiError {
+    return error?.name === 'AuthRetryableFetchError' ? networkError() : authError();
+}
+
+function responseError(status: number, code?: string, serverTime?: number): LearningApiError {
     // 只显示受控文案，避免将代理响应、凭据或内部数据库错误渲染到页面。
     const messages: Record<number, string> = {
         400: '提交的信息不符合要求，请检查后再试。',
@@ -92,7 +101,7 @@ function responseError(status: number, code?: string): LearningApiError {
         429: '操作过于频繁，请稍后再试。',
         503: '学习服务尚未就绪，请稍后再试。',
     };
-    return new LearningApiError(code || 'request_failed', messages[status] || '学习服务暂时不可用，请稍后再试。', status);
+    return new LearningApiError(code || 'request_failed', messages[status] || '学习服务暂时不可用，请稍后再试。', status, serverTime);
 }
 
 export function learningErrorMessage(error: unknown): string {
@@ -108,7 +117,7 @@ async function performLearningRequest<T>(path: string, options: LearningRequestO
     signal?.throwIfAborted();
     const { data: { session }, error } = await supabase.auth.getSession();
     signal?.throwIfAborted();
-    if (error || !session?.access_token || (userId && session.user.id !== userId)) throw authError();
+    if (error || !session?.access_token || (userId && session.user.id !== userId)) throw sessionError(error);
 
     const send = async (accessToken: string): Promise<Response> => {
         try {
@@ -124,7 +133,7 @@ async function performLearningRequest<T>(path: string, options: LearningRequestO
         } catch (cause) {
             if (signal?.aborted) throw signal.reason;
             if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
-            throw new LearningApiError('network_error', '连接失败，请检查网络后再试。');
+            throw networkError();
         }
     };
     let response = await send(session.access_token);
@@ -132,10 +141,10 @@ async function performLearningRequest<T>(path: string, options: LearningRequestO
         // 一次明确的鉴权失败才刷新登录；不对可能已成功的写入做网络重试。
         const current = await supabase.auth.getSession();
         signal?.throwIfAborted();
-        if (current.error || current.data.session?.user.id !== session.user.id) throw authError();
+        if (current.error || current.data.session?.user.id !== session.user.id) throw sessionError(current.error);
         const refreshed = await supabase.auth.refreshSession();
         signal?.throwIfAborted();
-        if (refreshed.error || !refreshed.data.session?.access_token || refreshed.data.session.user.id !== session.user.id) throw authError();
+        if (refreshed.error || !refreshed.data.session?.access_token || refreshed.data.session.user.id !== session.user.id) throw sessionError(refreshed.error);
         response = await send(refreshed.data.session.access_token);
     }
     signal?.throwIfAborted();
@@ -152,7 +161,8 @@ async function performLearningRequest<T>(path: string, options: LearningRequestO
             && typeof payload.error === 'object' && payload.error !== null && 'code' in payload.error
             && typeof payload.error.code === 'string' && /^[a-z_]{1,50}$/i.test(payload.error.code)
             ? payload.error.code : undefined;
-        throw responseError(response.status, code);
+        const serverTime = Date.parse(response.headers.get('Date') || '');
+        throw responseError(response.status, code, Number.isNaN(serverTime) ? undefined : serverTime);
     }
     if (typeof payload !== 'object' || payload === null || !('data' in payload)) {
         throw new LearningApiError('invalid_response', '学习服务返回了无效内容，请刷新后再试。');

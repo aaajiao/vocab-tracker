@@ -1,5 +1,6 @@
 import type { ReviewGrade, ReviewState } from './srs';
 import { applyGrade, initReviewState } from './srs';
+import { createConnection } from './indexedDb';
 import { fromReviewRow, upsert as saveReviewState, remove as removeReviewState, type CachedReviewState } from './reviewCache';
 import { learningRequest, LearningApiError, learningErrorMessage, type ApiReviewState, type PracticeEvent } from './learningApi';
 
@@ -30,25 +31,11 @@ export interface ReviewSyncResult {
     pending: number;
 }
 
-let dbPromise: Promise<IDBDatabase> | null = null;
-function getDB(): Promise<IDBDatabase> {
-    if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, 1);
-        request.onerror = () => { dbPromise = null; reject(request.error); };
-        request.onsuccess = () => {
-            const db = request.result;
-            db.onversionchange = () => { db.close(); dbPromise = null; };
-            resolve(db);
-        };
-        request.onupgradeneeded = () => {
-            const store = request.result.createObjectStore(STORE, { keyPath: 'sequence', autoIncrement: true });
-            store.createIndex('id', 'event.id', { unique: true });
-            store.createIndex('user_id', 'user_id');
-        };
-    });
-    return dbPromise;
-}
+const getDB = createConnection(DB_NAME, 1, database => {
+    const store = database.createObjectStore(STORE, { keyPath: 'sequence', autoIncrement: true });
+    store.createIndex('id', 'event.id', { unique: true });
+    store.createIndex('user_id', 'user_id');
+});
 function done(transaction: IDBTransaction): Promise<void> {
     return new Promise((resolve, reject) => {
         transaction.oncomplete = () => resolve();
@@ -111,6 +98,13 @@ async function removeEntry(entry: QueuedReviewEvent): Promise<void> {
 export async function removeReviewEventsForWord(userId: string, wordId: string): Promise<void> {
     for (const entry of await getReviewEvents(userId)) if (entry.event.word_id === wordId) await removeEntry(entry);
 }
+/** 停止重试的作答保留在本机；由用户决定再次提交还是丢弃。 */
+export async function retryFailedReviewEvents(userId: string): Promise<void> {
+    for (const entry of await getReviewEvents(userId)) if (entry.status === 'failed') await updateEntry({ ...entry, status: 'pending', error: undefined });
+}
+export async function discardFailedReviewEvents(userId: string): Promise<void> {
+    for (const entry of await getReviewEvents(userId)) if (entry.status === 'failed') await removeEntry(entry);
+}
 export async function clearReviewEventQueue(): Promise<void> {
     const db = await getDB();
     const transaction = db.transaction(STORE, 'readwrite');
@@ -144,6 +138,7 @@ export function projectReviewStates(canonical: ReviewState[], entries: QueuedRev
 const inFlight = new Map<string, Promise<ReviewSyncResult>>();
 async function runSync(userId: string): Promise<ReviewSyncResult> {
     const result: ReviewSyncResult = { synced: 0, failed: 0, deadLettered: 0, errors: [], pending: 0 };
+    const corrected = new Set<string>();
     for (let processed = 0; processed < 1000; processed++) {
         const entry = (await getReviewEvents(userId)).find((candidate) => candidate.status !== 'failed');
         if (!entry) break;
@@ -163,6 +158,14 @@ async function runSync(userId: string): Promise<ReviewSyncResult> {
             if (error instanceof LearningApiError && error.status === 404) {
                 await removeReviewState(entry.event.word_id, userId);
                 await removeEntry(entry);
+                continue;
+            }
+            // 本机时钟偏快：服务器明确没有记录这条作答，按服务器时间换算后用同一编号重发。
+            if (error instanceof LearningApiError && error.code === 'future_timestamp' && error.serverTime && !corrected.has(entry.event.id)) {
+                corrected.add(entry.event.id);
+                const skew = Math.max(0, Date.now() - error.serverTime);
+                const practicedAt = Math.min(Date.parse(entry.event.practiced_at) - skew, error.serverTime);
+                await updateEntry({ ...entry, event: { ...entry.event, practiced_at: new Date(practicedAt).toISOString() } });
                 continue;
             }
             result.failed++;

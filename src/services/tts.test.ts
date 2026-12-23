@@ -9,6 +9,8 @@ class MockAudio {
     paused = true;
     onended: (() => void) | null = null;
     onerror: (() => void) | null = null;
+    onpause: (() => void) | null = null;
+    ended = false;
     play = vi.fn(() => {
         this.paused = false;
         return Promise.resolve();
@@ -35,6 +37,7 @@ vi.mock('./audioCache', async (importOriginal) => {
         ...actual,
         getCachedAudio: vi.fn(async () => new Blob(['audio'])),
         setCachedAudio: vi.fn(async () => {}),
+        clearAudioCache: vi.fn(async () => {}),
     };
 });
 
@@ -45,7 +48,7 @@ vi.mock('./realtimeSpeech', async (importOriginal) => {
 
 import { getCachedAudio, setCachedAudio, generateCacheKey } from './audioCache';
 import { generateSpeech, SpeechGenerationError } from './realtimeSpeech';
-import { speakWord } from './tts';
+import { clearAudioCache, speakWord } from './tts';
 
 // 冲刷 microtask + macrotask 队列，让 speakWord 内部的 await 链推进到下一个稳定点
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -254,5 +257,55 @@ describe('speakWord Realtime 生成与回退', () => {
         MockAudio.instances[0].end();
         await newPlayback;
         expect(setSpeakingId).toHaveBeenLastCalledWith(null);
+    });
+});
+
+describe('播放被系统打断或拦截', () => {
+    it('来电或耳机暂停播放后收起“正在朗读”', async () => {
+        const setSpeakingId = vi.fn();
+        const playback = speakWord('paused by the system', 'en', setSpeakingId, 'paused-word', '');
+        await flush();
+        MockAudio.instances[0].onpause?.();
+        await playback;
+        expect(setSpeakingId).toHaveBeenLastCalledWith(null);
+        expect(browserSpeak).not.toHaveBeenCalled();
+    });
+
+    it('浏览器不允许自动播放时保留已有音频，不重新生成', async () => {
+        const blocked = () => Promise.reject(new DOMException('gesture required', 'NotAllowedError'));
+        class BlockedAudio extends MockAudio { play = vi.fn(blocked); }
+        vi.stubGlobal('Audio', BlockedAudio as unknown as typeof Audio);
+        const setSpeakingId = vi.fn();
+        await speakWord('needs another tap', 'en', setSpeakingId, 'blocked-word', 'test-api-key');
+        expect(generateSpeech).not.toHaveBeenCalled();
+        expect(browserSpeak).toHaveBeenCalledOnce();
+        expect(setSpeakingId).toHaveBeenLastCalledWith(null);
+
+        vi.stubGlobal('Audio', MockAudio as unknown as typeof Audio);
+        vi.mocked(getCachedAudio).mockClear();
+        const playback = speakWord('needs another tap', 'en', setSpeakingId, 'blocked-word', 'test-api-key');
+        await flush();
+        expect(getCachedAudio).not.toHaveBeenCalled(); // 直接使用留在内存里的音频
+        MockAudio.instances.at(-1)!.end();
+        await playback;
+    });
+
+    it('清理发音后不再使用内存里的旧音频', async () => {
+        const first = speakWord('cleared audio', 'en', vi.fn(), 'cleared-word', '');
+        await flush(); MockAudio.instances[0].end(); await first;
+        await clearAudioCache();
+        vi.mocked(getCachedAudio).mockClear();
+        const second = speakWord('cleared audio', 'en', vi.fn(), 'cleared-word', '');
+        await flush();
+        expect(getCachedAudio).toHaveBeenCalledOnce();
+        MockAudio.instances.at(-1)!.end(); await second;
+    });
+
+    it('清理发音时先停下正在播放的声音', async () => {
+        const setSpeakingId = vi.fn();
+        const playing = speakWord('playing while cleared', 'en', setSpeakingId, 'playing-word', '');
+        await flush(); const audio = MockAudio.instances.at(-1)!;
+        await clearAudioCache(); await playing;
+        expect(audio.pause).toHaveBeenCalled(); expect(setSpeakingId).toHaveBeenLastCalledWith(null);
     });
 });

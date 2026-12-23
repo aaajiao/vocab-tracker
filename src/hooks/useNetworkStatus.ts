@@ -2,10 +2,13 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { syncPendingOperations } from '../services/syncQueue';
 import { getMaterialSyncStatus } from '../services/materialQueue';
 import { getPendingReviewEventCount } from '../services/reviewEventQueue';
-interface Props { userId: string | undefined; onSyncComplete?: (synced: number, failed: number, deadLettered: number) => void }
-export function useNetworkStatus({ userId, onSyncComplete }: Props) {
-    const [isOnline, setIsOnline] = useState(navigator.onLine);
+/** enabled 为 false 时（登录尚未得到服务器确认）按离线处理，恢复后自动同步。 */
+interface Props { userId: string | undefined; enabled?: boolean; onSyncComplete?: (synced: number, failed: number, deadLettered: number) => void }
+export function useNetworkStatus({ userId, enabled = true, onSyncComplete }: Props) {
+    const [connected, setConnected] = useState(navigator.onLine);
+    const isOnline = connected && enabled;
     const online = useRef(isOnline); online.current = isOnline;
+    const allowed = useRef(enabled); allowed.current = enabled;
     const owner = useRef(userId); owner.current = userId;
     const mounted = useRef(true); const active = useRef(new Set<string>());
     const callback = useRef(onSyncComplete); callback.current = onSyncComplete;
@@ -35,10 +38,10 @@ export function useNetworkStatus({ userId, onSyncComplete }: Props) {
         // 登录/重新打开应用时无需等待30秒才处理已持久化的队列。
         if (isOnline && userId) void syncNow();
         return () => { mounted.current = false; };
-    }, [userId, refreshPendingCount, syncNow]);
+    }, [userId, enabled, refreshPendingCount, syncNow]);
     useEffect(() => {
-        const onOnline = () => { online.current = true; setIsOnline(true); void syncNow(); };
-        const onOffline = () => { online.current = false; setIsOnline(false); };
+        const onOnline = () => { online.current = allowed.current; setConnected(true); void syncNow(); };
+        const onOffline = () => { online.current = false; setConnected(false); };
         const onChange = () => { void refreshPendingCount(); };
         window.addEventListener('online', onOnline); window.addEventListener('offline', onOffline); window.addEventListener('vocab-material-change', onChange);
         return () => { window.removeEventListener('online', onOnline); window.removeEventListener('offline', onOffline); window.removeEventListener('vocab-material-change', onChange); };

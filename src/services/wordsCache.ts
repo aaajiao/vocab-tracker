@@ -12,13 +12,16 @@ export function wordBody(word: Word): Record<string, unknown> {
         example_cn: word.exampleCn, category: word.category || '', date: word.date, etymology: word.etymology || '' };
 }
 export const addPendingWord = (word: Word, userId = '') => enqueueMaterial({ id: word.id, user_id: userId, kind: 'word', action: 'add', record_id: word.id, record: word, body: wordBody(word) });
-export async function markWordDeleted(id: string, userId = ''): Promise<void> {
-    const existing = await getPendingOperations(userId);
-    if (existing.some(op => op.action === 'delete' && op.record_id === id)) return;
-    if (await cancelUnsentMaterial(userId, 'word', id, 'add')) return;
+/** 返回待发送的删除请求编号；词条尚未入库时直接取消，返回 undefined。holdMs 内的删除只保存在本机，可原样撤销。 */
+export async function markWordDeleted(id: string, userId = '', holdMs = 0): Promise<string | undefined> {
+    const existing = (await getPendingOperations(userId)).find(op => op.action === 'delete' && op.record_id === id);
+    if (existing) return existing.id;
+    if (await cancelUnsentMaterial(userId, 'word', id, 'add')) return undefined;
     const record = (await getAllCachedWords(userId)).find(word => word.id === id);
     if (!record) throw new Error('没有找到要删除的词汇，请刷新后再试。');
-    await enqueueMaterial({ id: crypto.randomUUID(), user_id: userId, kind: 'word', action: 'delete', record_id: id, record, body: {} });
+    const operation = crypto.randomUUID();
+    await enqueueMaterial({ id: operation, user_id: userId, kind: 'word', action: 'delete', record_id: id, record, body: {}, ...(holdMs ? { hold_until: Date.now() + holdMs } : {}) });
+    return operation;
 }
 export const updateCachedWord = (id: string, updates: Partial<Word>, userId = '') => updateMaterialCache(userId, 'word', id, updates);
 export const removeFromCache = (id: string, userId = '') => removeMaterialCache(userId, 'word', id);

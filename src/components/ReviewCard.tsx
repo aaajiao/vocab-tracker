@@ -155,7 +155,7 @@ function ReviewCard({
                             // 挖空模式正面：例句（目标词 → 空格）+ 中译，不放 TTS（避免泄露答案）
                             <div className="flex flex-col justify-center gap-4 min-h-[13rem] py-8 px-5">
                                 <span className={`self-start text-xs px-2 py-0.5 rounded-full font-medium ${langPill}`}>{flag} {langName}</span>
-                                <div className="text-lg leading-relaxed text-slate-800 dark:text-slate-100">
+                                <div className="text-lg leading-relaxed text-slate-800 dark:text-slate-100 wrap-anywhere">
                                     {clozeExample}
                                 </div>
                                 {word.exampleCn && (
@@ -167,8 +167,8 @@ function ReviewCard({
                             // 翻转模式正面：单词 + 语言旗帜 + TTS 发音键
                             <div className="flex flex-col items-center justify-center gap-3 min-h-[13rem] py-8 px-5 text-center">
                                 <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${langPill}`}>{flag} {langName}</span>
-                                <div className="flex items-center gap-2">
-                                    <span className="text-3xl font-bold text-slate-800 dark:text-slate-100 break-words">{word.word}</span>
+                                <div className="max-w-full">
+                                    <span lang={word.language} className="text-3xl font-bold text-slate-800 dark:text-slate-100 hyphens-auto wrap-anywhere">{word.word}</span>
                                 </div>
                                 <span className="text-xs text-slate-400 dark:text-slate-500">点击卡片查看释义</span>
                             </div>
@@ -180,7 +180,7 @@ function ReviewCard({
                         <div className="flex flex-col gap-3 min-h-[13rem] py-6 px-5">
                             <div className="flex items-center gap-2 flex-wrap">
                                 <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${langPill}`}>{flag}</span>
-                                <span className="text-2xl font-bold text-slate-800 dark:text-slate-100 break-words">{word.word}</span>
+                                <span lang={word.language} className="min-w-0 text-2xl font-bold text-slate-800 dark:text-slate-100 hyphens-auto wrap-anywhere">{word.word}</span>
                                 {word.category && (
                                     <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${getCategoryClass(word.category)}`}>
                                         {getCategoryLabel(word.category)}

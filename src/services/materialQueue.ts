@@ -2,7 +2,7 @@ import type { Word, SavedSentence } from '../types';
 import { learningRequest, LearningApiError, learningErrorMessage } from './learningApi';
 import { getReviewEvents, removeReviewEventsForWord } from './reviewEventQueue';
 import { remove as removeReviewState } from './reviewCache';
-import { getMaterialOperations, materialOperation, materialConfirmed, claimMaterial, failMaterial, acknowledgeMaterial, readLegacyMaterialData, retryFailedMaterialOperations, discardMaterialOperation as discardStoredOperation, discardLegacyMaterialData as discardStoredLegacy, type MaterialOperation } from './materialStore';
+import { getMaterialOperations, materialOperation, materialConfirmed, claimMaterial, failMaterial, acknowledgeMaterial, isHeld, releaseHeldMaterials, readLegacyMaterialData, retryFailedMaterialOperations, discardMaterialOperation as discardStoredOperation, discardLegacyMaterialData as discardStoredLegacy, type MaterialOperation } from './materialStore';
 export { getMaterialOperations, retryFailedMaterialOperations };
 export type { MaterialOperation };
 export function notifyMaterialsChanged(userId?: string) { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('vocab-material-change', { detail: { userId } })); }
@@ -16,7 +16,7 @@ export function wordFromApi(row: Record<string, unknown>): Word {
 }
 export function sentenceFromApi(row: Record<string, unknown>): SavedSentence {
     if (typeof row.id !== 'string' || typeof row.sentence !== 'string') throw new Error('句子响应无效');
-    return { ...row, source_words: row.source_words || [], keywords: row.keywords || [], grammar: row.grammar || [] } as unknown as SavedSentence;
+    return { ...row, sentence_cn: String(row.sentence_cn || ''), source_words: row.source_words || [], keywords: row.keywords || [], grammar: row.grammar || [] } as unknown as SavedSentence;
 }
 export interface MaterialSyncResult { synced: number; failed: number; deadLettered: number; errors: string[]; pending: number }
 async function confirm(op: MaterialOperation, value?: Word | SavedSentence) {
@@ -25,13 +25,15 @@ async function confirm(op: MaterialOperation, value?: Word | SavedSentence) {
     }
     await acknowledgeMaterial(op, value);
 }
+const STALLED_ATTEMPTS = 5;
 const running = new Map<string, Promise<MaterialSyncResult>>();
 async function process(owner: string): Promise<MaterialSyncResult> {
     const result: MaterialSyncResult = { synced: 0, failed: 0, deadLettered: 0, errors: [], pending: 0 };
+    const stalled = new Set<string>();
     for (let count = 0; count < 1000; count++) {
         const entries = await getMaterialOperations(owner);
         const blocked = new Set(entries.filter(op => op.status === 'failed').map(op => `${op.kind}:${op.record_id}`));
-        const next = entries.find(op => op.status === 'pending' && !blocked.has(`${op.kind}:${op.record_id}`)
+        const next = entries.find(op => op.status === 'pending' && !isHeld(op) && !stalled.has(op.id) && !blocked.has(`${op.kind}:${op.record_id}`)
             && (!op.depends_on || !entries.some(prior => prior.id === op.depends_on)));
         if (!next) break;
         if (next.depends_on && !await materialConfirmed(owner, next.depends_on)) {
@@ -56,6 +58,8 @@ async function process(owner: string): Promise<MaterialSyncResult> {
             const message = learningErrorMessage(error);
             await failMaterial(op, message, permanent); result.failed++; result.errors.push(message);
             if (permanent) { result.deadLettered++; continue; }
+            // 同一条请求反复被服务端以 5xx 拒绝时，本轮先跳过它，避免一条内容挡住其余全部同步。
+            if (error instanceof LearningApiError && error.status >= 500 && op.attempts >= STALLED_ATTEMPTS && !stalled.size) { stalled.add(op.id); continue; }
             // 临时网络/服务/登录故障只中断本轮，原 UUID 永久保留供恢复，不累计永久封禁。
             break;
         }
@@ -71,12 +75,20 @@ export async function syncMaterialOperations(owner: string): Promise<MaterialSyn
     running.set(owner, run);
     try { return await run; } finally { if (running.get(owner) === run) running.delete(owner); notifyMaterialsChanged(owner); }
 }
+/** 退出登录或离开页面后无法再撤销：立即发送仍在等待的删除，发送失败的留在队列。 */
+export async function sendHeldDeletes(owner: string): Promise<void> {
+    if (!await releaseHeldMaterials(owner)) return;
+    await syncMaterialOperations(owner);
+    // 复用的上一轮同步可能已扫描完队列，再补发一次。
+    if ((await getMaterialOperations(owner)).some(op => op.action === 'delete' && op.status === 'pending' && !op.attempted && !isHeld(op))) await syncMaterialOperations(owner);
+}
 export async function retryMaterialOperation(owner: string, id: string): Promise<void> {
     const op = await materialOperation(owner, id); if (op?.status === 'failed') await failMaterial(op, '', false);
 }
 export async function getMaterialSyncStatus(userId: string): Promise<{ pending: number; failed: number; legacy: number }> {
     const [operations, legacy] = await Promise.all([getMaterialOperations(userId), readLegacyMaterialData()]);
-    return { pending: operations.filter(op => op.status === 'pending').length, failed: operations.filter(op => op.status === 'failed').length,
+    // 仍可撤销的删除不算待同步，撤销提示已经说明了它的状态。
+    return { pending: operations.filter(op => op.status === 'pending' && !isHeld(op)).length, failed: operations.filter(op => op.status === 'failed').length,
         legacy: Math.max(legacy.words.length, legacy.word_operations.length) + Math.max(legacy.sentences.length, legacy.sentence_operations.length)
             + (Array.isArray(legacy.local_storage_words) ? legacy.local_storage_words.length : legacy.local_storage_words ? 1 : 0) };
 }

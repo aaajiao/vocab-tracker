@@ -3,7 +3,7 @@ import { readMaterials, replaceMaterials, enqueueMaterial, getMaterialOperations
 export interface CachedSentence extends SavedSentence { syncStatus: 'synced' | 'pending_add' | 'pending_delete' }
 export type PendingSentenceOperation = MaterialOperation;
 export function withSentenceDefaults(row: SavedSentence): SavedSentence {
-    return { ...row, source_words: row.source_words ?? [], keywords: row.keywords ?? [], grammar: row.grammar ?? [] };
+    return { ...row, sentence_cn: row.sentence_cn ?? '', source_words: row.source_words ?? [], keywords: row.keywords ?? [], grammar: row.grammar ?? [] };
 }
 export const getAllCachedSentences = async (userId = ''): Promise<SavedSentence[]> => (await readMaterials<SavedSentence>(userId, 'sentence')).map(withSentenceDefaults).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 export const setCachedSentences = (sentences: SavedSentence[], userId = '', expectedRevision?: number) => replaceMaterials(userId, 'sentence', sentences.map(withSentenceDefaults), expectedRevision);
@@ -14,12 +14,16 @@ export function sentenceBody(sentence: SavedSentence): Record<string, unknown> {
         keywords: sentence.keywords || [], grammar: sentence.grammar || [], created_at: sentence.created_at };
 }
 export const addPendingSentence = (sentence: SavedSentence, userId = '') => enqueueMaterial({ id: sentence.id, user_id: userId, kind: 'sentence', action: 'add', record_id: sentence.id, record: withSentenceDefaults(sentence), body: sentenceBody(sentence) });
-export async function markSentenceDeleted(id: string, userId = ''): Promise<void> {
-    if ((await getPendingSentenceOperations(userId)).some(op => op.action === 'delete' && op.record_id === id)) return;
-    if (await cancelUnsentMaterial(userId, 'sentence', id, 'add')) return;
+/** 与 markWordDeleted 相同：返回待发送的删除请求编号，holdMs 内可原样撤销。 */
+export async function markSentenceDeleted(id: string, userId = '', holdMs = 0): Promise<string | undefined> {
+    const existing = (await getPendingSentenceOperations(userId)).find(op => op.action === 'delete' && op.record_id === id);
+    if (existing) return existing.id;
+    if (await cancelUnsentMaterial(userId, 'sentence', id, 'add')) return undefined;
     const record = (await getAllCachedSentences(userId)).find(sentence => sentence.id === id);
     if (!record) throw new Error('没有找到要删除的句子，请刷新后再试。');
-    await enqueueMaterial({ id: crypto.randomUUID(), user_id: userId, kind: 'sentence', action: 'delete', record_id: id, record, body: {} });
+    const operation = crypto.randomUUID();
+    await enqueueMaterial({ id: operation, user_id: userId, kind: 'sentence', action: 'delete', record_id: id, record, body: {}, ...(holdMs ? { hold_until: Date.now() + holdMs } : {}) });
+    return operation;
 }
 export const removeFromSentenceCache = (id: string, userId = '') => removeMaterialCache(userId, 'sentence', id);
 export async function markSentenceSynced(id: string, newId: string | undefined, userId = ''): Promise<void> {

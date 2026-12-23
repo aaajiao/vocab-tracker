@@ -15,7 +15,7 @@ interface SentenceCardProps {
     onSpeak: () => void;
     onTranslationChange: (value: string) => void;
     onAddKeyword: (kw: SentenceKeyword) => void;
-    isKeywordAdded: (word: string) => boolean;
+    keywordStatus: (word: string) => 'saved' | 'pending' | null;
     onSave: () => void;
     onCancel: () => void;
 }
@@ -23,7 +23,7 @@ interface SentenceCardProps {
 // 句子输入卡片：展示原句、可编辑整句翻译、重点词（可加入生词本）、语法点，并提供收藏/取消
 function SentenceCard({
     draft, loading, needsConnection, speaking, cached, saving, savingKeyword, onAnalyze,
-    onSpeak, onTranslationChange, onAddKeyword, isKeywordAdded, onSave, onCancel
+    onSpeak, onTranslationChange, onAddKeyword, keywordStatus, onSave, onCancel
 }: SentenceCardProps) {
     const [grammarOpen, setGrammarOpen] = useState(true);
 
@@ -35,7 +35,7 @@ function SentenceCard({
             {/* 原句 + 朗读 */}
             <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-lg border border-slate-100 dark:border-slate-800">
                 <div className="flex items-start justify-between gap-2">
-                    <div className="text-lg font-semibold text-slate-800 dark:text-slate-100 leading-relaxed break-words">
+                    <div className="min-w-0 text-lg font-semibold text-slate-800 dark:text-slate-100 leading-relaxed wrap-anywhere">
                         {draft.sentence}
                     </div>
                     <button
@@ -92,7 +92,8 @@ function SentenceCard({
                     <div className="text-xs text-slate-500 dark:text-slate-400 mb-2">重点词</div>
                     <div className="space-y-2">
                         {draft.keywords.map((kw, i) => {
-                            const added = isKeywordAdded(kw.word);
+                            const status = keywordStatus(kw.word);
+                            const added = status === 'saved';
                             return (
                                 <div
                                     key={`${kw.word}-${i}`}
@@ -100,7 +101,7 @@ function SentenceCard({
                                 >
                                     <div className="min-w-0">
                                         <div className="flex items-center gap-2 flex-wrap">
-                                            <span className="font-semibold text-slate-800 dark:text-slate-100 break-words">{kw.word}</span>
+                                            <span className="min-w-0 font-semibold text-slate-800 dark:text-slate-100 wrap-anywhere">{kw.word}</span>
                                             {kw.partOfSpeech && (
                                                 <span className="text-[11px] px-1.5 py-0.5 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 rounded">{kw.partOfSpeech}</span>
                                             )}
@@ -115,7 +116,7 @@ function SentenceCard({
                                         onClick={() => { if (!added) onAddKeyword(kw); }}
                                         disabled={added || !!savingKeyword}
                                     >
-                                        {savingKeyword === kw.word.trim() ? '保存中…' : added ? '已在生词本' : (<><Icons.Plus /> 加入生词本</>)}
+                                        {savingKeyword === kw.word.trim() ? '保存中…' : added ? '已在生词本' : status === 'pending' ? '待同步' : (<><Icons.Plus /> 加入生词本</>)}
                                     </button>
                                 </div>
                             );

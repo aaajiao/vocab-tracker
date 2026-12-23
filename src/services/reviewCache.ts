@@ -1,5 +1,6 @@
 // 权威复习缓存按账号隔离；v1 的无归属数据保留在旧 store，不再自动同步。
 import type { ReviewState } from './srs';
+import { createConnection } from './indexedDb';
 
 const DB_NAME = 'vocab-tracker-review-cache';
 const DB_VERSION = 3;
@@ -20,33 +21,18 @@ export function fromReviewRow(row: ReviewRow): ReviewState {
     return { wordId: row.word_id, due: row.due, intervalDays: row.interval_days, ease: row.ease, reps: row.reps, lapses: row.lapses, lastReviewedAt: row.last_reviewed_at ? new Date(row.last_reviewed_at).toISOString() : null, updatedAt: new Date(row.updated_at).toISOString() };
 }
 
-let dbPromise: Promise<IDBDatabase> | null = null;
-function getDB(): Promise<IDBDatabase> {
-    if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, DB_VERSION);
-        request.onerror = () => { dbPromise = null; reject(request.error); };
-        request.onsuccess = () => {
-            const db = request.result;
-            db.onversionchange = () => { db.close(); dbPromise = null; };
-            resolve(db);
-        };
-        request.onupgradeneeded = () => {
-            const db = request.result;
-            if (!db.objectStoreNames.contains(LEGACY_STORE)) {
-                const store = db.createObjectStore(LEGACY_STORE, { keyPath: 'wordId' });
-                store.createIndex('syncStatus', 'syncStatus');
-                store.createIndex('due', 'due');
-            }
-            if (!db.objectStoreNames.contains(TIMEZONE_STORE)) db.createObjectStore(TIMEZONE_STORE, { keyPath: 'userId' });
-            if (!db.objectStoreNames.contains(OWNED_STORE)) {
-                const store = db.createObjectStore(OWNED_STORE, { keyPath: ['userId', 'wordId'] });
-                store.createIndex('userId', 'userId');
-            }
-        };
-    });
-    return dbPromise;
-}
+const getDB = createConnection(DB_NAME, DB_VERSION, db => {
+    if (!db.objectStoreNames.contains(LEGACY_STORE)) {
+        const store = db.createObjectStore(LEGACY_STORE, { keyPath: 'wordId' });
+        store.createIndex('syncStatus', 'syncStatus');
+        store.createIndex('due', 'due');
+    }
+    if (!db.objectStoreNames.contains(TIMEZONE_STORE)) db.createObjectStore(TIMEZONE_STORE, { keyPath: 'userId' });
+    if (!db.objectStoreNames.contains(OWNED_STORE)) {
+        const store = db.createObjectStore(OWNED_STORE, { keyPath: ['userId', 'wordId'] });
+        store.createIndex('userId', 'userId');
+    }
+});
 
 function transactionDone(transaction: IDBTransaction): Promise<void> {
     return new Promise((resolve, reject) => {

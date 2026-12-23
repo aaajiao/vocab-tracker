@@ -1,6 +1,8 @@
 // IndexedDB Audio Cache Service
 // Provides persistent storage for TTS audio blobs
 
+import { createConnection } from './indexedDb';
+
 const DB_NAME = 'vocab-tracker-audio-cache';
 const DB_VERSION = 1;
 const STORE_NAME = 'audio';
@@ -12,41 +14,18 @@ interface CachedAudio {
     createdAt: number;     // Creation timestamp
 }
 
-let dbPromise: Promise<IDBDatabase> | null = null;
-
-// Initialize IndexedDB
-function getDB(): Promise<IDBDatabase> {
-    if (dbPromise) return dbPromise;
-
-    dbPromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-        request.onerror = () => {
-            console.error('Failed to open IndexedDB:', request.error);
-            reject(request.error);
-        };
-
-        request.onsuccess = () => {
-            resolve(request.result);
-        };
-
-        request.onupgradeneeded = (event) => {
-            const db = (event.target as IDBOpenDBRequest).result;
-            if (!db.objectStoreNames.contains(STORE_NAME)) {
-                const store = db.createObjectStore(STORE_NAME, { keyPath: 'key' });
-                store.createIndex('createdAt', 'createdAt', { unique: false });
-            }
-        };
-    });
-
-    return dbPromise;
-}
+const getDB = createConnection(DB_NAME, DB_VERSION, db => {
+    if (!db.objectStoreNames.contains(STORE_NAME)) {
+        const store = db.createObjectStore(STORE_NAME, { keyPath: 'key' });
+        store.createIndex('createdAt', 'createdAt', { unique: false });
+    }
+});
 
 // Get cached audio by key
 export async function getCachedAudio(key: string): Promise<Blob | null> {
     try {
         const db = await getDB();
-        return new Promise((resolve) => {
+        return await new Promise((resolve) => {
             const transaction = db.transaction(STORE_NAME, 'readonly');
             const store = transaction.objectStore(STORE_NAME);
             const request = store.get(key);
@@ -70,7 +49,7 @@ export async function getCachedAudio(key: string): Promise<Blob | null> {
 export async function setCachedAudio(key: string, audioBlob: Blob): Promise<void> {
     try {
         const db = await getDB();
-        return new Promise((resolve, reject) => {
+        return await new Promise((resolve, reject) => {
             const transaction = db.transaction(STORE_NAME, 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
 
@@ -98,7 +77,7 @@ export async function setCachedAudio(key: string, audioBlob: Blob): Promise<void
 export async function getCacheStats(): Promise<{ count: number; totalSize: number }> {
     try {
         const db = await getDB();
-        return new Promise((resolve) => {
+        return await new Promise((resolve) => {
             const transaction = db.transaction(STORE_NAME, 'readonly');
             const store = transaction.objectStore(STORE_NAME);
             const request = store.getAll();
@@ -123,7 +102,7 @@ export async function getCacheStats(): Promise<{ count: number; totalSize: numbe
 export async function clearAudioCache(): Promise<void> {
     try {
         const db = await getDB();
-        return new Promise((resolve, reject) => {
+        return await new Promise((resolve, reject) => {
             const transaction = db.transaction(STORE_NAME, 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
             const request = store.clear();
@@ -141,7 +120,7 @@ export async function clearAudioCache(): Promise<void> {
 export async function deleteCachedAudio(key: string): Promise<void> {
     try {
         const db = await getDB();
-        return new Promise((resolve) => {
+        return await new Promise((resolve) => {
             const transaction = db.transaction(STORE_NAME, 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
             const request = store.delete(key);
@@ -161,7 +140,7 @@ export async function deleteCachedAudio(key: string): Promise<void> {
 export async function isAudioCached(key: string): Promise<boolean> {
     try {
         const db = await getDB();
-        return new Promise((resolve) => {
+        return await new Promise((resolve) => {
             const transaction = db.transaction(STORE_NAME, 'readonly');
             const store = transaction.objectStore(STORE_NAME);
             const request = store.count(IDBKeyRange.only(key));

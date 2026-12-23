@@ -37,6 +37,23 @@ describe('learning API transport', () => {
         storage.mockRestore();
     });
 
+    it('says the connection failed, not that the login expired, when the login service cannot be reached', async () => {
+        const unreachable = { data: { session: null }, error: { name: 'AuthRetryableFetchError' } };
+        auth.getSession.mockResolvedValueOnce(unreachable);
+        await expect(learningRequest('/words', { userId: 'user-a' })).rejects.toMatchObject({ code: 'network_error', status: 0 });
+        fetchMock.mockResolvedValueOnce(json({ error: { code: 'unauthorized' } }, 401));
+        auth.refreshSession.mockResolvedValueOnce(unreachable);
+        await expect(learningRequest('/words', { userId: 'user-a' })).rejects.toMatchObject({ code: 'network_error' });
+        auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: null });
+        await expect(learningRequest('/words', { userId: 'user-a' })).rejects.toMatchObject({ code: 'unauthorized', status: 401 });
+    });
+
+    it('reports the server time with an error so that a fast device clock can be detected', async () => {
+        const at = 'Wed, 23 Dec 2026 15:00:00 GMT';
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'future_timestamp' } }), { status: 400, headers: { Date: at } }));
+        await expect(learningRequest('/events', { userId: 'user-a', method: 'POST', body: {} })).rejects.toMatchObject({ code: 'future_timestamp', serverTime: Date.parse(at) });
+    });
+
     it('updates token scopes through the authenticated account without rotating the token', async () => {
         fetchMock.mockResolvedValueOnce(json({ data: { id: 'token-a', scopes: ['vocabulary:read', 'vocabulary:write'] } }));
         const result = await learningApi.updateTokenScopes('user-a', 'token-a', ['vocabulary:read', 'vocabulary:write']);

@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { enqueueReviewEvent, getReviewEvents, syncReviewEvents, getPendingReviewEventCount, projectReviewStates, clearReviewEventQueue, type ReviewEventInput, type QueuedReviewEvent } from './reviewEventQueue';
+import { discardFailedReviewEvents, enqueueReviewEvent, getReviewEvents, retryFailedReviewEvents, syncReviewEvents, getPendingReviewEventCount, projectReviewStates, clearReviewEventQueue, type ReviewEventInput, type QueuedReviewEvent } from './reviewEventQueue';
 import * as cache from './reviewCache';
 import { LearningApiError, type ApiReviewState } from './learningApi';
 import { initReviewState } from './srs';
@@ -136,6 +136,43 @@ describe('review event outbox', () => {
         await expect(enqueueReviewEvent('user-a', event('storage-failed'))).rejects.toThrow();
         expect(await getReviewEvents('user-a')).toEqual([]);
         expect(request).not.toHaveBeenCalled();
+    });
+
+    it('时钟偏快的作答按服务器时间换算后立即重发，不会卡住队列', async () => {
+        const serverNow = Date.now() - 2 * 3_600_000; // 本机快两小时
+        request.mockImplementation(async (_path, options) => {
+            if (Date.parse(options.body.practiced_at) > serverNow + 300_000) throw new LearningApiError('future_timestamp', '练习时间不能在未来', 400, serverNow);
+            return accepted();
+        });
+        await enqueueReviewEvent('user-a', event('ten-minutes-ago', { practiced_at: new Date(Date.now() - 600_000).toISOString() }));
+        await enqueueReviewEvent('user-a', event('next-day', { practiced_at: new Date(Date.now() + 86_400_000).toISOString() }));
+        expect(await syncReviewEvents('user-a')).toMatchObject({ synced: 2, failed: 0, deadLettered: 0, pending: 0, errors: [] });
+        const sent = request.mock.calls.map((call) => call[1].body);
+        expect(sent.map((body) => body.id)).toEqual(['ten-minutes-ago', 'ten-minutes-ago', 'next-day', 'next-day']);
+        expect(Math.abs(Date.parse(sent[1].practiced_at) - (serverNow - 600_000))).toBeLessThan(5000);
+        expect(Date.parse(sent[3].practiced_at)).toBe(serverNow);
+    });
+
+    it('换算后仍被拒绝或拿不到服务器时间时停止重试，交给用户处理', async () => {
+        await enqueueReviewEvent('user-a', event('always-early'));
+        request.mockRejectedValue(new LearningApiError('future_timestamp', '练习时间不能在未来', 400, Date.now()));
+        expect(await syncReviewEvents('user-a')).toMatchObject({ failed: 1, deadLettered: 1, pending: 0 });
+        expect(request).toHaveBeenCalledTimes(2);
+        await enqueueReviewEvent('user-b', event('no-server-time'));
+        request.mockRejectedValue(new LearningApiError('future_timestamp', '练习时间不能在未来', 400));
+        expect(await syncReviewEvents('user-b')).toMatchObject({ failed: 1, deadLettered: 1, pending: 0 });
+    });
+
+    it('未能同步的作答可以重试或丢弃，且只影响当前账号', async () => {
+        const rejected = new LearningApiError('invalid_input', '无法提交', 400);
+        for (const user of ['user-a', 'user-b']) { await enqueueReviewEvent(user, event(`bad-${user}`)); request.mockRejectedValueOnce(rejected); await syncReviewEvents(user); }
+        await retryFailedReviewEvents('user-a');
+        expect((await getReviewEvents('user-a'))[0].status).toBe('pending');
+        expect((await getReviewEvents('user-b'))[0].status).toBe('failed');
+        expect((await syncReviewEvents('user-a')).synced).toBe(1);
+        await enqueueReviewEvent('user-b', event('still-waiting', { practiced_at: '2026-09-23T11:00:00.000Z' }));
+        await discardFailedReviewEvents('user-b');
+        expect((await getReviewEvents('user-b')).map(entry => entry.event.id)).toEqual(['still-waiting']);
     });
 
     it('coalesces concurrent syncs for the same account', async () => {

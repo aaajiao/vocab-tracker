@@ -74,6 +74,8 @@ CLI 在第一次发送前固定 UUID，作答自动加 `source: "codex"`、当�
 {"word_id":"使用真实词UUID","session_id":"使用真实会话UUID","grade":"fuzzy","timezone":"Europe/Berlin","answer":"用户的实际短答","feedback":"需提示后才选对冠词","error_tags":["article"],"hint_count":1}
 ```
 
+`session_id` 只能用于该会话 `word_ids` 中的词。练习中临时练到的其他词仍可记作答，但要省略 `session_id`；否则服务端返回 `word_not_in_session` 且不会记录，重试也不会成功。此时先 `discard` 该请求，再用相同内容去掉 `session_id` 提交一次。
+
 `save-sentence.source_words` 沿用词库的原文字形；不要传虚构 UUID 当成词。
 
 用户明确说“加入生词本”时，根据上下文判断词或句、英语或德语，补齐准确的中文释义/中译即可写入，不追问分类或再次确认保存。若 status 已知缺少 `vocabulary:write`，不发送 add-word、不创建 pending，提示在网站现有连接开启“允许保存新词”，保留当前令牌。新获得的添加权限只用于所指条目，不恢复用户已要求停止保存的会话、作答或总结。新增单词正文示例：
@@ -89,6 +91,7 @@ CLI 在第一次发送前固定 UUID，作答自动加 `source: "codex"`、当�
 每次写入先把稳定 ID、账号、请求正文保存到本地安全目录；成功后移除。这里只存尚未确认的请求、最小会话句柄和绑定当前凭据摘要的已验证账号，不维护本地词库。连接验证过后，即使网络突然中断，真实作答也能先排队。可能含简短作答，因此不要随意展示或上传该目录。
 
 - `pending` 列出待写入请求元数据；`retry <request-id>` 用原请求和 ID 重发。只读和稳定 ID 的 POST 最多自动尝试 3 次，单次超时 10 秒；PATCH 不自动重试。
+- `word_not_in_session` 表示服务端明确没有记录：`discard` 后去掉 `session_id` 重新提交，不算重复作答。`future_timestamp` 表示作答时间晚于当前时间，服务端同样没有记录：校准设备时间，`discard` 后重新提交；原请求带着旧时间，直接 `retry` 仍会被拒绝。
 - 401/403 表示令牌或权限问题：停止写入，重新连接或调整权限后恢复。409 不循环重试、不换新事件 ID；先 `resume` / `events` 确认服务器现状。
 - `finish` 响应丢失时，先 `resume` 检查：若已完成且总结正确，可 `discard <request-id>` 删除本地重复请求；若仍 active，用最新版本明确恢复。不要对已经 completed 的会话再记作答。
 - `discard` 仅丢弃本地请求，不能撤回服务器结果；仅在已核实它已成功或用户明确放弃时使用。用户说“停止，不要保存”后不调用远程 finish/abandoned、不重试作答；该要求明确覆盖本次待写入时，只丢弃对应本地请求。已经确认保存的历史仍保留，不擅自删除。

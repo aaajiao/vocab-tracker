@@ -21,6 +21,8 @@ export async function authenticate(request: Request, db: SupabaseClient): Promis
         return { userId: data.user_id, scopes: data.scopes, kind: 'token', tokenId: data.id };
     }
     const { data, error } = await db.auth.getUser(token);
+    // 登录服务限流或故障不代表登录失效，不能让用户白白重新登录。
+    if (error && (!error.status || error.status === 429 || error.status >= 500)) throw new ApiError(503, 'unavailable', '暂时无法验证登录，请稍后重试');
     if (error || !data.user || data.user.is_anonymous) throw new ApiError(401, 'unauthorized', '登录已失效，请重新登录');
     return { userId: data.user.id, email: data.user.email, scopes: [...SCOPES], kind: 'session' };
 }

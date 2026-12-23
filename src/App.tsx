@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
-import type { Word, SentenceData, ExpansionPreviewItem, SentenceAnalysis, SentenceKeyword } from './types';
+import type { Word, SentenceData, ExpansionPreviewItem, SentenceAnalysis, SentenceKeyword, DetectResult } from './types';
 
 // Components
 import { Icons } from './components/Icons';
@@ -16,7 +16,7 @@ import PracticeHistoryPanel from './components/PracticeHistoryPanel';
 import { PageSkeleton } from './components/Skeleton';
 
 // Constants
-import { DEBOUNCE_DELAY, AI_TYPING_DELAY, STORAGE_KEYS, CATEGORY_CONFIG, sceneFromRegister } from './constants';
+import { DEBOUNCE_DELAY, AI_TYPING_DELAY, LOGOUT_FLUSH_MS, STORAGE_KEYS, CATEGORY_CONFIG, sceneFromRegister } from './constants';
 
 // Services
 import { getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
@@ -26,7 +26,8 @@ import { classifyInput } from './services/inputHeuristic';
 import { filterSavedSentences, type SentenceLanguageFilter } from './services/sentenceFilter';
 import { supabase } from './supabaseClient';
 import { getLegacyReviewBackup, discardLegacyReviewBackup } from './services/reviewCache';
-import { getReviewEvents } from './services/reviewEventQueue';
+import { sendHeldDeletes } from './services/materialQueue';
+import { discardFailedReviewEvents, getReviewEvents, retryFailedReviewEvents } from './services/reviewEventQueue';
 
 // Hooks
 import { useTheme } from './hooks/useTheme';
@@ -38,6 +39,7 @@ import { useDebounce } from './hooks/useDebounce';
 import { useToast } from './hooks/useToast';
 import { useUndo } from './hooks/useUndo';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
+import { useToday } from './hooks/useToday';
 
 interface NewWord {
     word: string;
@@ -49,16 +51,19 @@ interface NewWord {
     etymology?: string;
 }
 
+const emptyWord = (language: 'en' | 'de', word = ''): NewWord => ({ word, meaning: '', language, example: '', exampleCn: '', category: '', etymology: '' });
+
 function App() {
     // Hooks
     const { theme, toggleTheme } = useTheme();
-    const { user, loading: authLoading, showPasswordUpdate, setShowPasswordUpdate, logout } = useAuth();
+    const { user, loading: authLoading, unconfirmed, showPasswordUpdate, setShowPasswordUpdate, logout } = useAuth();
     const { toasts, showToast, dismissToast } = useToast();
     const { deletedItem, markDeleted, handleUndo, dismiss: dismissUndo } = useUndo();
 
     // Network status
     const { isOnline, pendingCount, failedCount = 0, isSyncing: networkSyncing, syncNow, refreshPendingCount } = useNetworkStatus({
         userId: user?.id,
+        enabled: !unconfirmed,
         onSyncComplete: (synced, failed, deadLettered) => {
             if (synced > 0) {
                 showToast('success', `已同步 ${synced} 项`);
@@ -118,6 +123,7 @@ function App() {
     } = useReview({
         userId: user?.id,
         words,
+        pendingWordIds,
         wordsLoading,
         isOnline,
         onPendingChange: refreshPendingCount,
@@ -131,7 +137,7 @@ function App() {
     // 收藏 tab 的语言过滤（本地状态，仅影响收藏列表展示）
     const [savedLanguageFilter, setSavedLanguageFilter] = useState<SentenceLanguageFilter>('all');
     const [isAdding, setIsAdding] = useState(false);
-    const [newWord, setNewWord] = useState<NewWord>({ word: '', meaning: '', language: 'en', example: '', exampleCn: '', category: '', etymology: '' });
+    const [newWord, setNewWord] = useState<NewWord>(() => emptyWord('en'));
     // 输入模式：单词 or 句子。默认由 classifyInput 本地预判，权威值以 detectAndAnalyze 的 AI 结果为准
     const [inputMode, setInputMode] = useState<'word' | 'sentence'>('word');
     const [sentenceDraft, setSentenceDraft] = useState<SentenceAnalysis | null>(null);
@@ -164,8 +170,20 @@ function App() {
         document.addEventListener('visibilitychange', refresh);
         return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); };
     }, [user?.id, refreshFromServer, refreshSentencesFromServer, refreshReviewFromServer]);
+    // 离开页面后看不到撤销提示，先把等待中的删除发出去；没发成的留在队列，下次打开继续。
+    useEffect(() => {
+        const send = () => { if (user?.id && isOnline && document.visibilityState === 'hidden') void sendHeldDeletes(user.id).catch(() => {}); };
+        document.addEventListener('visibilitychange', send);
+        return () => document.removeEventListener('visibilitychange', send);
+    }, [user?.id, isOnline]);
+    const handleLogout = useCallback(async () => {
+        // 退出后不再同步这个账号，先用几秒把刚删除的内容发出去
+        if (user?.id && isOnline) await Promise.race([sendHeldDeletes(user.id).catch(() => {}), new Promise(done => setTimeout(done, LOGOUT_FLUSH_MS))]);
+        await logout();
+    }, [user?.id, isOnline, logout]);
     const [newPassword, setNewPassword] = useState('');
     const [passwordSaving, setPasswordSaving] = useState(false);
+    const [passwordError, setPasswordError] = useState('');
     const [showSentence, setShowSentence] = useState(false);
     const [sentenceData, setSentenceData] = useState<SentenceData | null>(null);
     const [sentenceLoading, setSentenceLoading] = useState(false);
@@ -186,7 +204,10 @@ function App() {
     const [savingKeyword, setSavingKeyword] = useState<string | null>(null);
     const keywordLock = useRef(false);
     const aiTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-    const ignoreFetch = useRef(false);
+    // 由程序填入、已有解析结果的「语言:文本」，防抖自动翻译跳过它；用户一改动文本就失效
+    const filledKeyRef = useRef<string | null>(null);
+    // 用户为当前文本亲手选定的语言，优先于 AI 判断；文本一变就失效
+    const chosenLanguageRef = useRef<'en' | 'de' | null>(null);
     // AI 请求序号：每次发起 ++，回填前校验仍是最新，避免双请求竞态（后返回者覆盖）
     const aiSeqRef = useRef(0);
     // 保存最新的 newWord，供异步回调中读取（规避闭包捕获的过期值）
@@ -201,9 +222,9 @@ function App() {
     useLayoutEffect(() => {
         aiSeqRef.current++; generationSeq.current++;
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
-        setIsAdding(false); setShowSettings(false); setSearchQuery(''); setNewPassword(''); setSavingKeyword(null); keywordLock.current = false;
+        setIsAdding(false); setShowSettings(false); setSearchQuery(''); setNewPassword(''); setPasswordError(''); setSavingKeyword(null); keywordLock.current = false;
         setInputMode('word'); setSentenceDraft(null); setAiLoading(false); setSentenceAiLoading(false);
-        setNewWord({ word: '', meaning: '', language: 'en', example: '', exampleCn: '', category: '', etymology: '' });
+        setNewWord(emptyWord('en')); chosenLanguageRef.current = null;
         setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
         setSentenceLoading(false); setExpansionLoading(false); dismissUndo();
     }, [user?.id, dismissUndo]);
@@ -225,10 +246,8 @@ function App() {
 
     // AI content（仅单词模式逐字防抖重取；句子模式不逐字重取，交由 handleStartAdd / 手动切换触发）
     useEffect(() => {
-        if (ignoreFetch.current) {
-            ignoreFetch.current = false;
-            return;
-        }
+        if (filledKeyRef.current === `${newWord.language}:${newWord.word}`) return;
+        filledKeyRef.current = null;
         // 句子模式不逐字重取（用 ref 读当前模式，避免把 inputMode 加进依赖导致切换时重复请求）
         if (inputModeRef.current !== 'word') return;
         if (!newWord.word.trim()) return;
@@ -271,17 +290,18 @@ function App() {
         const word = words.find(w => w.id === wordId);
         if (!word || regeneratingId) return;
         if (!apiKey) { setShowSettings(true); showToast('info', '配置网页 AI 后即可生成例句。'); return; }
+        const owner = accountRef.current;
         setRegeneratingId(wordId);
-        const newEx = await regenerateExample(word.word, word.meaning, word.language, apiKey);
-        if (newEx) {
-            await updateWordExample(wordId, newEx.example, newEx.exampleCn);
-        }
-        setRegeneratingId(null);
+        try {
+            const newEx = await regenerateExample(word.word, word.meaning, word.language, apiKey, (msg) => { if (accountRef.current === owner) showToast('error', msg); });
+            if (newEx) await updateWordExample(wordId, newEx.example, newEx.exampleCn);
+        } finally { setRegeneratingId(null); }
     }, [words, apiKey, updateWordExample, regeneratingId, showToast]);
 
     // 重置并关闭添加表单（单词/句子两种模式共用）
     const resetAddForm = useCallback(() => {
         aiSeqRef.current++;
+        chosenLanguageRef.current = null;
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
         setIsAdding(false);
         setInputMode('word');
@@ -289,19 +309,34 @@ function App() {
         setSentenceAiLoading(false);
         setSentenceNeedsConnection(false);
         setAiLoading(false);
-        setNewWord(prev => ({ word: '', meaning: '', language: prev.language, example: '', exampleCn: '', category: '', etymology: '' }));
+        setNewWord(prev => emptyWord(prev.language));
         // 搜索框兼作句子/单词输入框，退出添加态时一并清空——否则残留的整句会把词列表按词过滤成空
         // （只剩刚存的句子在收藏命中），且这是纯内存态，用户只能退出重进才恢复。覆盖成功/取消/失败全路径。
         setSearchQuery('');
     }, []);
 
-    const handleStartAdd = async () => {
-        const seq = ++aiSeqRef.current;
-        const language = activeTab === 'en' || activeTab === 'de' ? activeTab : newWord.language;
+    // 句子草稿与表单的语言保持一致，切回单词或再次编辑时不会沿用旧语言
+    const fillSentence = (result: DetectResult, sentence: string) => {
+        const language = chosenLanguageRef.current ?? result.language;
         setNewWord(prev => ({ ...prev, language }));
-        setIsAdding(true);
+        setSentenceDraft(result.inputType === 'sentence'
+            ? { language, sentence: result.sentence, translation: result.translation, keywords: result.keywords, grammar: result.grammar, register: result.register }
+            // 用户手动指定为句子但 AI 判为单词：保留句子 UI，用可得信息兜底（无重点词/语法点）
+            : { language, sentence, translation: result.translation, keywords: [], grammar: [] });
+        setSentenceNeedsConnection(false);
+    };
+
+    const handleStartAdd = async () => {
+        const language = activeTab === 'en' || activeTab === 'de' ? activeTab : newWord.language;
         const text = searchQuery.trim();
-        if (!text) return;
+        if (!text) {
+            // 没有新内容（如连点两次）时只打开表单，不打断正在填写或解析的草稿
+            if (!isAdding) { setNewWord(prev => ({ ...prev, language })); setIsAdding(true); }
+            return;
+        }
+        const seq = ++aiSeqRef.current;
+        chosenLanguageRef.current = null;
+        setIsAdding(true);
         // 文本已捕获进 text/newWord，立即清空搜索框：进入添加态后词列表不再被这段整句过滤成空
         setSearchQuery('');
 
@@ -310,13 +345,14 @@ function App() {
         // 本地启发式先定默认模式，立即渲染对应骨架（不等 AI）
         const guessed = classifyInput(text);
         setInputMode(guessed);
-        ignoreFetch.current = true;
-        setNewWord(prev => ({ ...prev, word: text }));
+        filledKeyRef.current = apiKey ? `${language}:${text}` : null;
+        // 整份草稿重新开始，避免新词带着上一个词的释义或例句保存
+        setNewWord(emptyWord(language, text));
+        setAiLoading(false); setSentenceAiLoading(false); setSentenceNeedsConnection(false);
 
         if (guessed === 'sentence') {
             // 临时占位：先把原句显示出来，翻译/重点词随后由 AI 回填
             setSentenceDraft({ language, sentence: text, translation: '', keywords: [], grammar: [] });
-            setSentenceNeedsConnection(false);
         } else {
             setSentenceDraft(null);
         }
@@ -337,6 +373,14 @@ function App() {
 
         // 竞态防护：非最新请求直接丢弃，loading 由更新的请求负责收尾
         if (seq !== aiSeqRef.current) return;
+        // 解析失败后，补上或更换 API Key 时可以自动重试
+        if (!result) filledKeyRef.current = null;
+        // 判为单词但用户已另选语言：这份结果不适用，按所选语言重新翻译
+        if (result?.inputType === 'word' && chosenLanguageRef.current && chosenLanguageRef.current !== result.language) {
+            filledKeyRef.current = `${chosenLanguageRef.current}:${text}`;
+            await handleSwitchInputMode('word', true);
+            return;
+        }
 
         // 仅当输入框文本仍等于发起时文本才回填，避免「词与释义错配」
         if (newWordRef.current.word.trim() === text) {
@@ -344,7 +388,7 @@ function App() {
                 // AI 权威：判为单词 → 切到单词表单并回填
                 setInputMode('word');
                 setSentenceDraft(null);
-                ignoreFetch.current = true;
+                filledKeyRef.current = `${result.language}:${newWordRef.current.word}`;
                 setNewWord(prev => ({
                     ...prev,
                     language: result.language,
@@ -357,15 +401,7 @@ function App() {
             } else if (result && result.inputType === 'sentence') {
                 // AI 权威：判为句子 → 填充句子卡片
                 setInputMode('sentence');
-                setSentenceDraft({
-                    language: result.language,
-                    sentence: result.sentence,
-                    translation: result.translation,
-                    keywords: result.keywords ?? [],
-                    grammar: result.grammar ?? [],
-                    register: result.register
-                });
-                setSentenceNeedsConnection(false);
+                fillSentence(result, text);
             } else if (guessed === 'sentence') {
                 // AI 失败且当前处于句子模式：保留原句，提示需联网
                 setSentenceNeedsConnection(true);
@@ -382,7 +418,9 @@ function App() {
         setAiLoading(false); setSentenceAiLoading(false);
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
         setInputMode(mode);
-        const text = newWord.word.trim();
+        // 可能由解析完成后的回调触发，从 ref 读取当前草稿
+        const draft = newWordRef.current;
+        const text = draft.word.trim();
 
         if (mode === 'word') {
             setSentenceDraft(null);
@@ -392,13 +430,12 @@ function App() {
             setAiLoading(true);
             const content = await getAIContent(
                 text,
-                newWord.language,
+                draft.language,
                 apiKey,
                 (msg) => { if (seq === aiSeqRef.current) showToast('error', msg); }
             );
             if (seq !== aiSeqRef.current) return;
             if (content && newWordRef.current.word.trim() === text) {
-                ignoreFetch.current = true;
                 setNewWord(prev => ({
                     ...prev,
                     meaning: content.translation || prev.meaning,
@@ -413,7 +450,7 @@ function App() {
         } else {
             // 切到句子模式：先占位，再跑整句解析
             setSentenceNeedsConnection(false);
-            setSentenceDraft({ language: newWord.language, sentence: newWord.word, translation: '', keywords: [], grammar: [] });
+            setSentenceDraft({ language: draft.language, sentence: draft.word, translation: '', keywords: [], grammar: [] });
             if (!text) return;
             if (!apiKey) { setSentenceNeedsConnection(true); return; }
             setSentenceAiLoading(true);
@@ -424,30 +461,33 @@ function App() {
             );
             if (seq !== aiSeqRef.current) return;
             if (newWordRef.current.word.trim() === text) {
-                if (result && result.inputType === 'sentence') {
-                    setSentenceDraft({
-                        language: result.language,
-                        sentence: result.sentence,
-                        translation: result.translation,
-                        keywords: result.keywords ?? [],
-                        grammar: result.grammar ?? [],
-                        register: result.register
-                    });
-                } else if (result && result.inputType === 'word') {
-                    // 用户手动指定为句子但 AI 判为单词：保留句子 UI，用可得信息兜底（无重点词/语法点）
-                    setSentenceDraft({ language: result.language, sentence: text, translation: result.translation, keywords: [], grammar: [] });
-                } else {
-                    setSentenceNeedsConnection(true);
-                }
+                if (result) fillSentence(result, text);
+                else setSentenceNeedsConnection(true);
             }
             setAiLoading(false);
             setSentenceAiLoading(false);
         }
     };
 
+    // 切换语言只改语言，保留已输入的内容；单词按新语言重新翻译（由防抖效果触发）
+    const handleLanguageChange = (language: 'en' | 'de') => {
+        if (language === newWord.language) return;
+        chosenLanguageRef.current = language;
+        if (inputMode === 'sentence') {
+            setNewWord(prev => ({ ...prev, language }));
+            setSentenceDraft(prev => (prev ? { ...prev, language } : prev));
+            return;
+        }
+        aiSeqRef.current++;
+        // 会按新语言重新翻译时，等结果回来再允许保存，避免存入旧语言的释义
+        setAiLoading(Boolean(apiKey && newWord.word.trim()));
+        setNewWord(prev => ({ ...prev, language, example: '', exampleCn: '', category: '', etymology: '' }));
+    };
+
     // 修改原文即使旧分析失效，保存与朗读始终使用当前可见的原句。
     const handleInputTextChange = useCallback((text: string) => {
         aiSeqRef.current++;
+        chosenLanguageRef.current = null;
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
         setAiLoading(false); setSentenceAiLoading(false);
         setNewWord(previous => ({ ...previous, word: text, meaning: '', example: '', exampleCn: '', category: '', etymology: '' }));
@@ -463,11 +503,12 @@ function App() {
     }, []);
 
     // 判断某重点词是否已在生词本（大小写不敏感 + 同语言）
-    const isKeywordAdded = useCallback((word: string) => {
+    const keywordStatus = useCallback((word: string): 'saved' | 'pending' | null => {
         const draft = sentenceDraft;
-        if (!draft) return false;
+        if (!draft) return null;
         const target = word.trim().toLowerCase();
-        return words.some(w => w.word.toLowerCase() === target && w.language === draft.language && !pendingWordIds.has(w.id));
+        const match = words.find(w => w.word.trim().toLowerCase() === target && w.language === draft.language);
+        return match ? (pendingWordIds.has(match.id) ? 'pending' : 'saved') : null;
     }, [words, sentenceDraft, pendingWordIds]);
 
     // 把重点词加入生词本
@@ -484,13 +525,13 @@ function App() {
             language: draft.language,
             example: draft.sentence,
             exampleCn: draft.translation,
-            category: draft.register || 'daily',
+            category: sanitizeCategory(draft.register) || 'daily',
             etymology: '',
             date: new Date().toLocaleDateString('sv-SE')
         }, { silent: true });
-        if (saved && accountRef.current === owner) showToast('success', '已加入生词本');
+        if (saved && accountRef.current === owner) showToast(isOnline ? 'success' : 'info', isOnline ? '已加入生词本' : '已保存到本机，联网后同步');
         } finally { if (accountRef.current === owner) { keywordLock.current = false; setSavingKeyword(null); } }
-    }, [sentenceDraft, words, addWord, showToast]);
+    }, [sentenceDraft, addWord, showToast, isOnline]);
 
     // 句子卡片的 draft：sentenceDraft 为空时回退到基于当前输入的占位对象。
     // 用 useMemo 稳定引用，避免每次渲染都新建对象字面量导致 memo(SentenceCard) 失效。
@@ -592,14 +633,16 @@ function App() {
         [savedSentences, savedLanguageFilter, debouncedSearchQuery]
     );
 
+    const today = useToday();
     const formatDate = useCallback((d: string) => {
-        const today = new Date().toLocaleDateString('sv-SE');
-        const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('sv-SE');
+        const previous = new Date(`${today}T12:00:00`);
+        previous.setDate(previous.getDate() - 1);
+        const yesterday = previous.toLocaleDateString('sv-SE');
         if (d === today) return '今天';
         if (d === yesterday) return '昨天';
         // 按本地时区解析 YYYY-MM-DD，避免 new Date(d) 以 UTC 解析在负时区少显示一天
         return new Date(d + 'T00:00:00').toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
-    }, []);
+    }, [today]);
 
     const getCategoryClass = useCallback((cat: string) => {
         return CATEGORY_CONFIG[cat as keyof typeof CATEGORY_CONFIG]?.style || CATEGORY_CONFIG[''].style;
@@ -636,9 +679,11 @@ function App() {
         }
         const blob = new Blob([lines.join('\n')], { type: 'text/markdown' });
         const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
+        const href = URL.createObjectURL(blob);
+        a.href = href;
         a.download = `vocab-${new Date().toLocaleDateString('sv-SE')}.md`;
         a.click();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
         showToast('success', '导出成功');
     }, [words, showToast]);
 
@@ -666,7 +711,8 @@ function App() {
         }
         const selectedWords = shuffled.slice(0, count);
 
-        const result = await generateCombinedSentence(selectedWords, activeTab, apiKey);
+        let reason = '生成失败，请重试';
+        const result = await generateCombinedSentence(selectedWords, activeTab, apiKey, (msg) => { reason = msg; });
         if (seq !== generationSeq.current || accountRef.current !== owner) return;
 
         if (result) {
@@ -678,7 +724,7 @@ function App() {
             });
         } else {
             setSentenceData(null);
-            showToast('error', '生成失败，请重试');
+            showToast('error', reason);
         }
 
         setSentenceLoading(false);
@@ -701,7 +747,8 @@ function App() {
         // Use provided word or pick random one
         const sourceWord = word || langWords[Math.floor(Math.random() * langWords.length)];
 
-        const result = await generateVocabularyExpansion(sourceWord, apiKey);
+        let reason = '扩展失败，请重试';
+        const result = await generateVocabularyExpansion(sourceWord, apiKey, (msg) => { reason = msg; });
         if (seq !== generationSeq.current || accountRef.current !== owner) return;
 
         if (result) {
@@ -715,7 +762,7 @@ function App() {
             });
         } else {
             setExpansionData(null);
-            showToast('error', '扩展失败，请重试');
+            showToast('error', reason);
         }
 
         setExpansionLoading(false);
@@ -740,7 +787,7 @@ function App() {
         }));
         const saved = await addWords(selectedWords);
         if (!saved) return;
-        showToast('success', '已保存所选词汇');
+        showToast(isOnline ? 'success' : 'info', isOnline ? '已保存所选词汇' : '所选词汇已保存到本机，联网后同步');
 
         setShowExpansion(false);
         setExpansionData(null);
@@ -763,10 +810,12 @@ function App() {
 
     if (loading) return <PageSkeleton />;
 
+    const showBanner = !isOnline || networkSyncing || pendingCount > 0;
+
     return (
         <div className="max-w-xl mx-auto p-4 py-8">
             {/* Toast Notifications */}
-            <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+            <ToastContainer toasts={toasts} onDismiss={dismissToast} belowBanner={showBanner} />
 
             {/* Offline Banner */}
             {!isOnline && (
@@ -804,7 +853,7 @@ function App() {
             )}
 
             {/* Add top padding when banner is shown */}
-            {(!isOnline || networkSyncing || pendingCount > 0) && <div className="h-10" />}
+            {showBanner && <div className="h-10" />}
 
             {/* Header */}
             <div className="flex items-center justify-between mb-8">
@@ -814,7 +863,7 @@ function App() {
                     </div>
                     <div>
                         <div className="text-xl font-bold text-slate-800 dark:text-slate-100">词汇本</div>
-                        <div className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                        <div className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-1 whitespace-nowrap">
                             {isOnline ? (
                                 <>
                                     <Icons.Cloud /> 云端同步 {syncing && '· 同步中...'}
@@ -827,27 +876,27 @@ function App() {
                         </div>
                     </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex gap-0.5 sm:gap-2">
                     <button aria-label={theme === 'dark' ? '切换浅色模式' : '切换深色模式'} className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={toggleTheme}>
                         {theme === 'dark' ? <Icons.Sun /> : <Icons.Moon />}
                     </button>
                     <button aria-label="设置" aria-haspopup="dialog" aria-expanded={showSettings} className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={() => setShowSettings(!showSettings)}><Icons.Settings /></button>
                     {words.length > 0 && (
-                        <button className="flex items-center gap-2 px-3 py-2 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg active:scale-95 transition-all" onClick={exportWords}><Icons.Download /> 导出</button>
+                        <button className="flex items-center gap-2 px-2 sm:px-3 py-2 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap active:scale-95 transition-all" onClick={exportWords}><Icons.Download /> 导出</button>
                     )}
-                    <button className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={logout} title="退出登录"><Icons.LogOut /></button>
+                    <button className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={() => void handleLogout()} title="退出登录"><Icons.LogOut /></button>
                 </div>
             </div>
 
             {/* Password Update Modal */}
             {showPasswordUpdate && (
-                <SettingsDialog title="设置新密码" onClose={() => { if (!passwordSaving) { setShowPasswordUpdate(false); setNewPassword(''); } }}>
+                <SettingsDialog title="设置新密码" onClose={() => { if (!passwordSaving) { setShowPasswordUpdate(false); setNewPassword(''); setPasswordError(''); } }}>
                     <div className="space-y-3">
                         <p className="text-sm text-slate-500 mb-4">请输入您的新密码。</p>
                         <form onSubmit={async (e) => {
                             e.preventDefault();
                             if (newPassword.length < 6 || passwordSaving) return;
-                            setPasswordSaving(true);
+                            setPasswordSaving(true); setPasswordError('');
                             try {
                             const { error } = await supabase.auth.updateUser({ password: newPassword });
                             if (!error) {
@@ -855,9 +904,9 @@ function App() {
                                 setNewPassword('');
                                 showToast('success', '密码修改成功');
                             } else {
-                                showToast('error', '修改失败：' + error.message);
+                                setPasswordError('修改失败：' + error.message);
                             }
-                            } catch { showToast('error', '密码修改没有完成，请重试。'); }
+                            } catch { setPasswordError('密码修改没有完成，请重试。'); }
                             finally { setPasswordSaving(false); }
                         }}>
                             <input
@@ -872,11 +921,12 @@ function App() {
                                 required
                                 autoComplete="new-password"
                             />
+                            {passwordError && <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400 break-words">{passwordError}</p>}
                             <div className="flex gap-2">
                                 <button
                                     type="button"
                                     disabled={passwordSaving}
-                                    onClick={() => { setShowPasswordUpdate(false); setNewPassword(''); }}
+                                    onClick={() => { setShowPasswordUpdate(false); setNewPassword(''); setPasswordError(''); }}
                                     className="flex-1 px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700"
                                 >
                                     取消
@@ -895,7 +945,7 @@ function App() {
             )}
 
             {showSettings && user && <SettingsDialog onClose={() => setShowSettings(false)}>
-                <SettingsPanel key={user.id} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); await Promise.allSettled([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); }} />
+                <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); await Promise.allSettled([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); }} />
             </SettingsDialog>}
 
             {/* Stats */}
@@ -1134,16 +1184,16 @@ function App() {
                                             {expansionData.sourceWord.word}
                                         </span>
                                         <span className="text-xs text-slate-400">→</span>
-                                        <span className="text-xs px-2 py-0.5 bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400 rounded-full">
+                                        {expansionData.theme && <span className="text-xs px-2 py-0.5 bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400 rounded-full">
                                             {expansionData.theme}
-                                        </span>
+                                        </span>}
                                     </div>
 
                                     {/* New Words List */}
                                     <div className="space-y-3 mb-4">
                                         {expansionData.items.map((item, index) => (
                                             <div
-                                                key={item.word}
+                                                key={`${index}-${item.word}`}
                                                 className={`p-3 rounded-lg border transition-all cursor-pointer ${
                                                     item.selected
                                                         ? 'bg-purple-50 dark:bg-purple-900/20 border-purple-200 dark:border-purple-700'
@@ -1152,24 +1202,22 @@ function App() {
                                                 onClick={() => toggleWordSelection(index)}
                                             >
                                                 {/* Word Header */}
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <div className="flex items-center gap-2">
+                                                <div className="flex items-start justify-between gap-2 mb-2">
+                                                    <div className="flex items-start gap-2 min-w-0">
                                                         <input
                                                             type="checkbox"
                                                             aria-label={`选择 ${item.word}`}
                                                             onClick={event => event.stopPropagation()}
                                                             checked={item.selected}
                                                             onChange={() => toggleWordSelection(index)}
-                                                            className="w-4 h-4 rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                                                            className="w-4 h-4 mt-1 shrink-0 rounded border-slate-300 text-purple-600 focus:ring-purple-500"
                                                         />
-                                                        <span className="font-bold text-slate-800 dark:text-slate-100">
-                                                            {item.word}
-                                                        </span>
-                                                        <span className="text-sm text-slate-600 dark:text-slate-300">
-                                                            {item.meaning}
+                                                        <span className="min-w-0 wrap-anywhere">
+                                                            <span className="font-bold text-slate-800 dark:text-slate-100">{item.word}</span>{' '}
+                                                            <span className="text-sm text-slate-600 dark:text-slate-300">{item.meaning}</span>
                                                         </span>
                                                     </div>
-                                                    <span className="text-xs px-2 py-0.5 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 rounded-full">
+                                                    <span className="shrink-0 text-xs px-2 py-0.5 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 rounded-full">
                                                         {item.relationType === 'synonym' ? '近义' :
                                                          item.relationType === 'antonym' ? '反义' :
                                                          item.relationType === 'collocation' ? '搭配' :
@@ -1221,8 +1269,8 @@ function App() {
                     <div className="flex flex-wrap gap-2 mb-4">
                         {/* 语言开关 */}
                         <div className="flex gap-2 bg-slate-100 dark:bg-slate-700/50 p-1 rounded-lg w-fit">
-                            <button className={`px-3 py-1.5 rounded-md text-sm font-medium transition-all ${newWord.language === 'en' ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-blue-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'}`} disabled={syncing || savingId !== null} onClick={() => { setInputMode('word'); setSentenceDraft(null); setSentenceNeedsConnection(false); setNewWord(p => ({ ...p, language: 'en', word: '', meaning: '', example: '', exampleCn: '', category: '', etymology: '' })); }}>🇬🇧 英语</button>
-                            <button className={`px-3 py-1.5 rounded-md text-sm font-medium transition-all ${newWord.language === 'de' ? 'bg-white dark:bg-slate-600 text-green-600 dark:text-green-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'}`} disabled={syncing || savingId !== null} onClick={() => { setInputMode('word'); setSentenceDraft(null); setSentenceNeedsConnection(false); setNewWord(p => ({ ...p, language: 'de', word: '', meaning: '', example: '', exampleCn: '', category: '', etymology: '' })); }}>🇩🇪 德语</button>
+                            <button className={`px-3 py-1.5 rounded-md text-sm font-medium transition-all ${newWord.language === 'en' ? 'bg-white dark:bg-slate-600 text-blue-600 dark:text-blue-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'}`} disabled={syncing || savingId !== null} onClick={() => handleLanguageChange('en')}>🇬🇧 英语</button>
+                            <button className={`px-3 py-1.5 rounded-md text-sm font-medium transition-all ${newWord.language === 'de' ? 'bg-white dark:bg-slate-600 text-green-600 dark:text-green-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'}`} disabled={syncing || savingId !== null} onClick={() => handleLanguageChange('de')}>🇩🇪 德语</button>
                         </div>
                         {/* 单词 / 句子 分段开关 */}
                         <div className="flex gap-2 bg-slate-100 dark:bg-slate-700/50 p-1 rounded-lg w-fit">
@@ -1253,7 +1301,7 @@ function App() {
                             onSpeak={handleSpeakSentenceInput}
                             onTranslationChange={handleSentenceTranslationChange}
                             onAddKeyword={handleAddKeyword}
-                            isKeywordAdded={isKeywordAdded}
+                            keywordStatus={keywordStatus}
                             onSave={handleSaveSentenceInput}
                             onCancel={resetAddForm}
                         />
@@ -1309,6 +1357,17 @@ function App() {
                             const anchor = document.createElement('a'); anchor.href = href; anchor.download = 'vocab-review-backup.json'; anchor.click(); setTimeout(() => URL.revokeObjectURL(href), 1000);
                         } catch { showToast('error', '导出失败，请重试'); }
                     }}>导出本机复习备份</button>
+                    {failedEventCount > 0 && user && <>
+                        <button type="button" className="underline px-2 py-1" onClick={async () => {
+                            try { await retryFailedReviewEvents(user.id); await syncNow(); await refreshReviewFromServer(); }
+                            catch { showToast('error', '重试没有完成，请稍后再试'); }
+                        }}>重试同步练习</button>
+                        <button type="button" className="underline px-2 py-1" onClick={async () => {
+                            if (!window.confirm(`丢弃这 ${failedEventCount} 条未能同步的练习？丢弃后无法恢复，已同步的学习记录不受影响。`)) return;
+                            try { await discardFailedReviewEvents(user.id); await refreshReviewFromServer(); refreshPendingCount(); }
+                            catch { showToast('error', '丢弃没有完成，请重试'); }
+                        }}>丢弃这些练习</button>
+                    </>}
                     {legacyPendingCount > 0 && <button type="button" className="underline px-2 py-1" onClick={async () => {
                         if (!window.confirm('确认已经导出备份，并清除旧版离线复习状态？云端学习记录和新版待同步作答会保留。')) return;
                         await discardLegacyReviewBackup(); await refreshReviewFromServer();
@@ -1391,6 +1450,13 @@ function App() {
                             )}
                         </>
                     )}
+                </div>
+            ) : filteredWords.length === 0 && words.length > 0 && (debouncedSearchQuery.trim() || todayFilter) ? (
+                // 词库有词，只是当前搜索或筛选没有匹配
+                <div className="text-center py-16">
+                    <div className="text-6xl text-slate-200 dark:text-slate-700 mb-4">🔍</div>
+                    <div className="text-slate-500 font-medium mb-1">{debouncedSearchQuery.trim() ? '无匹配结果' : '今天还没有新增单词'}</div>
+                    <div className="text-sm text-slate-400">{debouncedSearchQuery.trim() ? '换个搜索词试试，或点「添加」收进生词本' : '再点一次「今日新增」可查看全部'}</div>
                 </div>
             ) : Object.keys(groupedByDate).length === 0 ? (
                 <div className="text-center py-16">

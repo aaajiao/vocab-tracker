@@ -1,0 +1,142 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SavedSentence, SentenceInput, Word } from '../types';
+import { useWords } from './useWords';
+import { useSentences } from './useSentences';
+import { getAllCachedWords, setCachedWords } from '../services/wordsCache';
+import { getAllCachedSentences, setCachedSentences } from '../services/sentencesCache';
+import { LearningApiError } from '../services/learningApi';
+import { getMaterialOperations, isHeld } from '../services/materialStore';
+import { sendHeldDeletes } from '../services/materialQueue';
+
+const request = vi.hoisted(() => vi.fn());
+vi.mock('../services/learningApi', async original => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
+vi.mock('../supabaseClient', () => ({ supabase: {} }));
+// 测试里缩短撤销期限，其余常量保持真实值。
+vi.mock('../constants', async original => ({ ...await original<typeof import('../constants')>(), UNDO_HOLD: 150 }));
+
+const newWord = { word: 'Haus', meaning: '房子', language: 'de' as const, example: 'Das Haus.', exampleCn: '房子。', category: '' as const, date: '2026-09-23', etymology: '词源' };
+const existingWord = (): Word => ({ ...newWord, id: crypto.randomUUID(), timestamp: 1 });
+const input: SentenceInput = { sentence: 'Ich suche ein Haus.', sentenceCn: '我在找房子。', language: 'de', scene: '租房', sourceType: 'input', sourceWords: [], keywords: [], grammar: [] };
+const existingSentence = (): SavedSentence => ({ id: crypto.randomUUID(), sentence: input.sentence, sentence_cn: input.sentenceCn, language: 'de', scene: input.scene, source_type: 'input', source_words: [], keywords: [], grammar: [], created_at: '2026-09-23T10:00:00Z' });
+const wordRow = (word: Word) => ({ ...word, example_cn: word.exampleCn, created_at: new Date(word.timestamp).toISOString() });
+const writes = () => request.mock.calls.filter(call => call[1]?.method).map(call => call[1].method as string);
+
+let root: Root, container: HTMLDivElement, words: ReturnType<typeof useWords>, sentences: ReturnType<typeof useSentences>;
+const showToast = vi.fn();
+function Probe({ owner }: { owner?: string }) { words = useWords({ userId: owner, isOnline: true, showToast }); sentences = useSentences({ userId: owner, isOnline: true, showToast }); return null; }
+async function until(check: () => boolean | Promise<boolean>) {
+    for (let i = 0; i < 300; i++) { await act(async () => { await new Promise(done => setTimeout(done, 2)); }); if (await check()) return; }
+    throw new Error('材料 hook 没有完成');
+}
+async function render(owner?: string) { await act(async () => root.render(<Probe owner={owner} />)); await until(() => !words.loading); }
+/** 模拟云端：保存当前词句，删除后不再返回。 */
+let cloud: { words: Word[] };
+beforeEach(() => {
+    cloud = { words: [] }; showToast.mockClear();
+    request.mockReset(); request.mockImplementation(async (path: string, options?: { method?: string; body?: Record<string, unknown> }) => {
+        if (options?.method === 'DELETE') cloud.words = cloud.words.filter(word => !path.includes(word.id));
+        if (options?.method) return { data: { ...options.body, created_at: options.body?.created_at || new Date().toISOString() } };
+        return { data: path.startsWith('/words') ? cloud.words.map(wordRow) : [], meta: { has_more: false } };
+    });
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+});
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
+
+describe('联网删除与撤销', () => {
+    it('撤销期内恢复同一条记录，云端从未收到删除，复习进度不受影响', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(); cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
+        await act(async () => { expect((await words.deleteWord(value.id))?.id).toBe(value.id); });
+        expect(words.words).toEqual([]);
+        await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
+        expect(words.words.map(word => word.id)).toEqual([value.id]); expect(showToast).toHaveBeenLastCalledWith('success', '已恢复');
+        await act(async () => { await new Promise(done => setTimeout(done, 300)); });
+        expect(writes()).toEqual([]); expect(await getMaterialOperations(owner)).toEqual([]);
+    });
+    it('撤销期过后才发送删除，期间的刷新也不会让词重新出现', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(); cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
+        await act(async () => { await words.deleteWord(value.id); });
+        await act(async () => { await words.refreshFromServer(); });
+        expect(words.words).toEqual([]); expect(writes()).toEqual([]);
+        await until(() => writes().length > 0);
+        expect(writes()).toEqual(['DELETE']); await until(async () => !(await getMaterialOperations(owner)).length);
+        expect(await getAllCachedWords(owner)).toEqual([]);
+    });
+    it('退出或离开页面时立即发送仍在等待的删除，不影响还没删除的内容', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(), kept = existingWord(); kept.word = 'Baum'; cloud.words = [value, kept];
+        await setCachedWords([value, kept], owner); await render(owner);
+        await act(async () => { await sendHeldDeletes(owner); }); expect(writes()).toEqual([]);
+        await act(async () => { await words.deleteWord(value.id); await sendHeldDeletes(owner); });
+        expect(writes()).toEqual(['DELETE']); expect(cloud.words.map(word => word.id)).toEqual([kept.id]); expect(await getMaterialOperations(owner)).toEqual([]);
+        // 此时再撤销，走云端恢复流程，内容不会丢
+        await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
+        expect(words.words.map(word => word.word).sort()).toEqual(['Baum', 'Haus']);
+    });
+    it('撤销删除会一并放回云端拒绝过的例句修改', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(); cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
+        const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (path: string, options?: { method?: string }) => { if (options?.method === 'PATCH') throw new LearningApiError('invalid_input', '格式', 400); return respond(path, options); });
+        await act(async () => { await words.updateWordExample(value.id, '新例句', '新翻译'); });
+        const [rejected] = await getMaterialOperations(owner); expect(rejected.status).toBe('failed');
+        await act(async () => { await words.deleteWord(value.id); }); expect((await getMaterialOperations(owner)).map(op => op.action)).toEqual(['delete']);
+        await act(async () => { await words.restoreWord(value); });
+        expect(words.words[0].example).toBe('新例句'); expect(await getMaterialOperations(owner)).toEqual([rejected]);
+    });
+    it('设备时钟被往回调后，删除不会一直停在撤销期', () => {
+        const op = { hold_until: 1_000_000 } as Parameters<typeof isHeld>[0];
+        expect(isHeld(op, 999_000)).toBe(true); expect(isHeld(op, 1_000_001)).toBe(false); expect(isHeld(op, 1_000_000 - 3_600_000)).toBe(false);
+    });
+    it('句子同样先保留再删除', async () => {
+        const owner = crypto.randomUUID(), kept = existingSentence(); await setCachedSentences([kept], owner);
+        request.mockImplementation(async (path: string, options?: { method?: string }) => options?.method ? { data: {} } : { data: path.startsWith('/sentences') ? [kept] : [], meta: {} });
+        await render(owner); await until(() => sentences.savedSentences.length === 1);
+        await act(async () => { await sentences.unsaveSentence(kept.id); }); expect(sentences.savedSentences).toEqual([]);
+        await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(true); }); expect(showToast).toHaveBeenLastCalledWith('success', '已恢复');
+        expect(sentences.savedSentences.map(item => item.id)).toEqual([kept.id]); expect(writes()).toEqual([]);
+        await act(async () => { await sentences.unsaveSentence(kept.id); }); await until(() => writes().length > 0); expect(writes()).toEqual(['DELETE']);
+        await until(async () => !(await getAllCachedSentences(owner)).length);
+    });
+    it('删除后又手动加回，再点撤销不会出现两份', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(); cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
+        await act(async () => { await words.deleteWord(value.id); });
+        await act(async () => { expect(await words.addWord({ ...newWord, meaning: '房屋' })).toBe(true); });
+        expect(words.words).toHaveLength(1); const readded = words.words[0].id; expect(readded).not.toBe(value.id);
+        await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
+        expect(words.words.map(word => word.id)).toEqual([readded]); expect(writes()).toEqual(['DELETE', 'POST']);
+    });
+});
+
+describe('刷新与保存交错', () => {
+    it('下载词库时又保存了新内容，会重新下载而不是丢掉整份词库', async () => {
+        const owner = crypto.randomUUID(); cloud.words = Array.from({ length: 5 }, (_, i) => ({ ...existingWord(), word: `Wort${i}` }));
+        let release!: () => void; const gate = new Promise<void>(done => { release = done; }); let held = false;
+        const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (path: string, options?: { method?: string }) => {
+            const answer = await respond(path, options);
+            if (!options?.method && path.startsWith('/words') && !held) { held = true; await gate; }
+            return answer;
+        });
+        await act(async () => root.render(<Probe owner={owner} />)); await until(() => held);
+        await act(async () => { expect(await words.addWord(newWord)).toBe(true); });
+        cloud.words = [...cloud.words, words.words[0]];
+        await act(async () => release()); await until(() => words.words.length === 6);
+    });
+    it('保存途中退出登录，同一账号重新登录后表单不会一直显示保存中', async () => {
+        const owner = crypto.randomUUID(); await render(owner);
+        let finish!: () => void; const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (path: string, options?: { method?: string; body?: Record<string, unknown> }) => { if (options?.method === 'POST') await new Promise<void>(done => { finish = done; }); return respond(path, options); });
+        let saving!: Promise<boolean>; let savingSentence!: Promise<boolean>;
+        await act(async () => { saving = words.addWord(newWord); await new Promise(done => setTimeout(done, 20)); });
+        expect(words.syncing).toBe(true);
+        await act(async () => root.render(<Probe owner={undefined} />));
+        await act(async () => { finish(); await saving; });
+        await render(owner); expect(words.syncing).toBe(false);
+        await act(async () => { savingSentence = sentences.saveSentence(input); await new Promise(done => setTimeout(done, 20)); });
+        expect(sentences.savingId).not.toBeNull();
+        await act(async () => root.render(<Probe owner={undefined} />));
+        await act(async () => { finish(); await savingSentence; });
+        await render(owner); expect(sentences.savingId).toBeNull();
+    });
+});
