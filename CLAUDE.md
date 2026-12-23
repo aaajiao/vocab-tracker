@@ -20,6 +20,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Pre-commit**: Run `bun run typecheck`, `bun run test:all`, and `bun run build`. Tests cover services, IndexedDB, React lifecycle, server authorization, PGlite/PostgreSQL and the Codex CLI. Verify changed UI in a browser as well.
 
+**CI**: `.github/workflows/ci.yml` runs both type checks, all tests and the build on every pull request and on `main` (check name `ci`). Merging to `main` deploys production, so merge a pull request only after both `ci` and Vercel pass.
+
 **Test setup**: Vitest + happy-dom + fake-indexeddb. Tests live alongside source as `*.test.ts`. Config: `vitest.config.ts`. Setup file: `src/test/setup.ts`. See `src/services/*.test.ts` for examples — when adding a new service, add a test file co-located with it.
 
 No ESLint or Prettier configured. Follow existing code patterns.

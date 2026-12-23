@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 仓库是公开的，只给读权限；这里的检查不需要任何密钥
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # PR 有新提交时停掉旧的一次；main 上每次合并都跑完
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.node-version'
+
+      # Bun 版本取自 package.json 的 packageManager，升级时只改一处
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: 'package.json'
+
+      - run: bun install --frozen-lockfile
+
+      - name: Typecheck (TypeScript 7)
+        run: bun run typecheck
+
+      - name: Typecheck (TypeScript 6 compatibility)
+        run: bun run typecheck:compat
+
+      - name: Tests
+        run: bun run test
+
+      - name: Codex CLI tests
+        run: bun run test:codex
+
+      - name: Build
+        run: bun run build
