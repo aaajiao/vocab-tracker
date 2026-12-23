@@ -1,0 +1,3 @@
+[install]
+# 只安装发布满 3 天的版本，避开刚发布就被撤回或投毒的包
+minimumReleaseAge = 259200

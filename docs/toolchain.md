@@ -1,12 +1,12 @@
 # Toolchain and compatibility
 
-The repository pins direct dependencies and commits `bun.lock`. Use Bun 1.4.2 and `bun install --frozen-lockfile` for repeatable installs. Node.js 24 is the deployment target, with 24.22.1 as the minimum security version (`engines.node`: `>=24.22.1 <25`). `.nvmrc` and `.node-version` select that baseline for local Node tooling; the host's global Node version is independent and should not be changed as part of a repository upgrade.
+The repository pins direct dependencies and commits `bun.lock`. Use Bun 1.4.5 and `bun install --frozen-lockfile` for repeatable installs. Node.js 24 is the deployment target, with 24.24.0 as the minimum security version (`engines.node`: `>=24.24.0 <25`). `.nvmrc` and `.node-version` select that baseline for local Node tooling; the host's global Node version is independent and should not be changed as part of a repository upgrade.
 
-The baseline includes the [October 21, 2026 Node.js security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases). Vercel manages patch versions within Node 24; the repository settings alone do not prove that a deployed function has received the patch. The build prints its Node version, and `api/learning.ts` logs `[runtime] node=...` once when a Vercel instance loads. Verify the deployment-scoped function logs separately; an `OPTIONS /api/v1/me` request returns 405 before authentication or database access.
+The baseline includes the [December 9, 2026 Node.js security fixes](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases). Vercel manages patch versions within Node 24; the repository settings alone do not prove that a deployed function has received the patch. The build prints its Node version, and `api/learning.ts` logs `[runtime] node=...` once when a Vercel instance loads. Verify the deployment-scoped function logs separately; an `OPTIONS /api/v1/me` request returns 405 before authentication or database access.
 
 ## TypeScript
 
-- `@typescript/native` aliases `typescript@7.0.2` and provides the default `tsc` executable.
+- `@typescript/native` aliases `typescript@7.1.2` and provides the default `tsc` executable.
 - `typescript` aliases `@typescript/typescript6@6.0.2`. Its API entry re-exports `@typescript/old`, locked to the real `typescript@6.0.3` implementation. The wrapper version and underlying compiler version are different.
 - `bun run typecheck` uses TypeScript 7. `bun run typecheck:compat` uses `tsc6` and verifies compatibility with consumers of the previous compiler API.
 - `tsconfig.json` explicitly declares its root and Node/Bun/Vite types, and checks app, server, API, scripts, database tests, the Codex CLI implementation, and Vite/Vitest configuration. Codex behavior tests run separately with Bun.
@@ -24,6 +24,16 @@ VITE_DEV_LAN=1 VITE_DEV_ALLOWED_HOSTS=vocab.local bun run dev
 ```
 
 The custom hostname list is comma-separated. Vite's normal localhost/IP rules still apply; `allowedHosts: true` is not used. The OpenAI development proxy validates HTTPS certificates.
+
+## Upgrade policy
+
+- Take releases that have been public for at least three days. `minimumReleaseAge` in `bunfig.toml` enforces this whenever versions are resolved; it does not affect `--frozen-lockfile` installs. Make an exception only for a security fix that this app needs sooner.
+- Read the upstream release notes for everything that changed. Upstream may ship a behavior change as a fix: supabase-js 2.119 changed what `signOut()` does offline.
+- Set direct versions in `package.json`, then run `bun update` so transitive packages move too. Do not delete `bun.lock`: a regenerated file gets `lockfileVersion: 2`, while an update in place keeps version 1. Vercel ignores `packageManager` for Bun and picks its Bun version from the lockfile version (1 installs with Bun 1.3, 2 with Bun 1.4), and Bun 1.3 cannot read version 2.
+- Bun is only used for local work, so take a new minor version once its behavior changes have been checked against `server/dev.ts` and `tests/codex`. Bun 1.5 makes `Bun.serve()` default to production mode. `@types/bun` follows the pinned Bun version.
+- Write `minimumReleaseAge` as a number of seconds; Bun 1.3 on Vercel rejects strings such as `"3d"`.
+- Keep `@types/node` on 24.x, matching the deployment runtime, and `typescript` on the TypeScript 6 compatibility package.
+- When a Node.js 24 security release appears, raise the baseline in `engines.node`, `.nvmrc`, `.node-version` and this document.
 
 ## Upgrade checks
 

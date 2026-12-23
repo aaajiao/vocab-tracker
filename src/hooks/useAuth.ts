@@ -57,7 +57,9 @@ export function useAuth(): UseAuthReturn {
     }, []);
 
     const logout = async () => {
-        await supabase.auth.signOut();
+        // 离线或服务端故障时全局退出会失败并保留登录状态，此时改为只退出本机
+        const { error } = await supabase.auth.signOut();
+        if (error) await supabase.auth.signOut({ scope: 'local' });
     };
 
     return {

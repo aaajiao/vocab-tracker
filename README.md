@@ -3,7 +3,7 @@
 A multi-language vocabulary learning app powered by AI. Enter a word and get Chinese translations, contextual examples, etymology analysis, and natural voice pronunciation — all generated automatically.
 
 ![React](https://img.shields.io/badge/React-19.3-61DAFB?logo=react)
-![Vite](https://img.shields.io/badge/Vite-8.3-646CFF?logo=vite)
+![Vite](https://img.shields.io/badge/Vite-8.4-646CFF?logo=vite)
 ![Tailwind](https://img.shields.io/badge/Tailwind_CSS-4.3-38B2AC?logo=tailwind-css)
 ![OpenAI](https://img.shields.io/badge/OpenAI-GPT--6--Luna-412991?logo=openai)
 
@@ -31,7 +31,7 @@ A multi-language vocabulary learning app powered by AI. Enter a word and get Chi
 
 ### Prerequisites
 
-- [Bun](https://bun.sh/) 1.4.2 for package management and project scripts; Node.js 24.22.1 or newer within 24.x for deployment-compatible Node tooling (`.nvmrc` / `.node-version` pin the security baseline)
+- [Bun](https://bun.sh/) 1.4.5 for package management and project scripts; Node.js 24.24.0 or newer within 24.x for deployment-compatible Node tooling (`.nvmrc` / `.node-version` pin the security baseline)
 - [OpenAI API Key](https://platform.openai.com/api-keys) (required for AI features)
 
 ### Install & Run
@@ -80,7 +80,7 @@ Push to your Git repository. Vercel will auto-detect Vite and deploy. Configure 
 - **Frontend**: React 19, Vite 8, Tailwind CSS 4
 - **Backend / Storage**: Supabase (Auth + Postgres)
 - **AI**: OpenAI gpt-6-luna with reasoning disabled (translation & examples), OpenAI gpt-realtime-2.1-mini with the marin voice (audio)
-- **Tooling / Runtime**: Bun 1.4.2, TypeScript 7 with TypeScript 6 API compatibility; Vercel functions run on Node.js 24. See [toolchain and local-network setup](docs/toolchain.md).
+- **Tooling / Runtime**: Bun 1.4.5, TypeScript 7 with TypeScript 6 API compatibility; Vercel functions run on Node.js 24. See [toolchain and local-network setup](docs/toolchain.md).
 
 ## Project Structure
 
