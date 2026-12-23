@@ -42,7 +42,15 @@ The custom hostname list is comma-separated. Vite's normal localhost/IP rules st
 - `bun audit --prod` lists what the app and the API install at runtime. Keep it at zero. Workbox is a development dependency whose runtime parts and their dependency `idb` still ship in the service worker, so treat `idb` and every `workbox-*` advisory except `workbox-build` as production ones.
 - `bun audit fix` makes the smallest fix the dependents' ranges allow and keeps `lockfileVersion: 1`. It ignores `minimumReleaseAge` for the vulnerable packages and marks them `newer than --minimum-release-age`. Take such a version right away for a production dependency or a high or critical advisory; otherwise wait until it is three days old. If something the fixed package needs is also too new, the command fails without changing the lockfile; allow that package by its exact name in `minimumReleaseAgeExcludes`, and remove the entry before merging.
 - Accept an advisory only when no compatible release fixes it and the package stays out of the browser bundle and the API function. Record it in [the dependency assessment](dependency-assessment.md) with the next dependency change.
-- Updates and checks are run from the maintainer's own environment. The repository has no GitHub Actions workflow and no Dependabot configuration on purpose.
+- GitHub lists Dependabot security updates as [not supported for Bun](https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories), so leave that repository setting off. Other Bun projects report security PRs that change `package.json` without `bun.lock`, which a frozen install rejects. Security fixes come from the checks above.
+
+## Dependabot
+
+- `.github/dependabot.yml` asks for version updates every Monday at 06:00 Europe/Berlin: one PR for minor and patch releases, one for major releases. Its cooldown matches `minimumReleaseAge`.
+- Treat its PRs as proposals. It updates direct dependencies only, skips npm aliases (`typescript` and `@typescript/native`), and does not touch `packageManager`, the Node baseline or the documents. Take the versions into the weekly update PR, run the upgrade checks there and merge that one. Dependabot closes its own PR once `main` has the versions; close it by hand if it is still open after the next Monday run.
+- It ignores new majors of `@types/node`, which follows the deployment runtime, and all of `@types/bun`, which follows the pinned Bun version.
+- `vercel.json` turns off preview deployments for `dependabot/**` branches, because a failed preview sends the owner an email.
+- Checks still run from the maintainer's own environment. The repository has no GitHub Actions workflow on purpose; the Dependabot runs listed under Actions are GitHub's own.
 
 ## Upgrade checks
 
