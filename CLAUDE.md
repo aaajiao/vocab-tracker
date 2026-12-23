@@ -14,7 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | Test (watch) | `bun run test:watch` |
 | Preview Build | `bun run preview` |
 
-**Runtime**: Use the pinned Bun version for package management and scripts. Vercel functions target Node.js 24, with a minimum security version of 24.22.1 in `engines.node` and local version files. `@types/node` stays on the compatible 24.x type definitions. Verify the deployed patch version separately; Vercel manages it. Do not change global Node/Bun installations for repository maintenance.
+**Runtime**: Use the pinned Bun version for package management and scripts. Vercel functions target Node.js 24, with a minimum security version of 24.24.0 in `engines.node` and local version files. `@types/node` stays on the compatible 24.x type definitions. Verify the deployed patch version separately; Vercel manages it. Do not change global Node/Bun installations for repository maintenance.
 
 **TypeScript**: `@typescript/native` aliases TypeScript 7 and owns `tsc`; `typescript` aliases `@typescript/typescript6`, which re-exports the real TypeScript 6 compiler API through `@typescript/old`. `tsc6` checks compatibility. Preserve both until Vercel and other compiler-API consumers no longer need the legacy API. See [toolchain notes](docs/toolchain.md).
 
