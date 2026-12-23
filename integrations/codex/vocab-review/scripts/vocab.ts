@@ -121,7 +121,11 @@ export async function sendPending(client: ApiClient, store: SecureStore, request
         await store.clearPending(request.id);
         return { ...result, request_id: request.id };
     } catch (error) {
-        if (error instanceof ClientError) { error.requestId = request.id; throw error; }
+        if (error instanceof ClientError) {
+            // 只有这里能确定请求已经落盘；读取失败时不能声称保留了写入。
+            if (error.code === 'NETWORK_ERROR') throw new ClientError(error.code, '连接失败或超时；待写入请求已保留，可用原请求 ID 重试。', error.status, request.id);
+            error.requestId = request.id; throw error;
+        }
         throw new ClientError('WRITE_UNCONFIRMED', '写入结果未确认；请求已保留，使用原请求 ID 恢复。', 0, request.id);
     }
 }
@@ -176,9 +180,13 @@ export async function run(args: string[]): Promise<unknown> {
             ...(p.path === '/sessions' && typeof p.body.id === 'string' ? { session_id: p.body.id } : {}),
         })) };
     }
+    if (['discard', 'retry', 'resume'].includes(command) && (positional.length !== 1 || Object.keys(flags).length)) {
+        throw new ClientError('INVALID_ARGUMENT', `${command} 每次只接受一个 ID；没有执行任何操作。`);
+    }
     if (command === 'discard') {
-        await store.clearPending(requireUuid(positional[0]));
-        return { data: { discarded: positional[0], note: '仅删除本地待写入请求，不撤销已到达服务器的结果。' } };
+        const id = requireUuid(positional[0]);
+        if (!await store.clearPending(id)) throw new ClientError('NOT_FOUND', '未找到这条待写入请求；用 pending 查看当前列表。', 0, id);
+        return { data: { discarded: id, note: '仅删除本地待写入请求，不撤销已到达服务器的结果。' } };
     }
     const credentials = await loadCredentials(store);
     const client = new ApiClient(credentials.api_url, credentials.token);

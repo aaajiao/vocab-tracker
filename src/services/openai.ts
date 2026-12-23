@@ -59,6 +59,8 @@ function fields(value: unknown): Fields {
 }
 
 function text(value: unknown): string {
+    // 多个释义有时会以数组返回
+    if (Array.isArray(value)) return value.map(text).filter(Boolean).join('; ');
     return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
 }
 

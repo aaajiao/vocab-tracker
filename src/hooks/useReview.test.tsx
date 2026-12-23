@@ -138,6 +138,49 @@ describe('useReview durable event flow', () => {
         expect(entries[0].event.practiced_at).toBe('2026-09-23T00:30:00.000Z');
     });
 
+    describe('复习途中词库变化', () => {
+        const second: Word = { ...word, id: 'word-b', word: 'Baum' };
+        function Live({ list, pending, online = false }: { list: Word[]; pending?: Set<string>; online?: boolean }) {
+            current = useReview({ userId: 'user-a', words: list, pendingWordIds: pending, isOnline: online, onError });
+            return null;
+        }
+        const reviewReads = () => request.mock.calls.filter((call) => call[0].startsWith('/review')).length;
+
+        it('删除的词离开本次复习，改过的例句以最新内容显示，词表短暂为空时不结束', async () => {
+            await upsert({ ...fromReviewRow(baseline()), wordId: second.id }, 'synced', 'user-a');
+            await act(async () => root.render(<Live list={[word, second]} />)); await settle();
+            await act(async () => current.startSession());
+            const [first, other] = current.session!.cards;
+            await act(async () => root.render(<Live list={[]} />));
+            expect(current.session!.cards).toHaveLength(2);
+            await act(async () => root.render(<Live list={[{ ...first, example: '新例句' }]} />));
+            expect(current.session!.cards.map((card) => card.id)).toEqual([first.id]);
+            expect(current.currentCard!.example).toBe('新例句'); expect(other).toBeTruthy();
+            await act(async () => { await current.gradeWord(first.id, 'known'); });
+            expect(current.isSessionFinished).toBe(true);
+        });
+
+        it('新增的词在云端确认后立即纳入复习，确认前不白白刷新', async () => {
+            await act(async () => root.render(<Live online list={[word]} />)); await settle();
+            const before = reviewReads();
+            await act(async () => root.render(<Live online list={[word, second]} pending={new Set([second.id])} />)); await settle();
+            expect(reviewReads()).toBe(before);
+            await act(async () => root.render(<Live online list={[word, second]} pending={new Set()} />)); await settle(() => reviewReads() > before);
+        });
+
+        it('离线跨过午夜后更新到期数量', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-03-10T10:00:00.000Z'));
+            await upsert({ ...fromReviewRow(baseline()), due: '2026-03-11' }, 'synced', 'user-a');
+            const list = [word];
+            await act(async () => root.render(<Live list={list} />)); await settle();
+            expect(current.dueCount).toBe(0);
+            vi.setSystemTime(new Date('2026-03-11T10:00:00.000Z'));
+            await act(async () => { window.dispatchEvent(new Event('focus')); });
+            expect(current.dueCount).toBe(1);
+        });
+    });
+
     it('survives StrictMode effect replay without creating review events', async () => {
         await act(async () => root.render(<StrictMode><Probe online /></StrictMode>));
         await settle();

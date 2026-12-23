@@ -53,6 +53,26 @@ describe('useAuth', () => {
         expect(state.user).toBeNull();
     });
 
+    // 使用真实的登录客户端：过期会话续期时，服务器拒绝与连不上要有不同结果。
+    it.each([['rejected by the server', 400, null], ['unreachable', 503, 'user-a']])('handles an expired login whose refresh is %s', async (_name, status, expected) => {
+        vi.useRealTimers();
+        const stored = JSON.stringify({ access_token: 'a.b.c', refresh_token: 'refresh', token_type: 'bearer', expires_in: 3600, expires_at: 1, user });
+        localStorage.setItem('sb-test-auth-token', stored);
+        const client = createClient('https://project-ref.supabase.co', 'anon', {
+            auth: { storageKey: 'sb-test-auth-token', storage: localStorage, autoRefreshToken: false, detectSessionInUrl: false },
+            global: { fetch: (async () => Response.json({ code: status, error_code: 'refresh_token_not_found', msg: 'x' }, { status })) as unknown as typeof fetch },
+        });
+        vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+        auth.getSession.mockImplementation(() => client.auth.getSession());
+        auth.onAuthStateChange.mockImplementation((listener: Listener) => client.auth.onAuthStateChange(listener as never));
+        await mount();
+        for (let waited = 0; state.loading && waited < 4500; waited += 50) await act(async () => { await new Promise(done => setTimeout(done, 50)); });
+        expect(state.loading).toBe(false);
+        expect(state.user?.id ?? null).toBe(expected);
+        expect(localStorage.getItem('sb-test-auth-token') === null).toBe(expected === null);
+        vi.restoreAllMocks();
+    }, 10_000);
+
     it('keeps the storage key that Supabase uses by default, so existing logins survive', async () => {
         vi.stubEnv('VITE_SUPABASE_URL', 'https://project-ref.supabase.co'); vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
         const actual = await vi.importActual<typeof import('../supabaseClient')>('../supabaseClient');

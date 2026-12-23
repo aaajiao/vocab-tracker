@@ -50,9 +50,16 @@ VITE_SUPABASE_ANON_KEY=your-supabase-anon-key
 
 # Optional — can also be set in the app settings UI
 VITE_OPENAI_API_KEY=sk-proj-xxxxx
+
+# Required by the learning API that loads and saves words, sentences and reviews.
+# Server-only: never prefix this secret with VITE_.
+SUPABASE_SERVICE_ROLE_KEY=your-server-only-key
 ```
 
+Start the learning API and the web app in two terminals. Without the API you can sign in, but nothing loads or syncs:
+
 ```bash
+bun run dev:api
 bun run dev
 ```
 
@@ -62,7 +69,7 @@ Visit http://localhost:5173
 
 Open **Settings → Codex 练习** to create a connection. Install the companion Skill with `bun run codex:install`, then connect in your terminal. Codex automatically builds 10 exercises from your words and saved sentences across English and German, prioritizing the same spaced-repetition schedule used on the website. It saves completed attempts and summaries, and can add words or sentences when you ask. No language, category, or session settings are required. See [setup, API, and deployment details](docs/codex-learning-api.md).
 
-For local API development, run `bun run dev:api` alongside `bun run dev`. Set `SUPABASE_SERVICE_ROLE_KEY` in your ignored local environment and Vercel's server environment; never prefix this secret with `VITE_`.
+The Skill uses the same learning API as the website; see [Install & Run](#install--run) for running it locally.
 
 ## macOS App
 
@@ -74,6 +81,7 @@ Push to your Git repository. Vercel will auto-detect Vite and deploy. Configure 
 
 - `VITE_SUPABASE_URL`
 - `VITE_SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY` — required by the learning API; server-only, never expose it with a `VITE_` prefix
 
 ## Tech Stack
 

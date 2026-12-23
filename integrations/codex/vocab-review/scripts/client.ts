@@ -11,7 +11,8 @@ export class ClientError extends Error {
 export function redact(text: string, token = ''): string {
     const withoutToken = token ? text.split(token).join('[REDACTED]') : text;
     return withoutToken.replace(/\bvt_[A-Za-z0-9_-]{12,}/g, '[REDACTED]')
-        .replace(/Bearer\s+[^\s"<>]+/gi, 'Bearer [REDACTED]');
+        // 只匹配凭据形状的长串；普通例句里也会出现 bearer，不能改写学习内容或破坏 JSON。
+        .replace(/Bearer\s+(?=\S*\d)[A-Za-z0-9._~+/=-]{20,}/gi, 'Bearer [REDACTED]');
 }
 
 export function normalizeApiUrl(input: string): string {
@@ -80,7 +81,7 @@ export class ApiClient {
     identityKey(): string { return createHash('sha256').update(`${this.baseUrl}\n${this.token}`).digest('hex'); }
 
     async request(method: string, path: string, body?: JsonObject): Promise<ApiResult> {
-        if (!/^\/[a-z][a-z0-9/-]*(?:\?[^#]*)?$/.test(path) || path.includes('..') || path.includes('\\')) {
+        if (!/^\/[a-z][a-z0-9/-]*(?:\?[^#]*)?$/.test(path) || /\.\.|\\/.test(path.split('?', 1)[0])) {
             throw new ClientError('INVALID_PATH', '无效的 API 路径。');
         }
         const url = new URL(`${this.baseUrl}${path}`);
@@ -99,7 +100,7 @@ export class ApiClient {
                 });
             } catch {
                 if (attempt + 1 < maxAttempts) { await this.pause(attempt); continue; }
-                throw new ClientError('NETWORK_ERROR', '连接失败或超时；待写入请求已保留，可用原请求 ID 重试。');
+                throw new ClientError('NETWORK_ERROR', '连接失败或超时，请检查网络后重试。');
             }
             if (response.status >= 300 && response.status < 400) {
                 throw new ClientError('REDIRECT_BLOCKED', '网站返回重定向；为保护令牌未继续。请确认正确的网站地址。', response.status);
@@ -120,10 +121,15 @@ export class ApiClient {
                     409: '记录发生冲突；读取最新会话或事件后处理，不要生成新 ID 重复提交。',
                     429: '请求过于频繁，请稍后重试原请求。',
                 };
+                // 服务端已明确拒绝且没有记录，附上可执行的下一步。
+                const rejections: Record<string, string> = {
+                    word_not_in_session: '这个词不在该会话的 word_ids 中，作答没有记录；discard 此请求后，去掉 session_id 重新提交这次作答。',
+                    future_timestamp: 'practiced_at 晚于当前时间，作答没有记录；请校准设备时间后重试原请求。',
+                };
                 const error = payload && typeof payload === 'object' ? (payload as { error?: unknown }).error : undefined;
                 const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
                 throw new ClientError(typeof code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(code) && !code.includes(this.token) && !code.startsWith('vt_') ? code : `HTTP_${response.status}`,
-                    messages[response.status] ?? 'API 拒绝了请求；请检查输入和服务状态。', response.status);
+                    (typeof code === 'string' && Object.hasOwn(rejections, code) ? rejections[code] : messages[response.status]) ?? 'API 拒绝了请求；请检查输入和服务状态。', response.status);
             }
             if (!payload || typeof payload !== 'object' || !('data' in payload)) {
                 throw new ClientError('INVALID_RESPONSE', 'API 响应缺少 data。', response.status);

@@ -341,8 +341,8 @@ describe('模型输出缺字段或格式不符', () => {
             keywords: [{ word: 'das Zuhause', meaning: '家' }, { word: 'nur Wort' }, 'text', null], grammar: null });
         expect(await detectAndAnalyze('Ich bin zu Hause.', 'k')).toEqual({ inputType: 'sentence', language: 'de', sentence: 'Ich bin zu Hause.',
             translation: '我在家。', register: undefined, keywords: [{ word: 'das Zuhause', meaning: '家' }], grammar: [] });
-        reply({ inputType: 'word', language: 'en', translation: '酷', category: 'casual' });
-        expect(await detectAndAnalyze('cool', 'k')).toEqual({ inputType: 'word', language: 'en', translation: '酷', example: '', exampleCn: '', category: '', etymology: '' });
+        reply({ inputType: 'word', language: 'en', translation: ['酷', '凉爽', null], category: 'casual' });
+        expect(await detectAndAnalyze('cool', 'k')).toEqual({ inputType: 'word', language: 'en', translation: '酷; 凉爽', example: '', exampleCn: '', category: '', etymology: '' });
         reply({ inputType: 'word', language: 'fr', translation: '你好' });
         expect(await detectAndAnalyze('bonjour', 'k')).toBeNull();
     });

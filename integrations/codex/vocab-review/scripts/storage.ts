@@ -24,12 +24,13 @@ export class SecureStore {
         await chmod(this.directory, 0o700);
     }
 
+    // Windows 不使用这类权限位（总是显示为可读），文件由用户目录自身的访问控制保护。
     async read<T>(name: string): Promise<T | null> {
         await this.initialize();
         const path = this.path(name);
         try {
             const stat = await lstat(path);
-            if (stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())) {
+            if (stat.isSymbolicLink() || !stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) || (process.getuid && stat.uid !== process.getuid())) {
                 throw new ClientError('UNSAFE_STORAGE', '本地连接文件权限不安全，要求 0600。');
             }
             return JSON.parse(await readFile(path, 'utf8')) as T;
@@ -55,8 +56,13 @@ export class SecureStore {
         }
     }
 
-    async remove(name: string): Promise<void> {
-        await unlink(this.path(name)).catch(error => { if (error.code !== 'ENOENT') throw new ClientError('STORAGE_ERROR', '无法删除本地连接文件。'); });
+    /** 返回文件是否原本存在。 */
+    async remove(name: string): Promise<boolean> {
+        try { await unlink(this.path(name)); return true; }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+            throw new ClientError('STORAGE_ERROR', '无法删除本地连接文件。');
+        }
     }
 
     private path(name: string): string {

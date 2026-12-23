@@ -180,7 +180,8 @@ export function useReview({ userId, words, pendingWordIds, wordsLoading = false,
     // 复习途中删除的词不再出现在后面的卡片里；改过的例句以最新内容为准。
     useEffect(() => {
         const current = sessionRef.current;
-        if (wordsLoading || !current) return;
+        // 清理缓存或切换账号时词表会短暂为空，不能据此结束正在进行的复习
+        if (wordsLoading || !current || !words.length) return;
         const latest = new Map(words.map((word) => [word.id, word]));
         const cards = current.cards.filter((card, index) => index < current.index || latest.has(card.id)).map((card) => latest.get(card.id) || card);
         if (cards.length === current.cards.length && cards.every((card, index) => card === current.cards[index])) return;
