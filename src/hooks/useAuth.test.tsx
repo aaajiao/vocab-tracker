@@ -14,11 +14,11 @@ vi.mock('../supabaseClient', async () => {
         supabase: createClient('https://auth.example.invalid', 'anon', {
             auth: { autoRefreshToken: false },
             global: {
-                fetch: async input => {
+                fetch: (async (input: RequestInfo | URL) => {
                     const url = new URL(String(input));
                     if (url.pathname.endsWith('/logout')) { server.scopes.push(url.searchParams.get('scope')); return server.logout(); }
                     return Response.json(session);
-                },
+                }) as typeof fetch,
             },
         }),
     };
