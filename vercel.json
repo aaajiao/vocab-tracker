@@ -1,6 +1,11 @@
 {
     "installCommand": "bun install --frozen-lockfile --force",
     "buildCommand": "bun run build",
+    "git": {
+        "deploymentEnabled": {
+            "dependabot/**": false
+        }
+    },
     "rewrites": [
         {
             "source": "/api/v1/:route(.*)",

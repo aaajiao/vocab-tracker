@@ -1,0 +1,29 @@
+# Dependabot 只负责提出版本更新。GitHub 不支持 Bun 项目的自动安全更新，漏洞由每日检查处理。
+# 验证与合并规则见 docs/toolchain.md。
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Berlin"
+    # 与 bunfig.toml 的 minimumReleaseAge 保持一致
+    cooldown:
+      default-days: 3
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+      major:
+        update-types:
+          - "major"
+    ignore:
+      # 跟随部署用的 Node.js 24
+      - dependency-name: "@types/node"
+        update-types:
+          - "version-update:semver-major"
+      # 跟随 packageManager 固定的 Bun 版本，两者一起升级
+      - dependency-name: "@types/bun"
