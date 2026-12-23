@@ -190,4 +190,11 @@ describe('词句 hook 的账号与持久化边界', () => {
         await settle(() => review.totalTracked === 1);
         expect((await getReviewEvents(owner))[0].event.id).toBe(attempt); expect(words.words[0].id).toBe(value.id); expect(review.aheadCount).toBe(1);
     });
+    it('搜索忽略首尾空格和大小写，手机输入法补的空格不会让已有的词消失', async () => {
+        const owner = crypto.randomUUID(); await setCachedWords([{ ...existingWord(), meaning: 'IT 术语; 房子' }], owner);
+        await render(owner, false); await settle(() => words.words.length === 1);
+        for (const query of ['haus ', ' HAUS', 'it 术语 ']) expect(words.getFilteredWords('all', query, false)).toHaveLength(1);
+        expect(words.getFilteredWords('all', '   ', false)).toHaveLength(1);
+        expect(words.getFilteredWords('all', 'zzz', false)).toHaveLength(0);
+    });
 });

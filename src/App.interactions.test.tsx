@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { STORAGE_KEYS } from './constants';
 
-const mocks = vi.hoisted(() => ({ addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), syncNow: vi.fn(), generateVocabularyExpansion: vi.fn(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
+const mocks = vi.hoisted(() => ({ addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), generateVocabularyExpansion: vi.fn(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
 const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, getFiltered: () => [], getGrouped: () => ({}) }));
 vi.mock('./supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user, loading: false, showPasswordUpdate: false, setShowPasswordUpdate: stable.noop, logout: stable.refresh }) }));
@@ -15,7 +15,7 @@ vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: 
 vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: () => ({ isOnline: true, pendingCount: mocks.pendingCount, failedCount: mocks.failedCount, isSyncing: false, syncNow: mocks.syncNow, refreshPendingCount: stable.refresh }) }));
 vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, dueCount: 0, reviewedTodayCount: 0, totalTracked: 0, tomorrowDueCount: 0, aheadCount: 0, session: null, currentCard: null, isSessionFinished: false, summary: null, startSession: stable.noop, startAheadSession: stable.noop, nextRound: stable.noop, endSession: stable.noop, gradeWord: stable.refresh, previewFor: () => null, removeReviewState: stable.noop, refreshFromServer: stable.refresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
 vi.mock('./components/SettingsPanel', () => ({ default: () => <p>设置内容</p> }));
-vi.mock('./services/openai', async (original) => ({ ...await original<typeof import('./services/openai')>(), getAIContent: vi.fn().mockResolvedValue(null), detectAndAnalyze: mocks.detectAndAnalyze, generateVocabularyExpansion: mocks.generateVocabularyExpansion }));
+vi.mock('./services/openai', async (original) => ({ ...await original<typeof import('./services/openai')>(), getAIContent: mocks.getAIContent, detectAndAnalyze: mocks.detectAndAnalyze, generateVocabularyExpansion: mocks.generateVocabularyExpansion }));
 
 function setValue(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
     const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -38,7 +38,7 @@ describe('App draft and save recovery', () => {
         vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, String(value)), removeItem: (key: string) => storage.delete(key), clear: () => storage.clear() });
         mocks.words = []; mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
         mocks.user = { id: 'user-a', email: 'test@example.invalid' };
-        mocks.addWord.mockResolvedValue(false);
+        mocks.addWord.mockResolvedValue(false); mocks.getAIContent.mockResolvedValue(null);
         mocks.saveSentence.mockResolvedValue(false);
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
         localStorage.clear(); localStorage.setItem(STORAGE_KEYS.API_KEY_DELETED, 'true');
@@ -162,5 +162,37 @@ describe('App draft and save recovery', () => {
         expect(mocks.addWord).toHaveBeenCalledOnce();
         expect(mocks.showToast).not.toHaveBeenCalledWith('success', '已加入生词本');
         expect(host.querySelector('[aria-label="单词、短语或句子原文"]')).toBeTruthy();
+    });
+
+    it('translates again after one small correction to a word the AI already filled in', async () => {
+        vi.useFakeTimers();
+        try {
+            localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+            mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'word', language: 'en', translation: '旧释义', example: '', exampleCn: '', category: 'daily' });
+            mocks.getAIContent.mockResolvedValue({ translation: '房子', example: '', exampleCn: '', category: 'daily' });
+            await act(async () => root.render(<App />));
+            await input('搜索词汇或输入新内容', 'hous');
+            await act(async () => button('添加').click());
+            await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+            const meaning = () => host.querySelector<HTMLInputElement>('[aria-label="中文翻译"]')!.value;
+            expect(meaning()).toBe('旧释义');
+            expect(mocks.getAIContent).not.toHaveBeenCalled();
+            await input('单词、短语或句子原文', 'house');
+            await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+            expect(mocks.getAIContent).toHaveBeenCalledExactlyOnceWith('house', 'en', 'sk-test-only', expect.any(Function));
+            expect(meaning()).toBe('房子');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('says that nothing matched instead of claiming the word list is empty', async () => {
+        vi.useFakeTimers();
+        try {
+            mocks.words = [{ id: 'a', word: 'appointment', language: 'en' }];
+            await act(async () => root.render(<App />));
+            await input('搜索词汇或输入新内容', 'zzz');
+            await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+            expect(host.textContent).toContain('无匹配结果');
+            expect(host.textContent).not.toContain('还没有单词');
+        } finally { vi.useRealTimers(); }
     });
 });

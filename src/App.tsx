@@ -186,7 +186,8 @@ function App() {
     const [savingKeyword, setSavingKeyword] = useState<string | null>(null);
     const keywordLock = useRef(false);
     const aiTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-    const ignoreFetch = useRef(false);
+    // 由程序填入、已有解析结果的「语言:文本」，防抖自动翻译跳过它；用户一改动文本就失效
+    const filledKeyRef = useRef<string | null>(null);
     // AI 请求序号：每次发起 ++，回填前校验仍是最新，避免双请求竞态（后返回者覆盖）
     const aiSeqRef = useRef(0);
     // 保存最新的 newWord，供异步回调中读取（规避闭包捕获的过期值）
@@ -225,10 +226,8 @@ function App() {
 
     // AI content（仅单词模式逐字防抖重取；句子模式不逐字重取，交由 handleStartAdd / 手动切换触发）
     useEffect(() => {
-        if (ignoreFetch.current) {
-            ignoreFetch.current = false;
-            return;
-        }
+        if (filledKeyRef.current === `${newWord.language}:${newWord.word}`) return;
+        filledKeyRef.current = null;
         // 句子模式不逐字重取（用 ref 读当前模式，避免把 inputMode 加进依赖导致切换时重复请求）
         if (inputModeRef.current !== 'word') return;
         if (!newWord.word.trim()) return;
@@ -310,7 +309,7 @@ function App() {
         // 本地启发式先定默认模式，立即渲染对应骨架（不等 AI）
         const guessed = classifyInput(text);
         setInputMode(guessed);
-        ignoreFetch.current = true;
+        filledKeyRef.current = apiKey ? `${language}:${text}` : null;
         setNewWord(prev => ({ ...prev, word: text }));
 
         if (guessed === 'sentence') {
@@ -344,7 +343,7 @@ function App() {
                 // AI 权威：判为单词 → 切到单词表单并回填
                 setInputMode('word');
                 setSentenceDraft(null);
-                ignoreFetch.current = true;
+                filledKeyRef.current = `${result.language}:${newWordRef.current.word}`;
                 setNewWord(prev => ({
                     ...prev,
                     language: result.language,
@@ -398,7 +397,6 @@ function App() {
             );
             if (seq !== aiSeqRef.current) return;
             if (content && newWordRef.current.word.trim() === text) {
-                ignoreFetch.current = true;
                 setNewWord(prev => ({
                     ...prev,
                     meaning: content.translation || prev.meaning,
@@ -814,7 +812,7 @@ function App() {
                     </div>
                     <div>
                         <div className="text-xl font-bold text-slate-800 dark:text-slate-100">词汇本</div>
-                        <div className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                        <div className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-1 whitespace-nowrap">
                             {isOnline ? (
                                 <>
                                     <Icons.Cloud /> 云端同步 {syncing && '· 同步中...'}
@@ -827,13 +825,13 @@ function App() {
                         </div>
                     </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex gap-0.5 sm:gap-2">
                     <button aria-label={theme === 'dark' ? '切换浅色模式' : '切换深色模式'} className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={toggleTheme}>
                         {theme === 'dark' ? <Icons.Sun /> : <Icons.Moon />}
                     </button>
                     <button aria-label="设置" aria-haspopup="dialog" aria-expanded={showSettings} className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={() => setShowSettings(!showSettings)}><Icons.Settings /></button>
                     {words.length > 0 && (
-                        <button className="flex items-center gap-2 px-3 py-2 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg active:scale-95 transition-all" onClick={exportWords}><Icons.Download /> 导出</button>
+                        <button className="flex items-center gap-2 px-2 sm:px-3 py-2 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap active:scale-95 transition-all" onClick={exportWords}><Icons.Download /> 导出</button>
                     )}
                     <button className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={logout} title="退出登录"><Icons.LogOut /></button>
                 </div>
@@ -1143,7 +1141,7 @@ function App() {
                                     <div className="space-y-3 mb-4">
                                         {expansionData.items.map((item, index) => (
                                             <div
-                                                key={item.word}
+                                                key={`${index}-${item.word}`}
                                                 className={`p-3 rounded-lg border transition-all cursor-pointer ${
                                                     item.selected
                                                         ? 'bg-purple-50 dark:bg-purple-900/20 border-purple-200 dark:border-purple-700'
@@ -1391,6 +1389,13 @@ function App() {
                             )}
                         </>
                     )}
+                </div>
+            ) : filteredWords.length === 0 && words.length > 0 && (debouncedSearchQuery.trim() || todayFilter) ? (
+                // 词库有词，只是当前搜索或筛选没有匹配
+                <div className="text-center py-16">
+                    <div className="text-6xl text-slate-200 dark:text-slate-700 mb-4">🔍</div>
+                    <div className="text-slate-500 font-medium mb-1">{debouncedSearchQuery.trim() ? '无匹配结果' : '今天还没有新增单词'}</div>
+                    <div className="text-sm text-slate-400">{debouncedSearchQuery.trim() ? '换个搜索词试试，或点「添加」收进生词本' : '再点一次「今日新增」可查看全部'}</div>
                 </div>
             ) : Object.keys(groupedByDate).length === 0 ? (
                 <div className="text-center py-16">

@@ -94,10 +94,14 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             intents.current.delete(fingerprint); return true;
         } catch { if (isCurrent()) showToast?.('error', '更新例句失败，请重试。'); return false; }
     }, [userId, isCurrent, isOnline, loadLocal, onPendingChange, showToast]);
-    const getFilteredWords = useCallback((activeTab: string, searchQuery: string, todayFilter: boolean) => words.filter(word =>
-        (activeTab === 'all' || activeTab === 'saved' || word.language === activeTab)
-        && (!searchQuery || word.word.toLowerCase().includes(searchQuery.toLowerCase()) || word.meaning.includes(searchQuery))
-        && (!todayFilter || word.date === new Date().toLocaleDateString('sv-SE'))), [words]);
+    const getFilteredWords = useCallback((activeTab: string, searchQuery: string, todayFilter: boolean) => {
+        // 与收藏句搜索一致：忽略首尾空白（手机输入法常自动补空格）与大小写。
+        const query = searchQuery.trim().toLowerCase();
+        return words.filter(word =>
+            (activeTab === 'all' || activeTab === 'saved' || word.language === activeTab)
+            && (!query || word.word.toLowerCase().includes(query) || word.meaning.toLowerCase().includes(query))
+            && (!todayFilter || word.date === new Date().toLocaleDateString('sv-SE')));
+    }, [words]);
     const getGroupedByDate = useCallback((items: Word[]) => items.reduce<Record<string, Word[]>>((groups, word) => { (groups[word.date] ||= []).push(word); return groups; }, {}), []);
     const stats = useMemo(() => ({ total: words.length, en: words.filter(word => word.language === 'en').length, de: words.filter(word => word.language === 'de').length, today: words.filter(word => word.date === new Date().toLocaleDateString('sv-SE')).length }), [words]);
     return { words, pendingWordIds, loading, syncing: busy.owner === userId && busy.count > 0, addWord, addWords, deleteWord, updateWordExample, restoreWord, getFilteredWords, getGroupedByDate, stats, refreshFromServer };
