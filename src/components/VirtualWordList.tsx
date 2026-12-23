@@ -74,12 +74,13 @@ function VirtualWordList({
     const flatListRef = useRef<FlatListItem[]>([]);
     flatListRef.current = flatList;
 
-    // Stable getItemKey callback - uses ref to avoid dependency on flatList
+    // 必须随 flatList 更新：虚拟列表靠它判断是否重新计算位置。
+    // 否则筛选后行数恰好不变时，会沿用旧卡片的高度，造成重叠或空隙。
     const getItemKey = useCallback((index: number) => {
-        const item = flatListRef.current[index];
+        const item = flatList[index];
         if (!item) return index;
         return item.type === 'header' ? `header-${item.date}` : item.id!;
-    }, []);
+    }, [flatList]);
 
     // Stable estimateSize callback with etymology height calculation
     const estimateSize = useCallback((index: number) => {
@@ -164,7 +165,7 @@ function VirtualWordList({
                                     </span>
                                     {word.category && <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${getCategoryClass(word.category)}`}>{getCategoryLabel(word.category)}</span>}
                                     <button type="button" aria-label={`朗读 ${word.word}`} className="min-w-0 max-w-full text-left text-lg font-bold text-slate-800 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1 transition-colors" onClick={() => speakWord(word.word, word.language, setSpeakingId, word.id, apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)))}>
-                                        <span className="min-w-0 break-words">{word.word}</span>
+                                        <span className="min-w-0 wrap-anywhere">{word.word}</span>
                                         <span aria-hidden="true" className={`shrink-0 p-1.5 rounded-full hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 active:scale-90 transition-all ${speakingId === word.id ? 'text-blue-600 bg-blue-50 dark:bg-blue-900/30 animate-pulse-ring' : (cachedKeys.has(wordCacheKey) ? 'text-blue-400/80 dark:text-blue-400/60' : 'text-slate-400')}`}>
                                             <Icons.Speaker playing={speakingId === word.id} cached={cachedKeys.has(wordCacheKey)} />
                                         </span>

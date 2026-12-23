@@ -1,5 +1,5 @@
 // OpenAI API service functions
-import type { AIContent, RegeneratedExample, CombinedSentence, Word, ExpansionNewWord, DetectResult } from '../types';
+import type { AIContent, RegeneratedExample, CombinedSentence, Word, ExpansionNewWord, DetectResult, SentenceKeyword, GrammarPoint } from '../types';
 
 // Expansion response type
 export interface ExpansionResponse {
@@ -10,6 +10,8 @@ export interface ExpansionResponse {
 // Constants
 const OPENAI_API_ENDPOINT = "/api/openai/v1/chat/completions";
 const DEFAULT_MODEL = "gpt-6-luna";
+// 正常几秒内返回；连接挂起时及时结束，避免界面一直停在“分析中”。
+const REQUEST_TIMEOUT = 45_000;
 
 // Types for internal use
 interface OpenAIMessage {
@@ -49,15 +51,74 @@ export function parseJSONResponse<T>(content: string): T | null {
     }
 }
 
+// ---- 模型输出不可信：字段可能缺失、为 null 或类型不符，先整理成约定的形状再交给界面 ----
+type Fields = Record<string, unknown>;
+
+function fields(value: unknown): Fields {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : {};
+}
+
+function text(value: unknown): string {
+    return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
+}
+
+function list<T>(value: unknown, read: (item: Fields) => T | null): T[] {
+    return Array.isArray(value) ? value.map(item => read(fields(item))).filter((item): item is NonNullable<typeof item> => item !== null) : [];
+}
+
+// 只有英语和德语能保存，其余语言视为无法解析
+function readLanguage(value: unknown): 'en' | 'de' | null {
+    const name = text(value).toLowerCase();
+    if (/^(en|eng|english|en[-_].*)$/.test(name)) return 'en';
+    if (/^(de|deu|ger|german|deutsch|de[-_].*)$/.test(name)) return 'de';
+    return null;
+}
+
+function readContent(data: Fields): AIContent | null {
+    const translation = text(data.translation);
+    if (!translation) return null;
+    return {
+        translation, example: text(data.example), exampleCn: text(data.exampleCn),
+        category: sanitizeCategory(data.category), etymology: text(data.etymology)
+    };
+}
+
+function readKeyword(item: Fields): SentenceKeyword | null {
+    const word = text(item.word), meaning = text(item.meaning), partOfSpeech = text(item.partOfSpeech);
+    return word && meaning ? { word, meaning, ...(partOfSpeech ? { partOfSpeech } : {}) } : null;
+}
+
+function readGrammar(item: Fields): GrammarPoint | null {
+    const point = text(item.point), explanation = text(item.explanation);
+    return point && explanation ? { point, explanation } : null;
+}
+
+function readExpansion(item: Fields): ExpansionNewWord | null {
+    const word = text(item.word), meaning = text(item.meaning), partOfSpeech = text(item.partOfSpeech);
+    if (!word || !meaning) return null;
+    return {
+        word, meaning, sentence: text(item.sentence), sentenceCn: text(item.sentenceCn),
+        ...(partOfSpeech ? { partOfSpeech } : {}), relationType: text(item.relationType) || 'related'
+    };
+}
+
 // 统一的错误提示文案（简体中文），供 onError 回调分发到 UI
 const AI_GENERIC_ERROR = 'AI 服务暂时不可用，请稍后再试';
+const AI_TIMEOUT_ERROR = 'AI 响应超时，请重试';
+const AI_CONTENT_ERROR = 'AI 返回的内容不完整，请重试';
+
+function isTimeout(error: unknown): boolean {
+    return (error as { name?: string } | null)?.name === 'TimeoutError';
+}
 
 // Core API call wrapper
+// read：把模型返回的 JSON 整理成约定的形状，缺少必要字段时返回 null
 // onError：可选回调，失败时以中文提示分发到调用方（保持返回类型 T|null 不变、向后兼容）
 async function callOpenAI<T>(
     messages: OpenAIMessage[],
     apiKey: string,
-    maxTokens: number = 400,
+    maxTokens: number,
+    read: (data: Fields) => T | null,
     onError?: (message: string) => void
 ): Promise<T | null> {
     try {
@@ -73,7 +134,8 @@ async function callOpenAI<T>(
                 // 保持翻译和例句生成的非推理模式，避免默认推理占用输出额度并增加等待时间。
                 reasoning_effort: "none",
                 messages
-            })
+            }),
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT)
         });
 
         // HTTP 层错误：按状态码区分（body 可能不是 JSON，先判 ok 再解析）
@@ -91,7 +153,7 @@ async function callOpenAI<T>(
         try {
             data = await response.json();
         } catch (e) {
-            onError?.(AI_GENERIC_ERROR);
+            onError?.(isTimeout(e) ? AI_TIMEOUT_ERROR : AI_GENERIC_ERROR);
             console.error('OpenAI API error: failed to parse response body', e);
             return null;
         }
@@ -104,22 +166,24 @@ async function callOpenAI<T>(
         }
 
         if (data.choices?.[0]?.message?.content) {
-            const parsed = parseJSONResponse<T>(data.choices[0].message.content);
-            if (parsed === null) onError?.(AI_GENERIC_ERROR);
-            return parsed;
+            const parsed = parseJSONResponse<unknown>(data.choices[0].message.content);
+            if (parsed === null) { onError?.(AI_GENERIC_ERROR); return null; }
+            const result = read(fields(parsed));
+            if (result === null) onError?.(AI_CONTENT_ERROR);
+            return result;
         }
 
         onError?.(AI_GENERIC_ERROR);
         return null;
     } catch (e) {
-        onError?.(AI_GENERIC_ERROR);
+        onError?.(isTimeout(e) ? AI_TIMEOUT_ERROR : AI_GENERIC_ERROR);
         console.error('OpenAI API error:', e);
         return null;
     }
 }
 
 // Get translation and contextual example
-export async function getAIContent(text: string, sourceLang: string, apiKey: string, onError?: (message: string) => void): Promise<AIContent | null> {
+export async function getAIContent(input: string, sourceLang: string, apiKey: string, onError?: (message: string) => void): Promise<AIContent | null> {
     const langName = getLanguageName(sourceLang);
 
     return callOpenAI<AIContent>(
@@ -127,7 +191,7 @@ export async function getAIContent(text: string, sourceLang: string, apiKey: str
             { role: "system", content: "You are a translation assistant. Always respond with valid JSON only." },
             {
                 role: "user",
-                content: `For this ${langName} word/phrase: "${text}"
+                content: `For this ${langName} word/phrase: "${input}"
 
 Please provide:
 1. Chinese translation - 如果该词有多个常用含义，用分号分隔列出（最多3个），如 "单位; 统一; 团结"。德语名词需包含冠词。
@@ -145,12 +209,13 @@ Respond in this exact JSON format only, no other text:
         ],
         apiKey,
         2048,
+        readContent,
         onError
     );
 }
 
 // 单次调用完成「分类 + 分析」：判断输入是单词还是句子，并返回对应的结构化结果
-export async function detectAndAnalyze(text: string, apiKey: string, onError?: (message: string) => void): Promise<DetectResult | null> {
+export async function detectAndAnalyze(input: string, apiKey: string, onError?: (message: string) => void): Promise<DetectResult | null> {
     return callOpenAI<DetectResult>(
         [
             {
@@ -159,7 +224,7 @@ export async function detectAndAnalyze(text: string, apiKey: string, onError?: (
             },
             {
                 role: "user",
-                content: `Analyze this input and respond with valid JSON only: "${text}"
+                content: `Analyze this input and respond with valid JSON only: "${input}"
 
 STEP 1 — Classify inputType:
 - "word": a single word, fixed phrase, or collocation (e.g. "cool", "hang out", "guten Morgen", "Rechtsschutzversicherung").
@@ -186,6 +251,20 @@ Respond with the single matching JSON object only, no other text.`
         ],
         apiKey,
         2048,
+        data => {
+            const language = readLanguage(data.language);
+            if (!language) return null;
+            if (data.inputType === 'word') {
+                const content = readContent(data);
+                return content && { inputType: 'word', language, ...content };
+            }
+            if (data.inputType !== 'sentence' || !text(data.translation)) return null;
+            return {
+                inputType: 'sentence', language, sentence: text(data.sentence) || input, translation: text(data.translation),
+                keywords: list(data.keywords, readKeyword), grammar: list(data.grammar, readGrammar),
+                register: sanitizeCategory(data.register) || undefined
+            };
+        },
         onError
     );
 }
@@ -212,6 +291,10 @@ Respond in this exact JSON format only:
         ],
         apiKey,
         1024,
+        data => {
+            const example = text(data.example), exampleCn = text(data.exampleCn);
+            return example && exampleCn ? { example, exampleCn } : null;
+        },
         onError
     );
 }
@@ -243,6 +326,10 @@ Respond in this exact JSON format only:
         ],
         apiKey,
         2048,
+        data => {
+            const sentence = text(data.sentence), sentenceCn = text(data.sentenceCn);
+            return sentence && sentenceCn ? { scene: text(data.scene), sentence, sentenceCn } : null;
+        },
         onError
     );
 }
@@ -296,6 +383,10 @@ Respond in this exact JSON format only:
         ],
         apiKey,
         4096,
+        data => {
+            const expansions = list(data.expansions, readExpansion);
+            return expansions.length ? { theme: text(data.theme), expansions } : null;
+        },
         onError
     );
 }

@@ -59,7 +59,7 @@ export interface AIContent {
     translation: string;
     example: string;
     exampleCn: string;
-    category: 'daily' | 'professional' | 'formal';
+    category: 'daily' | 'professional' | 'formal' | '';
     etymology?: string;
 }
 
@@ -147,6 +147,7 @@ export interface SentenceInput {
 
 export interface SettingsPanelProps {
     onSyncRequested?: () => Promise<void>;
+    onAudioCacheCleared?: () => void;
     userId: string;
     apiKey: string;
     setApiKey: (key: string) => void;

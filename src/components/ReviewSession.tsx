@@ -1,7 +1,7 @@
-import { useState, useCallback, memo } from 'react';
+import { useState, useCallback, useRef, memo } from 'react';
 import type { Word, ReviewGrade } from '../types';
 import ReviewCard from './ReviewCard';
-import { STORAGE_KEYS } from '../constants';
+import { GRADE_GUARD, STORAGE_KEYS } from '../constants';
 import type { ReviewSessionData, ReviewSummary } from '../hooks/useReview';
 
 // 复习模式：翻转卡片 / 例句挖空
@@ -83,8 +83,13 @@ function ReviewSession({
         localStorage.setItem(STORAGE_KEYS.REVIEW_MODE, m);
     }, []);
 
+    // 评分后立即换成下一张卡，按钮位置不变：双击的第二下不能算作对下一个词的评分
+    const gradedAt = useRef(0);
     const handleGrade = useCallback(async (grade: ReviewGrade): Promise<boolean> => {
-        return currentCard ? gradeWord(currentCard.id, grade) : false;
+        if (!currentCard || Date.now() - gradedAt.current < GRADE_GUARD) return false;
+        const saved = await gradeWord(currentCard.id, grade);
+        if (saved) gradedAt.current = Date.now();
+        return saved;
     }, [currentCard, gradeWord]);
 
     // 首次加载（通常瞬时）：轻量骨架
@@ -214,7 +219,7 @@ function ReviewSession({
                     <div className="text-6xl mb-4">🎉</div>
                     <div className="text-lg font-semibold text-slate-800 dark:text-slate-100 mb-1">今日复习已完成</div>
                     <div className="text-sm text-slate-500 dark:text-slate-400">
-                        {totalTracked === 0 ? '添加单词后，次日就会出现在这里' : '暂时没有到期的单词，休息一下吧'}
+                        {totalTracked === 0 ? '添加单词后，就会出现在这里' : '暂时没有到期的单词，休息一下吧'}
                     </div>
                     {/* 没有到期词但词库里有卡：允许把最近要到期的词提前拉出来刷 */}
                     {aheadCount > 0 && (

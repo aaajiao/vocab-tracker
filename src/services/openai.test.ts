@@ -313,3 +313,50 @@ describe('callOpenAI error dispatch (via getAIContent onError)', () => {
         expect(onError).not.toHaveBeenCalled();
     });
 });
+
+describe('模型输出缺字段或格式不符', () => {
+    const word = { id: 'w', word: 'Haus', meaning: '房子', language: 'de', example: '', exampleCn: '', category: '', date: '2026-01-01', timestamp: 1 } as Word;
+    const reply = (value: unknown) => vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) } }] }), { status: 200 }));
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('缺少翻译、例句或扩展词时返回 null 并说明原因', async () => {
+        for (const call of [
+            (onError: (message: string) => void) => getAIContent('Haus', 'de', 'k', onError),
+            (onError: (message: string) => void) => detectAndAnalyze('Haus', 'k', onError),
+            (onError: (message: string) => void) => regenerateExample('Haus', '房子', 'de', 'k', onError),
+            (onError: (message: string) => void) => generateCombinedSentence([word, word], 'de', 'k', onError),
+            (onError: (message: string) => void) => generateVocabularyExpansion(word, 'k', onError),
+        ]) {
+            for (const value of [{}, [], { translation: null, example: '只有一半', sentence: 7, expansions: [{ word: 'x' }, null] }]) {
+                reply(value); const onError = vi.fn();
+                expect(await call(onError)).toBeNull();
+                expect(onError).toHaveBeenCalledExactlyOnceWith('AI 返回的内容不完整，请重试');
+            }
+        }
+    });
+
+    it('整理语言写法、无效分类与残缺的重点词和语法点', async () => {
+        reply({ inputType: 'sentence', language: 'German', sentence: '', translation: ' 我在家。 ', register: 'casual',
+            keywords: [{ word: 'das Zuhause', meaning: '家' }, { word: 'nur Wort' }, 'text', null], grammar: null });
+        expect(await detectAndAnalyze('Ich bin zu Hause.', 'k')).toEqual({ inputType: 'sentence', language: 'de', sentence: 'Ich bin zu Hause.',
+            translation: '我在家。', register: undefined, keywords: [{ word: 'das Zuhause', meaning: '家' }], grammar: [] });
+        reply({ inputType: 'word', language: 'en', translation: '酷', category: 'casual' });
+        expect(await detectAndAnalyze('cool', 'k')).toEqual({ inputType: 'word', language: 'en', translation: '酷', example: '', exampleCn: '', category: '', etymology: '' });
+        reply({ inputType: 'word', language: 'fr', translation: '你好' });
+        expect(await detectAndAnalyze('bonjour', 'k')).toBeNull();
+    });
+
+    it('只保留完整的扩展词', async () => {
+        reply({ expansions: [{ word: 'die Wohnung', meaning: '公寓', sentence: 'S', sentenceCn: '句' }, { word: '', meaning: 'x' }] });
+        expect(await generateVocabularyExpansion(word, 'k')).toEqual({ theme: '', expansions: [{ word: 'die Wohnung', meaning: '公寓', sentence: 'S', sentenceCn: '句', relationType: 'related' }] });
+    });
+
+    it('连接挂起时按超时提示，不会一直等待', async () => {
+        const request = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new DOMException('timed out', 'TimeoutError'));
+        const onError = vi.fn();
+        expect(await getAIContent('Haus', 'de', 'k', onError)).toBeNull();
+        expect(request.mock.calls[0][1]!.signal).toBeInstanceOf(AbortSignal);
+        expect(onError).toHaveBeenCalledExactlyOnceWith('AI 响应超时，请重试');
+    });
+});

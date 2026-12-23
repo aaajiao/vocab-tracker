@@ -11,7 +11,7 @@ import CodexConnectionPanel from './CodexConnectionPanel';
 type RecoveryOperation = { id: string; kind: 'word' | 'sentence'; action: 'add' | 'delete' | 'update'; status: 'pending' | 'failed'; error?: string; created_at: string };
 const actionClass = 'px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50';
 
-function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested }: SettingsPanelProps) {
+function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
     const [audioStats, setAudioStats] = useState<{ count: number; totalSize: number } | null>(null);
     const [wordStats, setWordStats] = useState<{ count: number; pendingCount: number } | null>(null);
     const [sentenceStats, setSentenceStats] = useState<{ count: number; pendingCount: number } | null>(null);
@@ -53,10 +53,21 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested }
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         if (mounted.current) { setExported(true); setMessage('备份文件已生成，请妥善保存。'); }
     });
+    // 清空输入框与点“删除”同样表示不再使用，否则刷新后旧密钥又会回来
+    const changeApiKey = (value: string) => {
+        const key = value.trim();
+        setApiKey(key);
+        if (key) return;
+        localStorage.removeItem(STORAGE_KEYS.API_KEY);
+        localStorage.setItem(STORAGE_KEYS.API_KEY_DELETED, 'true');
+    };
     const clearData = () => run(async () => {
+        if (!navigator.onLine) { setMessage('离线时不能清理：清理后需要联网重新下载，才能继续查看。'); return; }
         if (!confirm('清理当前账号已经同步的本机缓存？云端数据和所有待同步操作都会保留。')) return;
         await Promise.all([clearWordsCache(userId), clearSentencesCache(userId)]);
-        if (mounted.current) setMessage('已清理当前账号的已同步缓存。');
+        // 清理后立即重新下载，避免词表看起来像被清空
+        await onSyncRequested?.();
+        if (mounted.current) setMessage('已清理当前账号的已同步缓存，并从云端重新读取。');
     });
     const size = audioStats ? audioStats.totalSize < 1024 * 1024 ? `${(audioStats.totalSize / 1024).toFixed(1)} KB` : `${(audioStats.totalSize / (1024 * 1024)).toFixed(1)} MB` : '';
 
@@ -67,8 +78,8 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested }
             <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">用于自动翻译、例句与词汇拓展。手动添加和 Codex 练习无需在这里配置。</p>
             <label htmlFor="openai-api-key" className="block text-xs text-slate-500 dark:text-slate-400">OpenAI API Key</label>
             <div className="flex gap-2">
-                <input id="openai-api-key" className="min-w-0 flex-1 px-3 py-2 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-800 dark:text-slate-100" type="password" placeholder="sk-proj-..." value={apiKey} onChange={(event) => setApiKey(event.target.value)} autoComplete="off" />
-                <button type="button" className="flex items-center gap-1 px-2 py-2 text-sm text-red-600 dark:text-red-400 rounded-lg" onClick={() => { setApiKey(''); localStorage.removeItem(STORAGE_KEYS.API_KEY); localStorage.setItem(STORAGE_KEYS.API_KEY_DELETED, 'true'); }}><Icons.Trash /> 删除</button>
+                <input id="openai-api-key" className="min-w-0 flex-1 px-3 py-2 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-800 dark:text-slate-100" type="password" placeholder="sk-proj-..." value={apiKey} onChange={(event) => changeApiKey(event.target.value)} autoComplete="off" />
+                <button type="button" className="flex items-center gap-1 px-2 py-2 text-sm text-red-600 dark:text-red-400 rounded-lg" onClick={() => changeApiKey('')}><Icons.Trash /> 删除</button>
             </div>
             <p className="text-xs text-slate-400 dark:text-slate-500">密钥仅保存在本机。<a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer" className="underline ml-1">获取 API Key</a></p>
         </section>
@@ -101,7 +112,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested }
         </section>
         <section className="pt-4 border-t border-slate-200 dark:border-slate-700 space-y-2">
             <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">发音缓存</h3>
-            <div className="flex items-center justify-between gap-2 text-sm text-slate-600 dark:text-slate-400"><span>{audioStats ? `${audioStats.count} 个发音 · ${size}` : '读取中…'}</span><button type="button" disabled={busy || !audioStats?.count} className={actionClass} onClick={() => void run(async () => { await clearAudioCache(); setAudioStats({ count: 0, totalSize: 0 }); })}>清理</button></div>
+            <div className="flex items-center justify-between gap-2 text-sm text-slate-600 dark:text-slate-400"><span>{audioStats ? `${audioStats.count} 个发音 · ${size}` : '读取中…'}</span><button type="button" disabled={busy || !audioStats?.count} className={actionClass} onClick={() => void run(async () => { await clearAudioCache(); onAudioCacheCleared?.(); setAudioStats({ count: 0, totalSize: 0 }); })}>清理</button></div>
             <p className="text-xs text-slate-400 dark:text-slate-500">已缓存的发音可离线播放。</p>
         </section>
         <p className="border-t border-slate-200 dark:border-slate-700 pt-4 text-xs text-slate-400 dark:text-slate-500 break-all">当前账号：{userEmail}</p>

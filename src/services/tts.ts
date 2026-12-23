@@ -1,6 +1,6 @@
 // TTS (Text-to-Speech) service with IndexedDB caching
 
-import { getCachedAudio, setCachedAudio, generateCacheKey } from './audioCache';
+import { getCachedAudio, setCachedAudio, generateCacheKey, clearAudioCache as clearStoredAudio } from './audioCache';
 import { generateSpeech, SpeechGenerationError } from './realtimeSpeech';
 
 // Memory cache for current session (Blob URLs)
@@ -58,8 +58,9 @@ export async function speakWord(
     };
 
     // Play audio from URL
-    // 返回 'ended'（正常播放结束）、'failed'（播放出错）或 'interrupted'（被新的播放打断）
-    const playAudio = (url: string): Promise<'ended' | 'failed' | 'interrupted'> => {
+    // 返回 'ended'（播放结束或被系统暂停）、'failed'（音频无法播放）、
+    // 'blocked'（浏览器要求重新点按，音频本身完好）或 'interrupted'（被新的播放打断）
+    const playAudio = (url: string): Promise<'ended' | 'failed' | 'blocked' | 'interrupted'> => {
         return new Promise((resolve) => {
             const audio = new Audio(url);
             currentAudio = audio;
@@ -68,6 +69,7 @@ export async function speakWord(
             const cleanup = () => {
                 audio.onended = null;
                 audio.onerror = null;
+                audio.onpause = null;
                 // 仅当仍是当前音频时才清空模块级引用（避免误清新播放的引用）
                 if (currentAudio === audio) {
                     currentAudio = null;
@@ -79,6 +81,7 @@ export async function speakWord(
             stopCurrentAudio = () => {
                 if (settled) return;
                 settled = true;
+                audio.onpause = null;
                 audio.pause();
                 audio.currentTime = 0;
                 cleanup();
@@ -97,11 +100,18 @@ export async function speakWord(
                 cleanup();
                 resolve('failed');
             };
-            audio.play().catch(() => {
+            // 来电、耳机或系统媒体键会直接暂停播放，此时也要收起“正在朗读”；自然结束前的 pause 事件交给 onended
+            audio.onpause = () => {
+                if (settled || audio.ended) return;
+                settled = true;
+                cleanup();
+                resolve('ended');
+            };
+            audio.play().catch((error: unknown) => {
                 if (settled) return;
                 settled = true;
                 cleanup();
-                resolve('failed');
+                resolve((error as { name?: string } | null)?.name === 'NotAllowedError' ? 'blocked' : 'failed');
             });
         });
     };
@@ -110,7 +120,8 @@ export async function speakWord(
     if (sessionCache.has(cacheKey)) {
         const result = await playAudio(sessionCache.get(cacheKey)!);
         if (result === 'interrupted') return; // 已被新的播放接管，不要触碰指示
-        if (result === 'ended') {
+        if (result !== 'failed') {
+            if (result === 'blocked' && isCurrent()) useBrowserTTS();
             if (isCurrent()) setSpeakingId(null);
             return;
         }
@@ -127,7 +138,9 @@ export async function speakWord(
             if (!isCurrent()) return;
             const result = await playAudio(url);
             if (result === 'interrupted') return;
-            if (result === 'ended') {
+            if (result !== 'failed') {
+                // 音频完好，只是没获准播放：先用浏览器朗读，再点一次即可播放缓存，不必重新生成
+                if (result === 'blocked' && isCurrent()) useBrowserTTS();
                 if (onCacheUpdate) onCacheUpdate(cacheKey);
                 if (isCurrent()) setSpeakingId(null);
                 return;
@@ -190,7 +203,7 @@ export async function speakWord(
         if (!isCurrent()) return;
         const result = await playAudio(audioUrl);
         if (result === 'interrupted') return; // 已被新的播放接管
-        if (result === 'failed' && isCurrent()) {
+        if (result !== 'ended' && isCurrent()) {
             useBrowserTTS();
         }
     } catch (e) {
@@ -202,5 +215,12 @@ export async function speakWord(
     if (isCurrent()) setSpeakingId(null);
 }
 
+/** 清理全部发音：本机存储和本次打开期间留在内存里的音频一起清除。 */
+export async function clearAudioCache(): Promise<void> {
+    await clearStoredAudio();
+    sessionCache.forEach(url => URL.revokeObjectURL(url));
+    sessionCache.clear();
+}
+
 // Re-export cache functions for use elsewhere
-export { getCacheStats, clearAudioCache, isAudioCached } from './audioCache';
+export { getCacheStats, isAudioCached } from './audioCache';

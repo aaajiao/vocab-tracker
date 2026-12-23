@@ -4,15 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { STORAGE_KEYS } from './constants';
 
-const mocks = vi.hoisted(() => ({ addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), generateVocabularyExpansion: vi.fn(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
+const mocks = vi.hoisted(() => ({ addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
 const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, getFiltered: () => [], getGrouped: () => ({}) }));
 vi.mock('./supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user, loading: false, showPasswordUpdate: false, setShowPasswordUpdate: stable.noop, logout: stable.refresh }) }));
 vi.mock('./hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light', toggleTheme: stable.noop }) }));
 vi.mock('./hooks/useToast', () => ({ useToast: () => ({ toasts: [], showToast: mocks.showToast, dismissToast: stable.noop }) }));
-vi.mock('./hooks/useWords', () => ({ useWords: () => ({ words: mocks.words, loading: mocks.wordsLoading, syncing: mocks.syncing, addWord: mocks.addWord, addWords: mocks.addWords, deleteWord: stable.refresh, updateWordExample: stable.refresh, restoreWord: stable.refresh, getFilteredWords: stable.getFiltered, getGroupedByDate: stable.getGrouped, stats: { total: mocks.words.length, en: mocks.words.length, de: 0, today: 0 }, refreshFromServer: stable.refresh, pendingWordIds: new Set() }) }));
+vi.mock('./hooks/useWords', () => ({ useWords: () => ({ words: mocks.words, loading: mocks.wordsLoading, syncing: mocks.syncing, addWord: mocks.addWord, addWords: mocks.addWords, deleteWord: stable.refresh, updateWordExample: stable.refresh, restoreWord: stable.refresh, getFilteredWords: stable.getFiltered, getGroupedByDate: stable.getGrouped, stats: { total: mocks.words.length, en: mocks.words.length, de: 0, today: 0 }, refreshFromServer: stable.refresh, pendingWordIds: mocks.pendingWordIds }) }));
 vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: [], savingId: mocks.savingId, saveSentence: mocks.saveSentence, unsaveSentence: stable.refresh, restoreSentence: stable.refresh, isSentenceSaved: () => false, getSavedSentenceId: () => null, refreshFromServer: stable.refresh }) }));
-vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: () => ({ isOnline: true, pendingCount: mocks.pendingCount, failedCount: mocks.failedCount, isSyncing: false, syncNow: mocks.syncNow, refreshPendingCount: stable.refresh }) }));
+vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: () => ({ isOnline: mocks.isOnline, pendingCount: mocks.pendingCount, failedCount: mocks.failedCount, isSyncing: false, syncNow: mocks.syncNow, refreshPendingCount: stable.refresh }) }));
 vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, dueCount: 0, reviewedTodayCount: 0, totalTracked: 0, tomorrowDueCount: 0, aheadCount: 0, session: null, currentCard: null, isSessionFinished: false, summary: null, startSession: stable.noop, startAheadSession: stable.noop, nextRound: stable.noop, endSession: stable.noop, gradeWord: stable.refresh, previewFor: () => null, removeReviewState: stable.noop, refreshFromServer: stable.refresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
 vi.mock('./components/SettingsPanel', () => ({ default: () => <p>设置内容</p> }));
 vi.mock('./services/openai', async (original) => ({ ...await original<typeof import('./services/openai')>(), getAIContent: mocks.getAIContent, detectAndAnalyze: mocks.detectAndAnalyze, generateVocabularyExpansion: mocks.generateVocabularyExpansion }));
@@ -36,7 +36,7 @@ describe('App draft and save recovery', () => {
         vi.clearAllMocks();
         const storage = new Map<string, string>();
         vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, String(value)), removeItem: (key: string) => storage.delete(key), clear: () => storage.clear() });
-        mocks.words = []; mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
+        mocks.isOnline = true; mocks.pendingWordIds = new Set(); mocks.words = []; mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
         mocks.user = { id: 'user-a', email: 'test@example.invalid' };
         mocks.addWord.mockResolvedValue(false); mocks.getAIContent.mockResolvedValue(null);
         mocks.saveSentence.mockResolvedValue(false);
@@ -194,5 +194,78 @@ describe('App draft and save recovery', () => {
             expect(host.textContent).toContain('无匹配结果');
             expect(host.textContent).not.toContain('还没有单词');
         } finally { vi.useRealTimers(); }
+    });
+
+    const original = () => host.querySelector<HTMLInputElement>('[aria-label="单词、短语或句子原文"]')!;
+    const meaning = () => host.querySelector<HTMLInputElement>('[aria-label="中文翻译"]')!;
+    const formLanguage = (label: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('button')).filter(item => item.textContent?.trim() === label).at(-1)!;
+
+    it('keeps the running analysis when 添加 is pressed twice', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        let resolve!: (value: unknown) => void;
+        mocks.detectAndAnalyze.mockReturnValue(new Promise((done) => { resolve = done; }));
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'house');
+        await act(async () => button('添加').click());
+        await act(async () => button('添加').click());
+        expect(host.textContent).toContain('GPT 分析中');
+        await act(async () => resolve({ inputType: 'word', language: 'en', translation: '房子', example: 'A house.', exampleCn: '一座房子。', category: 'daily' }));
+        expect(host.textContent).not.toContain('GPT 分析中');
+        expect(meaning().value).toBe('房子');
+    });
+
+    it('starts a new word with an empty draft instead of the previous word’s meaning', async () => {
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'house');
+        await act(async () => button('添加').click());
+        await input('中文翻译', '房子');
+        await input('搜索词汇或输入新内容', 'tree');
+        await act(async () => button('添加').click());
+        expect(original().value).toBe('tree');
+        expect(meaning().value).toBe('');
+        expect(button('保存').disabled).toBe(true);
+    });
+
+    it('switches the language without erasing what was typed', async () => {
+        await act(async () => root.render(<App />));
+        await act(async () => button('添加').click());
+        await input('单词、短语或句子原文', 'Gift');
+        await input('中文翻译', '毒药');
+        await act(async () => formLanguage('🇩🇪 德语').click());
+        expect(original().value).toBe('Gift');
+        expect(meaning().value).toBe('毒药');
+        await act(async () => button('保存').click());
+        expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ word: 'Gift', meaning: '毒药', language: 'de' }));
+    });
+
+    it('saves a detected German sentence as German, also after it is edited or its language corrected', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'de', sentence: 'Ich bin zu Hause.', translation: '我在家。', keywords: [], grammar: [] });
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'Ich bin zu Hause.');
+        await act(async () => button('添加').click());
+        expect(formLanguage('🇩🇪 德语').className).toContain('text-green-600');
+        await act(async () => button('保存到收藏').click());
+        expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ language: 'de' }), expect.any(String));
+        await act(async () => formLanguage('🇬🇧 英语').click());
+        expect(host.querySelector<HTMLTextAreaElement>('[aria-label="整句中文翻译"]')!.value).toBe('我在家。');
+        await act(async () => button('保存到收藏').click());
+        expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'Ich bin zu Hause.', language: 'en' }), expect.any(String));
+    });
+
+    it('says a keyword added offline is waiting to sync', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        mocks.isOnline = false;
+        mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'en', sentence: 'I have an appointment.', translation: '我有一个预约。', keywords: [{ word: 'appointment', meaning: '预约' }], grammar: [], register: 'casual' });
+        mocks.addWord.mockResolvedValue(true);
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'I have an appointment.');
+        await act(async () => button('添加').click());
+        await act(async () => button('加入生词本').click());
+        expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ category: 'daily' }), { silent: true });
+        expect(mocks.showToast).toHaveBeenCalledWith('info', '已保存到本机，联网后同步');
+        mocks.words = [{ id: 'queued', word: 'Appointment', language: 'en' }]; mocks.pendingWordIds = new Set(['queued']);
+        await act(async () => root.render(<App />));
+        expect(button('待同步')).toBeTruthy();
     });
 });
