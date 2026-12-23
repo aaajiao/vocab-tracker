@@ -28,13 +28,13 @@ CREATE TABLE IF NOT EXISTS public.words (
     created_at  timestamp with time zone NOT NULL DEFAULT timezone('utc'::text, now()),
     etymology   text,
     CONSTRAINT words_pkey PRIMARY KEY (id),
+    -- 同一用户同一语言下，拼写完全相同的词只能有一条；忽略大小写和首尾空格的去重由写入 RPC 负责
+    CONSTRAINT words_user_id_word_key UNIQUE (user_id, word, language),
     CONSTRAINT words_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id)
 );
 
 -- 索引
-CREATE INDEX IF NOT EXISTS idx_words_user_id  ON public.words(user_id);
-CREATE INDEX IF NOT EXISTS idx_words_language ON public.words(language);
-CREATE INDEX IF NOT EXISTS idx_words_date     ON public.words(date);
+CREATE INDEX IF NOT EXISTS words_user_id_date_idx ON public.words(user_id, date DESC);
 
 -- Data API 授权
 -- Supabase 从 2026-05-30 起逐步为新项目停用 public 新建表的默认授权；
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS public.saved_sentences (
     grammar       jsonb DEFAULT '[]'::jsonb,
     created_at    timestamp with time zone DEFAULT now(),
     CONSTRAINT saved_sentences_pkey PRIMARY KEY (id),
-    CONSTRAINT saved_sentences_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id)
+    CONSTRAINT saved_sentences_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE
 );
 
 -- 索引
@@ -192,7 +192,7 @@ CREATE POLICY "Users can delete own review states"
 
 
 -- ============================================================
--- 4. Codex 学习 API（与 supabase/migrations/20260923162938_codex_learning_api.sql 同步）
+-- 4. Codex 学习 API（与 supabase/migrations/20260923164639_codex_learning_api.sql 同步）
 -- ============================================================
 
 -- 学习 API 的数据基础。只由已鉴权的服务端调用写入函数。
@@ -1014,3 +1014,36 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.learning_save_sentence(uuid,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.learning_save_sentence(uuid,jsonb) TO service_role;
+
+
+-- ============================================================
+-- 8. RLS 性能与索引清理
+-- ============================================================
+
+-- 处理 Supabase performance advisor 的建议，访问规则不变：每个用户仍只能读写自己的数据。
+-- 1. RLS 策略里的 auth.uid() 写成子查询，每条语句只计算一次，不再逐行计算。
+--    用 ALTER POLICY 原地修改，不删除重建，过程中不会出现没有策略的空档。
+-- 2. 删除 saved_sentences 单独的 language 索引：只有 en / de 两个值，按语言查询时都同时限定 user_id，
+--    每个用户的句子不多，直接扫描就够快，这个索引没有实际收益。
+
+-- 生产库的读取策略叫 "Users can read own words"，schema.sql 里叫 "Users can view own words"，先统一名称。
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND tablename = 'words' AND policyname = 'Users can read own words') THEN
+        ALTER POLICY "Users can read own words" ON public.words RENAME TO "Users can view own words";
+    END IF;
+END;
+$$;
+
+ALTER POLICY "Users can view own words" ON public.words USING ((SELECT auth.uid()) = user_id);
+ALTER POLICY "Users can insert own words" ON public.words WITH CHECK ((SELECT auth.uid()) = user_id);
+ALTER POLICY "Users can update own words" ON public.words USING ((SELECT auth.uid()) = user_id);
+ALTER POLICY "Users can delete own words" ON public.words USING ((SELECT auth.uid()) = user_id);
+
+ALTER POLICY "Users can view own saved sentences" ON public.saved_sentences USING ((SELECT auth.uid()) = user_id);
+ALTER POLICY "Users can insert own saved sentences" ON public.saved_sentences WITH CHECK ((SELECT auth.uid()) = user_id);
+ALTER POLICY "Users can delete own saved sentences" ON public.saved_sentences USING ((SELECT auth.uid()) = user_id);
+
+ALTER POLICY "Users can view own review states" ON public.review_states USING ((SELECT auth.uid()) = user_id);
+
+DROP INDEX IF EXISTS public.idx_saved_sentences_language;

@@ -65,11 +65,12 @@ brew install supabase/tap/supabase
 
 升级顺序：
 
-1. 应用 `supabase/migrations/20260923162938_codex_learning_api.sql`，增加学习 API 数据结构。它兼容尚未升级的网页。
+1. 应用 `supabase/migrations/20260923164639_codex_learning_api.sql`，增加学习 API 数据结构。它兼容尚未升级的网页。
 2. 配置 Vercel Production 的服务端密钥，部署包含新网页与 API 的版本，验证新接口能读写。
-3. 应用 `supabase/migrations/20260923164150_review_events_only.sql`，停止旧客户端直接覆盖/删除复习状态；新版通过事件 API 写入。已缓存旧版网页的设备需要刷新。
-4. 升级 v1.10.0 时，先应用 `supabase/migrations/20260923172843_mixed_practice_and_word_writes.sql`，再部署新 API 和网页，最后重新执行 `bun run codex:install`。该迁移兼容已有会话与令牌，不自动扩充旧令牌权限；旧连接要保存新词时，在设置里点击「允许保存新词」。
-5. 升级网页词句可靠性修复时，先应用 `supabase/migrations/20260923180008_browser_material_reliability.sql`，再部署网页与 API。新增句子收据并保留分析字段、来源和创建时间。删除和例句编辑接口仅供网页登录使用，不扩大个人连接的新增权限。
+3. 应用 `supabase/migrations/20260923170652_review_events_only.sql`，停止旧客户端直接覆盖/删除复习状态；新版通过事件 API 写入。已缓存旧版网页的设备需要刷新。
+4. 升级 v1.10.0 时，先应用 `supabase/migrations/20260923173917_mixed_practice_and_word_writes.sql`，再部署新 API 和网页，最后重新执行 `bun run codex:install`。该迁移兼容已有会话与令牌，不自动扩充旧令牌权限；旧连接要保存新词时，在设置里点击「允许保存新词」。
+5. 升级网页词句可靠性修复时，先应用 `supabase/migrations/20260923181745_browser_material_reliability.sql`，再部署网页与 API。新增句子收据并保留分析字段、来源和创建时间。删除和例句编辑接口仅供网页登录使用，不扩大个人连接的新增权限。
+6. 应用 `supabase/migrations/20261223223000_rls_initplan_and_index_cleanup.sql`，让权限策略每条语句只计算一次登录用户，并删除没有实际收益的句子语言索引。访问规则不变，与新旧网页都兼容，不需要配合部署。
 
 新项目直接执行最终 `schema.sql`。回滚到旧版网页前，必须评估其直接写复习状态的权限要求，不能静默撤掉事件保护。
 

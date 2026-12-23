@@ -32,7 +32,7 @@ beforeAll(async()=>{
         GRANT USAGE ON SCHEMA auth,public TO anon,authenticated,service_role;
         GRANT EXECUTE ON FUNCTION auth.uid() TO anon,authenticated,service_role;`);
     const canonical=readFileSync(new URL('../../schema.sql',import.meta.url),'utf8');
-    const migration=readFileSync(new URL('../../supabase/migrations/20260923172843_mixed_practice_and_word_writes.sql',import.meta.url),'utf8');
+    const migration=readFileSync(new URL('../../supabase/migrations/20260923173917_mixed_practice_and_word_writes.sql',import.meta.url),'utf8');
     expect(canonical).toContain(migration);
     await db.exec(canonical.slice(0,canonical.indexOf('-- 6. 混合练习')));
     await db.exec(migration);
