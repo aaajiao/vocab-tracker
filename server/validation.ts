@@ -16,8 +16,10 @@ export function keys(value: Record<string, unknown>, allowed: readonly string[])
 }
 export function str(value: unknown, name: string, max = 500, optional = false): string {
     if (optional && (value === undefined || value === null)) return '';
-    if (typeof value !== 'string' || value.length > max || (!optional && !value.trim())) invalid(`${name} 格式不正确`);
-    return value.trim();
+    // 数据库无法保存 NUL；从 PDF 等来源粘贴时会夹带这类不可见字符，直接去掉。
+    const text = typeof value === 'string' ? value.replace(/\u0000/g, '').trim() : undefined;
+    if (text === undefined || text.length > max || (!optional && !text)) invalid(`${name} 格式不正确`);
+    return text;
 }
 export function integer(value: unknown, name: string, min: number, max: number, fallback?: number): number {
     if (value === undefined || value === null) { if (fallback !== undefined) return fallback; invalid(`${name} 必填`); }
@@ -50,7 +52,7 @@ export function timezone(value: unknown): string {
 export function timestamp(value: unknown): string {
     const raw = str(value, 'practiced_at', 40);
     if (!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(raw) || !Number.isFinite(Date.parse(raw))) invalid('practiced_at 必须为带时区的 ISO 时间');
-    if (Date.parse(raw) > Date.now() + 5 * 60_000) invalid('练习时间不能在未来');
+    if (Date.parse(raw) > Date.now() + 5 * 60_000) throw new ApiError(400, 'future_timestamp', '练习时间不能在未来，请校准设备时间');
     return new Date(raw).toISOString();
 }
 

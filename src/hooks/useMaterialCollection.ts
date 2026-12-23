@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { learningRequest, learningErrorMessage } from '../services/learningApi';
-import { getMaterialOperations, materialRevision, replaceMaterials, readMaterials, type MaterialKind, type MaterialValue } from '../services/materialStore';
+import { getMaterialOperations, materialConfirmed, materialOperation, materialRevision, replaceMaterials, readMaterials, type MaterialKind, type MaterialValue } from '../services/materialStore';
+import { notifyMaterialsChanged, syncMaterialOperations } from '../services/materialQueue';
+import { UNDO_HOLD } from '../constants';
+
+const REFRESH_ATTEMPTS = 3;
 
 export function useMaterialCollection<T extends MaterialValue>({ userId, isOnline, kind, decode, onError, onLoadComplete }: {
     userId: string | undefined; isOnline: boolean; kind: MaterialKind;
@@ -9,6 +13,8 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
     const [view, setView] = useState<{ owner?: string; values: T[]; pendingIds: string[] }>({ owner: userId, values: [], pendingIds: [] });
     const [loading, setLoading] = useState(true);
     const owner = useRef(userId); owner.current = userId;
+    const online = useRef(isOnline); online.current = isOnline;
+    const undoTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
     const mounted = useRef(true); const controller = useRef<AbortController | null>(null);
     const localGeneration = useRef(0);
     const readyOwner = useRef<string | undefined>(undefined);
@@ -20,7 +26,8 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
         if (!userId) return;
         const generation = ++localGeneration.current;
         const next = await readMaterials<T>(userId, kind);
-        const pendingIds = (await getMaterialOperations(userId)).filter(op => op.kind === kind).map(op => op.record_id);
+        // 仅新增尚未确认的记录算“未入库”；例句更新或删除等待同步的词早已在云端。
+        const pendingIds = (await getMaterialOperations(userId)).filter(op => op.kind === kind && op.action === 'add').map(op => op.record_id);
         next.sort((a, b) => (('timestamp' in b ? b.timestamp : Date.parse(b.created_at)) - ('timestamp' in a ? a.timestamp : Date.parse(a.created_at))));
         if (isCurrent() && generation === localGeneration.current) {
             readyOwner.current = userId; valuesRef.current = next; setView({ owner: userId, values: next, pendingIds }); setLoading(false);
@@ -33,22 +40,46 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
         if (valid() && readyOwner.current !== userId) setLoading(true);
         try {
             await loadLocal(); if (!valid() || !isOnline) return;
-            const revision = await materialRevision(userId, kind); const rows: T[] = []; let offset = 0;
-            for (;;) {
-                const page = await learningRequest<Record<string, unknown>[]>(`/${kind === 'word' ? 'words' : 'sentences'}?limit=100&offset=${offset}`, { userId, signal: active.signal });
+            // 下载期间若本机又有保存或删除，这份快照可能已过期，不能写入；重新下载，而不是悄悄放弃整次刷新。
+            for (let attempt = 0; attempt < REFRESH_ATTEMPTS; attempt++) {
+                const revision = await materialRevision(userId, kind); const rows: T[] = []; let offset = 0;
+                for (;;) {
+                    const page = await learningRequest<Record<string, unknown>[]>(`/${kind === 'word' ? 'words' : 'sentences'}?limit=100&offset=${offset}`, { userId, signal: active.signal });
+                    if (!valid()) return;
+                    rows.push(...page.data.map(decode));
+                    if (!page.meta?.has_more) break;
+                    const next = page.meta.next_offset;
+                    if (typeof next !== 'number' || !Number.isInteger(next) || next <= offset) throw new Error('分页无效');
+                    offset = next;
+                }
                 if (!valid()) return;
-                rows.push(...page.data.map(decode));
-                if (!page.meta?.has_more) break;
-                const next = page.meta.next_offset;
-                if (typeof next !== 'number' || !Number.isInteger(next) || next <= offset) throw new Error('分页无效');
-                offset = next;
+                if (await replaceMaterials(userId, kind, rows, revision) || !valid()) break;
             }
-            if (!valid()) return;
-            await replaceMaterials(userId, kind, rows, revision);
             if (valid()) await loadLocal();
         } catch (error) { if (valid()) callbacks.current.onError?.(learningErrorMessage(error)); }
         finally { if (valid()) { readyOwner.current = userId; setLoading(false); callbacks.current.onLoadComplete?.(); } }
     }, [userId, kind, isOnline, decode, isCurrent, loadLocal]);
+    /** 撤销期限过后才发送删除；期间撤销只需取消本机请求，云端记录和复习进度不受影响。 */
+    const sendAfterUndo = useCallback((operationId: string, onDeleted: () => void) => {
+        if (!userId) return;
+        const timer = setTimeout(async () => {
+            undoTimers.current.delete(timer);
+            try {
+                const waiting = async () => { const op = await materialOperation(userId, operationId); return op?.status === 'pending' && !op.attempted; };
+                if (isCurrent() && online.current && await waiting()) {
+                    await syncMaterialOperations(userId);
+                    // 复用的上一轮同步可能在期限到达前就已扫描完队列，再补发一次。
+                    if (isCurrent() && await waiting()) await syncMaterialOperations(userId);
+                } else notifyMaterialsChanged(userId);
+                if (await materialOperation(userId, operationId) || await materialConfirmed(userId, operationId)) onDeleted();
+            } catch { /* 请求仍在本机队列中，由定时同步继续发送。 */ }
+        }, UNDO_HOLD + 50);
+        undoTimers.current.add(timer);
+    }, [userId, isCurrent]);
+    useEffect(() => {
+        const timers = undoTimers.current;
+        return () => { timers.forEach(clearTimeout); timers.clear(); };
+    }, [userId]);
     useEffect(() => {
         mounted.current = true;
         if (userId) void refreshFromServer(); else setLoading(false);
@@ -59,5 +90,6 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
         window.addEventListener('vocab-material-change', listener);
         return () => window.removeEventListener('vocab-material-change', listener);
     }, [userId, loadLocal]);
-    return { values, valuesRef, pendingIds: new Set(view.owner === userId ? view.pendingIds : []), loading: userId && readyOwner.current !== userId ? loading || view.owner !== userId : loading, isCurrent, loadLocal, refreshFromServer };
+    const pendingIds = useMemo(() => new Set(view.owner === userId ? view.pendingIds : []), [view, userId]);
+    return { values, valuesRef, pendingIds, loading: userId && readyOwner.current !== userId ? loading || view.owner !== userId : loading, isCurrent, loadLocal, refreshFromServer, sendAfterUndo };
 }

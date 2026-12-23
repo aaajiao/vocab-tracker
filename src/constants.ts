@@ -2,6 +2,7 @@
 export const DEBOUNCE_DELAY = 300;          // Search debounce in ms
 export const AI_TYPING_DELAY = 800;         // AI fetch delay after typing in ms
 export const UNDO_DURATION = 5000;          // Undo toast auto-dismiss in ms
+export const UNDO_HOLD = UNDO_DURATION + 1000; // Deletes stay local this long, so undo never needs the server
 export const PROGRESS_INTERVAL = 50;        // Progress bar update interval in ms
 
 // ==================== Language Configuration ====================

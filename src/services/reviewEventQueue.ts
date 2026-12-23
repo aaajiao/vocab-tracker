@@ -1,5 +1,6 @@
 import type { ReviewGrade, ReviewState } from './srs';
 import { applyGrade, initReviewState } from './srs';
+import { createConnection } from './indexedDb';
 import { fromReviewRow, upsert as saveReviewState, remove as removeReviewState, type CachedReviewState } from './reviewCache';
 import { learningRequest, LearningApiError, learningErrorMessage, type ApiReviewState, type PracticeEvent } from './learningApi';
 
@@ -30,25 +31,11 @@ export interface ReviewSyncResult {
     pending: number;
 }
 
-let dbPromise: Promise<IDBDatabase> | null = null;
-function getDB(): Promise<IDBDatabase> {
-    if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, 1);
-        request.onerror = () => { dbPromise = null; reject(request.error); };
-        request.onsuccess = () => {
-            const db = request.result;
-            db.onversionchange = () => { db.close(); dbPromise = null; };
-            resolve(db);
-        };
-        request.onupgradeneeded = () => {
-            const store = request.result.createObjectStore(STORE, { keyPath: 'sequence', autoIncrement: true });
-            store.createIndex('id', 'event.id', { unique: true });
-            store.createIndex('user_id', 'user_id');
-        };
-    });
-    return dbPromise;
-}
+const getDB = createConnection(DB_NAME, 1, database => {
+    const store = database.createObjectStore(STORE, { keyPath: 'sequence', autoIncrement: true });
+    store.createIndex('id', 'event.id', { unique: true });
+    store.createIndex('user_id', 'user_id');
+});
 function done(transaction: IDBTransaction): Promise<void> {
     return new Promise((resolve, reject) => {
         transaction.oncomplete = () => resolve();
@@ -111,6 +98,13 @@ async function removeEntry(entry: QueuedReviewEvent): Promise<void> {
 export async function removeReviewEventsForWord(userId: string, wordId: string): Promise<void> {
     for (const entry of await getReviewEvents(userId)) if (entry.event.word_id === wordId) await removeEntry(entry);
 }
+/** 停止重试的作答保留在本机；由用户决定再次提交还是丢弃。 */
+export async function retryFailedReviewEvents(userId: string): Promise<void> {
+    for (const entry of await getReviewEvents(userId)) if (entry.status === 'failed') await updateEntry({ ...entry, status: 'pending', error: undefined });
+}
+export async function discardFailedReviewEvents(userId: string): Promise<void> {
+    for (const entry of await getReviewEvents(userId)) if (entry.status === 'failed') await removeEntry(entry);
+}
 export async function clearReviewEventQueue(): Promise<void> {
     const db = await getDB();
     const transaction = db.transaction(STORE, 'readwrite');
@@ -166,6 +160,11 @@ async function runSync(userId: string): Promise<ReviewSyncResult> {
                 continue;
             }
             result.failed++;
+            if (error instanceof LearningApiError && error.code === 'future_timestamp') {
+                // 本机时钟偏快：作答本身有效，等真实时间追上后会自动通过，不能当作坏数据丢弃。
+                result.errors.push('本机时间比标准时间快，作答已保留并会自动重试；请校准设备时间。');
+                break;
+            }
             if (error instanceof LearningApiError && [400, 403, 409, 422].includes(error.status)) {
                 const message = error.status === 409 ? '有一条作答与云端记录冲突，已保留本地备份并停止重试。' : '有一条作答无法提交，已保留本地备份并停止重试。';
                 await updateEntry({ ...entry, status: 'failed', error: message });

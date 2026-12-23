@@ -8,9 +8,12 @@ const SENTENCE_COLUMNS = 'id,sentence,sentence_cn,language,scene,source_type,sou
 const SESSION_COLUMNS = 'id,language,mode,topic,word_ids,sentence_ids,target_minutes,status,summary,version,created_at,updated_at,completed_at';
 const EVENT_COLUMNS = 'id,word_id,session_id,grade,source,practiced_at,timezone,answer,feedback,error_tags,hint_count,scheduling_applied,state_after,word_snapshot,created_at';
 
-function dbError(error: { code?: string } | null) {
+function dbError(error: { code?: string; message?: string } | null) {
     if (!error) return;
-    const status = { PT400: 400, PT404: 404, PT409: 409, '23505': 409, '23503': 404, '23514': 400, '22P02': 400, '22023': 400 }[error.code || ''];
+    const code = error.code || '';
+    if (code === 'PT400' && error.message?.includes('word_not_in_session')) throw new ApiError(400, 'word_not_in_session', '这个词不在本次练习的材料中；请不带 session_id 单独记录');
+    // 22 类均为数据本身不合法（无效日期、超长、不支持的字符等），重试也不会成功。
+    const status = { PT400: 400, PT404: 404, PT409: 409, '23505': 409, '23503': 404, '23502': 400, '23514': 400 }[code] || (/^22[0-9A-Z]{3}$/.test(code) ? 400 : 0);
     if (status) throw new ApiError(status, status === 409 ? 'conflict' : status === 404 ? 'not_found' : 'invalid_input', status === 409 ? '记录已变化或此编号已用于其他内容，请重新读取后处理' : status === 404 ? '记录不存在或不属于当前账号' : '提交的数据不符合要求');
     throw new ApiError(503, 'unavailable', '学习服务暂时不可用，请稍后重试');
 }
@@ -21,12 +24,17 @@ function publicData(data: unknown): unknown {
 }
 function result(data: unknown, meta?: Record<string, unknown>, status = 200) { return Response.json({ data: publicData(data), ...(meta ? { meta } : {}) }, { status }); }
 function page(data: unknown[], limit: number, offset: number) { return result(data.slice(0, limit), { has_more: data.length > limit, next_offset: data.length > limit ? offset + limit : null }); }
-function searchPattern(query: string) { return `"%${query.replace(/\\/g, '\\\\').replace(/[%_]/g, '\\$&').replace(/"/g, '\\"')}%"`; }
-async function rpc(db: SupabaseClient, name: string, userId: string, args: Record<string, unknown>) { const { data, error } = await db.rpc(name, { p_user_id: userId, ...args }); dbError(error); return data; }
-async function preferences(db: SupabaseClient, userId: string) {
-    const { data, error } = await db.from('learning_preferences').select('language,timezone,session_size,duration_minutes,correction_style,interests').eq('user_id', userId).maybeSingle();
-    dbError(error); return data || { ...DEFAULT_PREFERENCES };
+// 先按 LIKE 转义，再按 PostgREST 的双引号规则转义一次；星号在 PostgREST 里总是通配符且无法转义，退而匹配任意单个字符。
+function searchPattern(query: string) {
+    const like = query.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_');
+    return `"%${like.replace(/[\\"]/g, '\\$&')}%"`;
 }
+async function rpc(db: SupabaseClient, name: string, userId: string, args: Record<string, unknown>) { const { data, error } = await db.rpc(name, { p_user_id: userId, ...args }); dbError(error); return data; }
+async function savedPreferences(db: SupabaseClient, userId: string) {
+    const { data, error } = await db.from('learning_preferences').select('language,timezone,session_size,duration_minutes,correction_style,interests').eq('user_id', userId).maybeSingle();
+    dbError(error); return data;
+}
+async function preferences(db: SupabaseClient, userId: string) { return await savedPreferences(db, userId) || { ...DEFAULT_PREFERENCES }; }
 
 export async function route(request: Request, db: SupabaseClient, identity: Identity): Promise<Response> {
     const url = new URL(request.url);
@@ -73,7 +81,7 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
         if (params.has('category')) query = query.eq('category', choice(params.get('category'), 'category', ['daily', 'professional', 'formal', '']));
         if (params.has('q')) { const pattern = searchPattern(str(params.get('q'), 'q', 150)); query = query.or(`word.ilike.${pattern},meaning.ilike.${pattern}`); }
         if (params.has('ids')) { const ids = str(params.get('ids'), 'ids', 3700).split(',').map(v => uuid(v)); if (ids.length > 100) invalid('一次最多查询 100 个词'); query = query.in('id', ids); }
-        for (const name of ['since', 'until']) if (params.has(name)) { const date = str(params.get(name), name, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) invalid('日期必须为 YYYY-MM-DD'); query = name === 'since' ? query.gte('date', date) : query.lte('date', date); }
+        for (const name of ['since', 'until']) if (params.has(name)) { const date = calendarDate(params.get(name)); query = name === 'since' ? query.gte('date', date) : query.lte('date', date); }
         const { data, error } = await query.order('created_at', { ascending: false }).order('id').range(offset, offset + limit);
         dbError(error); return page(data || [], limit, offset);
     }
@@ -136,8 +144,9 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
         return result(await rpc(db, 'learning_save_sentence', userId, { p_sentence: sentence }));
     }
     if (path === 'review' && method === 'GET') {
-        read(); const prefs = await preferences(db, userId);
-        const zone = timezone(params.get('timezone') || prefs.timezone);
+        read(); const saved = await savedPreferences(db, userId);
+        // 从未保存过时区的账号按网页所在设备的日期计算，不把所有人都算到柏林的“今天”。
+        const zone = timezone(params.get('timezone') || saved?.timezone || params.get('device_zone') || DEFAULT_PREFERENCES.timezone);
         const data = await rpc(db, 'learning_get_review', userId, { p_language: params.has('language') ? choice(params.get('language'), 'language', ['en', 'de']) : null, p_mode: choice(params.get('mode') ?? undefined, 'mode', ['due', 'ahead', 'all'], 'due'), p_timezone: zone, p_limit: limit, p_offset: offset });
         return result(data.data, { ...data.meta, timezone: zone });
     }

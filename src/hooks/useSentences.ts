@@ -2,12 +2,13 @@ import { useState, useCallback, useRef } from 'react';
 import type { SavedSentence, SentenceInput } from '../types';
 import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
 import { addPendingSentence, markSentenceDeleted, sentenceBody, withSentenceDefaults } from '../services/sentencesCache';
-import { cancelUnsentMaterial, enqueueMaterial, getMaterialOperations, materialConfirmed, readMaterials } from '../services/materialStore';
+import { cancelUnsentMaterial, enqueueMaterial, getMaterialOperations, isHeld, materialConfirmed, readMaterials, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, sentenceFromApi } from '../services/materialQueue';
 import { useMaterialCollection } from './useMaterialCollection';
+import { UNDO_HOLD } from '../constants';
 interface Props { userId: string | undefined; isOnline?: boolean; showToast?: (type: 'success' | 'error' | 'info', message: string) => void; onPendingChange?: () => void }
 export function useSentences({ userId, isOnline = true, showToast, onPendingChange }: Props) {
-    const { values: savedSentences, valuesRef, isCurrent, loadLocal, refreshFromServer } = useMaterialCollection<SavedSentence>({ userId, isOnline, kind: 'sentence', decode: sentenceFromApi, onError: message => showToast?.('error', message) });
+    const { values: savedSentences, valuesRef, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<SavedSentence>({ userId, isOnline, kind: 'sentence', decode: sentenceFromApi, onError: message => showToast?.('error', message) });
     const [saving, setSaving] = useState<{ owner?: string; id: string | null }>({ owner: userId, id: null });
     const intents = useRef(new Map<string, SavedSentence>());
     const save = useCallback(async (input: SentenceInput, message = '已收藏', restored?: SavedSentence): Promise<boolean> => {
@@ -20,6 +21,15 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
                 : (op.record as SavedSentence).sentence === input.sentence && op.record.language === input.language)).slice(-1)[0];
             const queued = operations.find(op => op.action === 'add' && (op.record as SavedSentence).sentence === input.sentence && op.record.language === input.language
                 && (!deletion || (op.sequence || 0) > (deletion.sequence || 0)) && (!restored || op.restore_of === restored.id));
+            if (deletion && !queued && isHeld(deletion)) {
+                // 刚取消收藏又重新收藏：取消尚未发送的删除，保留原收藏及其解析。
+                if (!restored && (deletion.record as SavedSentence).sentence_cn === input.sentenceCn && !operations.some(op => op.action === 'add' && op.record_id === deletion.record_id)
+                    && await cancelUnsentMaterial(userId, 'sentence', deletion.record_id, 'delete')) {
+                    if (!isCurrent()) return false;
+                    await loadLocal(); onPendingChange?.(); showToast?.('success', message); return true;
+                }
+                await releaseMaterial(userId, deletion.id);
+            }
             let sentence = queued?.record as SavedSentence | undefined || (!deletion ? intents.current.get(fingerprint) : undefined);
             if (!sentence) sentence = withSentenceDefaults({ id: crypto.randomUUID(), sentence: input.sentence, sentence_cn: input.sentenceCn,
                 language: input.language, scene: input.scene, source_type: input.sourceType, source_words: input.sourceWords,
@@ -43,25 +53,29 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             if (!await materialConfirmed(userId, sentence.id)) { showToast?.('error', result.errors[0] || '尚未确认保存，草稿和原请求已保留，可重试。'); return false; }
             intents.current.delete(fingerprint); showToast?.('success', message); return true;
         } catch { if (isCurrent()) showToast?.('error', '保存未完成，草稿已保留，请重试或检查本机存储。'); return false; }
-        finally { if (isCurrent()) setSaving({ owner: userId, id: null }); }
+        finally { setSaving(old => old.owner === userId ? { owner: userId, id: null } : old); }
     }, [userId, isCurrent, isOnline, loadLocal, showToast, onPendingChange]);
     const saveSentence = useCallback((input: SentenceInput, message?: string) => save(input, message), [save]);
     const unsaveSentence = useCallback(async (id: string): Promise<SavedSentence | null> => {
         if (!userId || !isCurrent()) return null;
         const sentence = valuesRef.current.find(item => item.id === id); if (!sentence) return null;
         try {
-            await markSentenceDeleted(id, userId); if (!isCurrent()) return null;
+            const operation = await markSentenceDeleted(id, userId, UNDO_HOLD); if (!isCurrent()) return null;
             for (const fingerprint of intents.current.keys()) if (fingerprint.startsWith(`${userId}:`)) intents.current.delete(fingerprint);
             await loadLocal(); onPendingChange?.();
-            if (isOnline) { const result = await syncMaterialOperations(userId); if (!isCurrent()) return null; await loadLocal(); onPendingChange?.(); if (result.failed) showToast?.('info', '删除已在本机保存，云端确认前可撤销。'); }
-            void deleteCachedAudio(generateCacheKey(sentence.language, sentence.sentence)).catch(() => {});
+            const forgetAudio = () => { void deleteCachedAudio(generateCacheKey(sentence.language, sentence.sentence)).catch(() => {}); };
+            if (operation) sendAfterUndo(operation, forgetAudio); else forgetAudio();
             return sentence;
         } catch { if (isCurrent()) showToast?.('error', '无法保存删除操作，句子仍保留。'); return null; }
-    }, [userId, isCurrent, isOnline, loadLocal, onPendingChange, showToast]);
+    }, [userId, isCurrent, loadLocal, sendAfterUndo, onPendingChange, showToast]);
     const restoreSentence = useCallback(async (sentence: SavedSentence): Promise<boolean> => {
         if (!userId || !isCurrent()) return false;
         try {
-            if (await cancelUnsentMaterial(userId, 'sentence', sentence.id, 'delete')) { await loadLocal(); onPendingChange?.(); return true; }
+            if (await cancelUnsentMaterial(userId, 'sentence', sentence.id, 'delete')) { await loadLocal(); onPendingChange?.(); }
+            const operations = (await getMaterialOperations(userId)).filter(op => op.kind === 'sentence');
+            // 已经恢复，或撤销前又重新收藏了同一句：不再生成第二份。
+            const existing = (await readMaterials<SavedSentence>(userId, 'sentence')).find(item => item.id === sentence.id || (item.sentence === sentence.sentence && item.language === sentence.language));
+            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === sentence.id)) return true;
             return save({ sentence: sentence.sentence, sentenceCn: sentence.sentence_cn, language: sentence.language, scene: sentence.scene,
                 sourceType: sentence.source_type, sourceWords: sentence.source_words, keywords: sentence.keywords, grammar: sentence.grammar }, '已恢复', sentence);
         } catch { if (isCurrent()) showToast?.('error', '恢复未完成，请重试。'); return false; }

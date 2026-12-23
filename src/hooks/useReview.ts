@@ -3,6 +3,7 @@ import type { Word, ReviewGrade } from '../types';
 import { previewIntervals, addDays } from '../services/srs';
 import { getAll as getAllReviewStates, getPending as getLegacyPending, upsert as saveCanonicalState, fromReviewRow, getReviewTimezone, saveReviewTimezone, type CachedReviewState } from '../services/reviewCache';
 import { enqueueReviewEvent, getReviewEvents, projectReviewStates, syncReviewEvents, type ReviewEventInput } from '../services/reviewEventQueue';
+import { useToday } from './useToday';
 import { learningRequest, learningErrorMessage, LearningApiError, type ApiReviewState } from '../services/learningApi';
 
 const SESSION_LIMIT = 50;
@@ -11,6 +12,8 @@ function todayStr(timezone: string): string { return new Date().toLocaleDateStri
 function localDate(iso: string, timezone: string): string { return new Date(iso).toLocaleDateString('sv-SE', { timeZone: timezone }); }
 
 export interface ReviewSessionData {
+    /** 区分前后两次复习，避免上一组迟到的结果推进新的一组。 */
+    id?: number;
     cards: Word[];
     index: number;
     tally: { forgot: number; fuzzy: number; known: number };
@@ -24,6 +27,7 @@ export interface ReviewSummary {
 interface UseReviewProps {
     userId: string | undefined;
     words: Word[];
+    pendingWordIds?: Set<string>;
     wordsLoading?: boolean;
     isOnline?: boolean;
     onLoadComplete?: () => void;
@@ -53,7 +57,7 @@ interface UseReviewReturn {
     failedEventCount: number;
 }
 
-export function useReview({ userId, words, wordsLoading = false, isOnline = true, onLoadComplete, onPendingChange, onError }: UseReviewProps): UseReviewReturn {
+export function useReview({ userId, words, pendingWordIds, wordsLoading = false, isOnline = true, onLoadComplete, onPendingChange, onError }: UseReviewProps): UseReviewReturn {
     const [view, setView] = useState<{ userId?: string; states: CachedReviewState[] }>({ states: [] });
     const [loading, setLoading] = useState(true);
     const [sessionView, setSessionView] = useState<{ userId?: string; session: ReviewSessionData | null }>({ session: null });
@@ -65,6 +69,7 @@ export function useReview({ userId, words, wordsLoading = false, isOnline = true
     const wordsRef = useRef(words);
     const statesRef = useRef<CachedReviewState[]>([]);
     const sessionRef = useRef<ReviewSessionData | null>(null);
+    const sessionIdRef = useRef(0);
     const gradingRef = useRef(false);
     const refreshRef = useRef<AbortController | null>(null);
     const callbacks = useRef({ onLoadComplete, onPendingChange, onError });
@@ -114,7 +119,7 @@ export function useReview({ userId, words, wordsLoading = false, isOnline = true
             let timezone: string | undefined;
             let offset = 0;
             for (;;) {
-                const result = await learningRequest<Array<{ word: { id: string }; state: ApiReviewState }>>(`/review?mode=all&limit=100&offset=${offset}${timezone ? `&timezone=${encodeURIComponent(timezone)}` : ''}`, { userId, signal: controller.signal });
+                const result = await learningRequest<Array<{ word: { id: string }; state: ApiReviewState }>>(`/review?mode=all&limit=100&offset=${offset}${timezone ? `&timezone=${encodeURIComponent(timezone)}` : `&device_zone=${encodeURIComponent(deviceTimezone())}`}`, { userId, signal: controller.signal });
                 if (typeof result.meta?.timezone === 'string') timezone = result.meta.timezone;
                 serverStates.push(...result.data.map((item) => item.state));
                 if (!result.meta?.has_more) break;
@@ -162,7 +167,8 @@ export function useReview({ userId, words, wordsLoading = false, isOnline = true
     }, [userId, refreshFromServer]);
 
     // 新同步进云端的单词由 /review 原子补齐状态；浏览器不再盲写初始排期。
-    const wordKey = useMemo(() => words.filter((word) => !word.id.startsWith('temp_')).map((word) => word.id).sort().join(','), [words]);
+    // 只看云端已确认的词，这样新增一经确认就会刷新，而不是在确认前刷新一次后不再更新。
+    const wordKey = useMemo(() => words.filter((word) => !word.id.startsWith('temp_') && !pendingWordIds?.has(word.id)).map((word) => word.id).sort().join(','), [words, pendingWordIds]);
     const previousWordKey = useRef(wordKey);
     useEffect(() => {
         if (wordsLoading) return;
@@ -171,12 +177,22 @@ export function useReview({ userId, words, wordsLoading = false, isOnline = true
         if (changed && !wordsLoading && userId && isOnline) void refreshFromServer();
     }, [wordKey, wordsLoading, userId, isOnline, refreshFromServer]);
 
+    // 复习途中删除的词不再出现在后面的卡片里；改过的例句以最新内容为准。
+    useEffect(() => {
+        const current = sessionRef.current;
+        if (wordsLoading || !current) return;
+        const latest = new Map(words.map((word) => [word.id, word]));
+        const cards = current.cards.filter((card, index) => index < current.index || latest.has(card.id)).map((card) => latest.get(card.id) || card);
+        if (cards.length === current.cards.length && cards.every((card, index) => card === current.cards[index])) return;
+        commitSession(cards.length ? { ...current, cards } : null);
+    }, [words, wordsLoading, commitSession]);
+
     const visibleStates = useMemo(() => {
         const ids = new Set(words.map((word) => word.id));
         return states.filter((state) => ids.has(state.wordId) && !state.wordId.startsWith('temp_'));
     }, [states, words]);
     const timezone = timezoneView.userId === userId ? timezoneView.timezone : deviceTimezone();
-    const today = todayStr(timezone);
+    const today = useToday(timezone);
     const dueCount = visibleStates.filter((state) => state.due <= today).length;
     const reviewedTodayCount = visibleStates.filter((state) => state.lastReviewedAt && localDate(state.lastReviewedAt, timezone) === today).length;
     const tomorrowDueCount = visibleStates.filter((state) => state.due === addDays(today, 1)).length;
@@ -187,7 +203,7 @@ export function useReview({ userId, words, wordsLoading = false, isOnline = true
         const wordMap = new Map(wordsRef.current.map((word) => [word.id, word]));
         const cards = statesRef.current.filter((state) => wordMap.has(state.wordId) && !state.wordId.startsWith('temp_') && (ahead || state.due <= todayStr(timezoneRef.current.timezone)))
             .sort((a, b) => a.due.localeCompare(b.due)).slice(0, SESSION_LIMIT).map((state) => wordMap.get(state.wordId)!);
-        commitSession({ cards, index: 0, tally: { forgot: 0, fuzzy: 0, known: 0 } });
+        commitSession({ id: ++sessionIdRef.current, cards, index: 0, tally: { forgot: 0, fuzzy: 0, known: 0 } });
     }, [commitSession]);
     const startSession = useCallback(() => buildSession(), [buildSession]);
     const startAheadSession = useCallback(() => buildSession(true), [buildSession]);
@@ -207,7 +223,8 @@ export function useReview({ userId, words, wordsLoading = false, isOnline = true
             const projected = projectReviewStates(statesRef.current, [{ sequence: 0, user_id: userId, event, status: 'pending' }]);
             statesRef.current = projected;
             setView({ userId, states: projected });
-            if (sessionRef.current === attemptSession) commitSession({ ...attemptSession, index: attemptSession.index + 1, tally: { ...attemptSession.tally, [grade]: attemptSession.tally[grade] + 1 } });
+            const live = sessionRef.current;
+            if (live && live.id === attemptSession.id && live.cards[live.index]?.id === wordId) commitSession({ ...live, index: live.index + 1, tally: { ...live.tally, [grade]: live.tally[grade] + 1 } });
             callbacks.current.onPendingChange?.();
         } catch {
             if (mountedRef.current && userRef.current === userId) callbacks.current.onError?.('无法保存这次作答，卡片尚未前进。请检查本机存储后重试。');

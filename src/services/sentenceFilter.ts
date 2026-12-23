@@ -20,7 +20,7 @@ export function filterSavedSentences(
         const matchesSearch =
             !query ||
             s.sentence.toLowerCase().includes(query) ||
-            s.sentence_cn.toLowerCase().includes(query);
+            (s.sentence_cn || '').toLowerCase().includes(query);
         return matchesLanguage && matchesSearch;
     });
 }

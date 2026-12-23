@@ -122,7 +122,7 @@ describe('learning API boundary', () => {
     it('keeps punctuation inside quoted search values', async () => {
         await request('words?q=' + encodeURIComponent('Haus",user_id.eq.other'));
         const query = calls.find(c => c.url.pathname.endsWith('/words'))!;
-        expect(query.url.searchParams.get('or')).toContain('Haus\\",user\\_id.eq.other');
+        expect(query.url.searchParams.get('or')).toContain('Haus\\",user\\\\_id.eq.other');
         expect(query.url.searchParams.get('user_id')).toBe(`eq.${USER}`);
     });
     it('read-only credentials cannot record attempts or manage credentials', async () => {
@@ -273,5 +273,61 @@ describe('learning API boundary', () => {
         rows = [{ id: EVENT, language: 'mixed', sentence_ids: [WORD] }];
         expect((await request('sessions')).status).toBe(200);
         expect(calls.find(c => c.method === 'GET' && c.url.pathname.endsWith('/practice_sessions'))?.url.searchParams.get('select')).toContain('sentence_ids');
+    });
+});
+
+describe('输入与故障的边界', () => {
+    const wordBody = () => ({ id: EVENT, word: 'office', meaning: '办公室', language: 'en' });
+    it('去掉粘贴文本里数据库无法保存的 NUL 字符', async () => {
+        rpcResult = { word: { id: EVENT }, created: true };
+        expect((await request('words', 'POST', { ...wordBody(), word: 'of\u0000ce', meaning: '办公室\u0000' }, 'session-jwt')).status).toBe(200);
+        expect(calls.find(call => call.url.pathname.endsWith('/learning_save_word'))!.body).toMatchObject({ p_word: { word: 'ofce', meaning: '办公室' } });
+        expect((await request('words', 'POST', { ...wordBody(), word: '\u0000' }, 'session-jwt')).status).toBe(400);
+    });
+    it('数据本身不合法返回 400，不让客户端当作临时故障反复重试', async () => {
+        for (const code of ['22P05', '22008', '22001', '23502']) {
+            rpcError = { code, message: 'raw database text' };
+            const response = await request('words', 'POST', wordBody(), 'session-jwt');
+            expect(response.status).toBe(400); expect(JSON.stringify(await response.json())).not.toContain('raw database text');
+        }
+        rpcError = { code: '57014', message: 'timeout' };
+        expect((await request('words', 'POST', wordBody(), 'session-jwt')).status).toBe(503);
+        expect((await request('words?since=2026-02-31')).status).toBe(400);
+    });
+    it('区分登录失效与登录服务故障', async () => {
+        for (const [status, expected] of [[401, 401], [403, 401], [429, 503], [500, 503], [503, 503]] as const) {
+            const db = createClient('https://test.supabase.co', 'key', { auth: { persistSession: false, autoRefreshToken: false },
+                global: { fetch: (async () => Response.json({ code: status, msg: 'x' }, { status })) as unknown as typeof fetch } });
+            const response = await createHandler(() => db)(new Request('https://vocab.example/api/v1/words', { headers: { Authorization: 'Bearer session-jwt' } }));
+            expect(response.status).toBe(expected);
+        }
+    });
+    it('时钟偏快的作答返回可识别的代码', async () => {
+        token!.scopes = ['vocabulary:read', 'practice:write'];
+        const response = await request('events', 'POST', { ...event(), practiced_at: new Date(Date.now() + 3600_000).toISOString() });
+        expect(response.status).toBe(400); expect((await response.json()).error.code).toBe('future_timestamp');
+    });
+    it('说明作答的词不在本次练习中', async () => {
+        token!.scopes = ['vocabulary:read', 'practice:write']; rpcError = { code: 'PT400', message: 'word_not_in_session' };
+        const response = await request('events', 'POST', { ...event(), session_id: EVENT });
+        expect(response.status).toBe(400); expect((await response.json()).error.code).toBe('word_not_in_session');
+    });
+    it('复习日期优先用已保存的时区，没有保存过才用设备时区', async () => {
+        rpcResult = { data: [], meta: {} };
+        const zone = async (query: string) => { calls = []; await request(`review?mode=all${query}`); return (calls.find(call => call.url.pathname.endsWith('/learning_get_review'))!.body as Record<string, unknown>).p_timezone; };
+        expect(await zone('&device_zone=Asia%2FShanghai')).toBe('Asia/Shanghai');
+        expect(await zone('')).toBe('Europe/Berlin');
+        preferenceRow = { timezone: 'America/New_York' };
+        expect(await zone('&device_zone=Asia%2FShanghai')).toBe('America/New_York');
+        expect((await request('review?device_zone=Mars%2FBase')).status).toBe(preferenceRow ? 200 : 400);
+    });
+    it('搜索把百分号、下划线和反斜杠当作普通字符', async () => {
+        const pattern = async (q: string) => { calls = []; await request(`words?q=${encodeURIComponent(q)}`); return calls.find(call => call.url.pathname.endsWith('/words'))!.url.searchParams.get('or'); };
+        // PostgREST 在双引号里会先消去一层反斜杠，剩下的才是交给 LIKE 的内容。
+        expect(await pattern('50%')).toContain('word.ilike."%50\\\\%%"');
+        expect(await pattern('a_b')).toContain('word.ilike."%a\\\\_b%"');
+        expect(await pattern('C:\\T')).toContain('word.ilike."%C:\\\\\\\\T%"');
+        expect(await pattern('say "hi"')).toContain('word.ilike."%say \\"hi\\"%"');
+        expect(await pattern('*')).toContain('word.ilike."%_%"');
     });
 });

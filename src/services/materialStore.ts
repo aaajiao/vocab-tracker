@@ -1,4 +1,5 @@
 import type { Word, SavedSentence } from '../types';
+import { createConnection } from './indexedDb';
 
 export type MaterialKind = 'word' | 'sentence';
 export type MaterialValue = Word | SavedSentence;
@@ -18,11 +19,13 @@ export interface MaterialOperation {
     created_at: string;
     depends_on?: string;
     restore_of?: string;
+    /** 可撤销期限（毫秒时间戳）：到期前不发送，撤销时直接取消，云端记录和复习进度原样保留。 */
+    hold_until?: number;
 }
+export const isHeld = (op: MaterialOperation, now = Date.now()) => (op.hold_until || 0) > now;
 interface StoredRecord { key: string; user_id: string; kind: MaterialKind; value: MaterialValue }
 interface Receipt { key: string; user_id: string; id: string; result_id: string; body: string }
 const NAME = 'vocab-tracker-materials-v2';
-let database: Promise<IDBDatabase> | null = null;
 const key = (owner: string, kind: MaterialKind, id: string) => `${owner}:${kind}:${id}`;
 const ownerRequired = (owner: string) => { if (!owner) throw new Error('请先登录，再保存本机数据。'); };
 function request<T>(value: IDBRequest<T>): Promise<T> {
@@ -32,23 +35,21 @@ function complete(tx: IDBTransaction): Promise<void> {
     const promise = new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error || new Error('本机数据未保存')); });
     void promise.catch(() => {}); return promise;
 }
-async function db() {
-    if (!database) database = new Promise<IDBDatabase>((resolve, reject) => {
-        const opening = indexedDB.open(NAME, 1);
-        opening.onerror = () => { database = null; reject(opening.error); };
-        opening.onsuccess = () => { const value = opening.result; value.onversionchange = () => { value.close(); database = null; }; resolve(value); };
-        opening.onupgradeneeded = () => {
-            const records = opening.result.createObjectStore('records', { keyPath: 'key' });
-            records.createIndex('owner_kind', ['user_id', 'kind']);
-            const operations = opening.result.createObjectStore('operations', { keyPath: 'sequence', autoIncrement: true });
-            operations.createIndex('owner', 'user_id');
-            operations.createIndex('identity', ['user_id', 'id'], { unique: true });
-            opening.result.createObjectStore('revisions', { keyPath: 'key' });
-            const receipts = opening.result.createObjectStore('receipts', { keyPath: 'key' });
-            receipts.createIndex('owner', 'user_id');
-        };
-    });
-    return database;
+const db = createConnection(NAME, 1, database => {
+    const records = database.createObjectStore('records', { keyPath: 'key' });
+    records.createIndex('owner_kind', ['user_id', 'kind']);
+    const operations = database.createObjectStore('operations', { keyPath: 'sequence', autoIncrement: true });
+    operations.createIndex('owner', 'user_id');
+    operations.createIndex('identity', ['user_id', 'id'], { unique: true });
+    database.createObjectStore('revisions', { keyPath: 'key' });
+    const receipts = database.createObjectStore('receipts', { keyPath: 'key' });
+    receipts.createIndex('owner', 'user_id');
+});
+/** 从给定操作出发，找出同一批记录里依赖它们的全部后续操作（含自身）。 */
+function dependentsOf(entries: MaterialOperation[], ids: string[]): Set<string> {
+    const found = new Set(ids);
+    for (let changed = true; changed;) { changed = false; for (const op of entries) if (op.depends_on && found.has(op.depends_on) && !found.has(op.id)) { found.add(op.id); changed = true; } }
+    return found;
 }
 async function bump(tx: IDBTransaction, owner: string, kind: MaterialKind) {
     const store = tx.objectStore('revisions'); const id = `${owner}:${kind}`;
@@ -123,8 +124,15 @@ export async function enqueueMaterial(op: Omit<MaterialOperation, 'sequence' | '
     }
     const alias = op.action === 'add' ? undefined : await request<Receipt | undefined>(tx.objectStore('receipts').get(`${op.user_id}:${op.record_id}`));
     const resolved = alias ? { ...op, record_id: alias.result_id, record: { ...op.record, id: alias.result_id } } : op;
-    const prior = (await request<MaterialOperation[]>(store.index('owner').getAll(op.user_id)))
-        .filter(item => item.kind === resolved.kind && item.record_id === resolved.record_id).sort((a, b) => (b.sequence || 0) - (a.sequence || 0))[0];
+    let earlier = (await request<MaterialOperation[]>(store.index('owner').getAll(op.user_id)))
+        .filter(item => item.kind === resolved.kind && item.record_id === resolved.record_id).sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
+    if (resolved.action === 'delete') {
+        // 云端已拒绝的旧修改随删除一起作废，否则删除会一直被它挡住。被拒绝的新增由 cancelUnsentMaterial 直接取消。
+        const obsolete = dependentsOf(earlier, earlier.filter(item => item.action === 'update' && item.status === 'failed').map(item => item.id));
+        earlier.filter(item => obsolete.has(item.id)).forEach(item => store.delete(item.sequence!));
+        earlier = earlier.filter(item => !obsolete.has(item.id));
+    }
+    const prior = earlier[0];
     store.add({ ...resolved, depends_on: resolved.depends_on || prior?.id, status: 'pending', attempted: false, attempts: 0, created_at: new Date().toISOString() });
     await bump(tx, op.user_id, op.kind); await done;
 }
@@ -168,10 +176,23 @@ export async function cancelUnsentMaterial(owner: string, kind: MaterialKind, re
     const tx = (await db()).transaction(['operations', 'revisions'], 'readwrite'); const done = complete(tx); const store = tx.objectStore('operations');
     const entries = await request<MaterialOperation[]>(store.index('owner').getAll(owner));
     const found = entries.find(op => op.kind === kind && op.record_id === recordId && op.action === action);
-    if (!found || found.attempted) { await done; return false; }
+    // 被云端明确拒绝的新增从未入库，与未发送的新增一样可以直接取消。
+    if (!found || (found.attempted && !(action === 'add' && found.status === 'failed'))) { await done; return false; }
     // 取消未发送的新增时，一并移除尚未发送的依赖编辑。
-    for (const op of entries) if (op.kind === kind && op.record_id === recordId && (action === 'add' || op.id === found.id)) store.delete(op.sequence!);
+    const removed = new Set(entries.filter(op => op.kind === kind && op.record_id === recordId && (action === 'add' || op.id === found.id)).map(op => op.id));
+    for (const op of entries) {
+        if (removed.has(op.id)) store.delete(op.sequence!);
+        else if (op.depends_on && removed.has(op.depends_on)) store.put({ ...op, depends_on: undefined });
+    }
     await bump(tx, owner, kind); await done; return true;
+}
+/** 结束可撤销期限，让后续操作不必等待它自然到期。 */
+export async function releaseMaterial(owner: string, id: string): Promise<void> {
+    ownerRequired(owner);
+    const tx = (await db()).transaction('operations', 'readwrite'); const done = complete(tx); const store = tx.objectStore('operations');
+    const op = await request<MaterialOperation | undefined>(store.index('identity').get([owner, id]));
+    if (op?.hold_until) store.put({ ...op, hold_until: undefined });
+    await done;
 }
 export async function retryFailedMaterialOperations(owner: string): Promise<void> {
     ownerRequired(owner);
@@ -185,10 +206,13 @@ export async function discardMaterialOperation(owner: string, id: string): Promi
     const current = await request<MaterialOperation | undefined>(store.index('identity').get([owner, id]));
     if (current) {
         const entries = await request<MaterialOperation[]>(store.index('owner').getAll(owner));
-        const discarded = new Set([current.id]);
-        for (let changed = true; changed;) { changed = false; for (const op of entries) if (op.depends_on && discarded.has(op.depends_on) && !discarded.has(op.id)) { discarded.add(op.id); changed = true; } }
+        // 只连带作废同一条记录的后续操作；重新添加的同名词是另一条记录，解除依赖后继续同步。
+        const discarded = dependentsOf(entries.filter(op => op.kind === current.kind && op.record_id === current.record_id), [current.id]);
         if (entries.some(op => op.id !== current.id && discarded.has(op.id) && op.attempted)) { tx.abort(); await done; return; }
-        for (const op of entries) if (discarded.has(op.id)) store.delete(op.sequence!);
+        for (const op of entries) {
+            if (discarded.has(op.id)) store.delete(op.sequence!);
+            else if (op.depends_on && discarded.has(op.depends_on)) store.put({ ...op, depends_on: undefined });
+        }
         await bump(tx, owner, current.kind);
     }
     await done;
