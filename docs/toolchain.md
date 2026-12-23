@@ -36,6 +36,14 @@ The custom hostname list is comma-separated. Vite's normal localhost/IP rules st
 - Keep `@types/node` on 24.x, matching the deployment runtime, and `typescript` on the TypeScript 6 compatibility package.
 - When a Node.js 24 security release appears, raise the baseline in `engines.node`, `.nvmrc`, `.node-version` and this document.
 
+## Security checks
+
+- `bun audit` is the source of truth for advisories. GitHub's dependency graph reads `package.json` but not `bun.lock`, so its alerts cover direct dependencies only.
+- `bun audit --prod` lists what the app and the API install at runtime. Keep it at zero. Workbox is a development dependency whose runtime parts and their dependency `idb` still ship in the service worker, so treat `idb` and every `workbox-*` advisory except `workbox-build` as production ones.
+- `bun audit fix` makes the smallest fix the dependents' ranges allow and keeps `lockfileVersion: 1`. It ignores `minimumReleaseAge` for the vulnerable packages and marks them `newer than --minimum-release-age`. Take such a version right away for a production dependency or a high or critical advisory; otherwise wait until it is three days old. If something the fixed package needs is also too new, the command fails without changing the lockfile; allow that package by its exact name in `minimumReleaseAgeExcludes`, and remove the entry before merging.
+- Accept an advisory only when no compatible release fixes it and the package stays out of the browser bundle and the API function. Record it in [the dependency assessment](dependency-assessment.md) with the next dependency change.
+- Updates and checks are run from the maintainer's own environment. The repository has no GitHub Actions workflow and no Dependabot configuration on purpose.
+
 ## Upgrade checks
 
-Run type checks, `bun run test:all`, `bun run build`, and `bun audit`. Check offline startup and Service Worker replacement after changing Vite, Tailwind, or Workbox. Test production API behavior under the Vercel Node runtime separately from local Bun execution. Fix vulnerable transitive dependencies through compatible upstream releases; do not force broad major-version overrides to silence audit output.
+Run type checks, `bun run test:all`, `bun run build`, and `bun audit`. Check offline startup and Service Worker replacement after changing Vite, Tailwind, or Workbox. Test production API behavior under the Vercel Node runtime separately from local Bun execution. Before pushing, install once with the Bun version Vercel uses on top of the `node_modules` of `main`, run `vercel build`, and load the built API function: Vercel restores that folder, a failed preview sends the owner an email, and a green build does not prove that the function starts. After merging, confirm the production deployment and load the site; if it is broken, revert first and investigate afterwards. Fix vulnerable transitive dependencies through compatible upstream releases; do not force broad major-version overrides to silence audit output.
