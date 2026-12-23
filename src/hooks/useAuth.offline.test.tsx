@@ -30,8 +30,9 @@ describe('useAuth', () => {
         auth.getSession.mockResolvedValue({ data: { session: null }, error: { name: 'AuthRetryableFetchError' } });
         await mount();
         await act(async () => emit('INITIAL_SESSION', null));
-        expect(state.loading).toBe(false);
-        expect(state.user?.id).toBe('user-a');
+        expect(state).toMatchObject({ loading: false, unconfirmed: true, user: { id: 'user-a' } });
+        await act(async () => emit('TOKEN_REFRESHED', { user }));
+        expect(state).toMatchObject({ unconfirmed: false, user: { id: 'user-a' } });
     });
 
     it('opens cached content without waiting for the full refresh retry window', async () => {
@@ -51,6 +52,25 @@ describe('useAuth', () => {
         expect(state.user?.id).toBe('user-a');
         await act(async () => emit('SIGNED_OUT', null));
         expect(state.user).toBeNull();
+    });
+
+    it('signs out at once while an expired login is still being renewed, and stays signed out if the renewal succeeds late', async () => {
+        storeSession();
+        auth.getSession.mockReturnValue(new Promise(() => {}));
+        let finish!: () => void;
+        auth.signOut.mockReturnValue(new Promise<void>(done => { finish = done; }));
+        await mount();
+        await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+        expect(state).toMatchObject({ unconfirmed: true, user: { id: 'user-a' } });
+        await act(async () => { void state.logout(); });
+        expect(state).toMatchObject({ user: null, unconfirmed: false });
+        expect(localStorage.getItem('sb-test-auth-token')).toBeNull();
+        await act(async () => emit('TOKEN_REFRESHED', { user }));
+        expect(state.user).toBeNull();
+        await act(async () => { finish(); await vi.advanceTimersByTimeAsync(0); });
+        expect(auth.signOut).toHaveBeenCalledExactlyOnceWith({ scope: 'local' });
+        await act(async () => emit('SIGNED_IN', { user }));
+        expect(state.user?.id).toBe('user-a');
     });
 
     // 使用真实的登录客户端：过期会话续期时，服务器拒绝与连不上要有不同结果。

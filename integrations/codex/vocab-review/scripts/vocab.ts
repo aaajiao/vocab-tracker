@@ -222,6 +222,8 @@ export async function run(args: string[]): Promise<unknown> {
         const query = new URLSearchParams();
         if (command === 'materials') query.set('limit', '10');
         for (const [key, value] of Object.entries(flags)) query.set(key.replaceAll('-', '_'), value);
+        // 没有保存过时区的账号按本机日期选取，与网页保持一致。
+        if (['materials', 'review'].includes(command) && !flags.timezone) query.set('device_zone', Intl.DateTimeFormat().resolvedOptions().timeZone);
         const path = command === 'materials' ? 'practice-materials' : command;
         return client.request('GET', `/${path}${query.size ? `?${query}` : ''}`);
     }

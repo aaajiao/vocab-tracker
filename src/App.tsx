@@ -16,7 +16,7 @@ import PracticeHistoryPanel from './components/PracticeHistoryPanel';
 import { PageSkeleton } from './components/Skeleton';
 
 // Constants
-import { DEBOUNCE_DELAY, AI_TYPING_DELAY, STORAGE_KEYS, CATEGORY_CONFIG, sceneFromRegister } from './constants';
+import { DEBOUNCE_DELAY, AI_TYPING_DELAY, LOGOUT_FLUSH_MS, STORAGE_KEYS, CATEGORY_CONFIG, sceneFromRegister } from './constants';
 
 // Services
 import { getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
@@ -26,6 +26,7 @@ import { classifyInput } from './services/inputHeuristic';
 import { filterSavedSentences, type SentenceLanguageFilter } from './services/sentenceFilter';
 import { supabase } from './supabaseClient';
 import { getLegacyReviewBackup, discardLegacyReviewBackup } from './services/reviewCache';
+import { sendHeldDeletes } from './services/materialQueue';
 import { discardFailedReviewEvents, getReviewEvents, retryFailedReviewEvents } from './services/reviewEventQueue';
 
 // Hooks
@@ -55,13 +56,14 @@ const emptyWord = (language: 'en' | 'de', word = ''): NewWord => ({ word, meanin
 function App() {
     // Hooks
     const { theme, toggleTheme } = useTheme();
-    const { user, loading: authLoading, showPasswordUpdate, setShowPasswordUpdate, logout } = useAuth();
+    const { user, loading: authLoading, unconfirmed, showPasswordUpdate, setShowPasswordUpdate, logout } = useAuth();
     const { toasts, showToast, dismissToast } = useToast();
     const { deletedItem, markDeleted, handleUndo, dismiss: dismissUndo } = useUndo();
 
     // Network status
     const { isOnline, pendingCount, failedCount = 0, isSyncing: networkSyncing, syncNow, refreshPendingCount } = useNetworkStatus({
         userId: user?.id,
+        enabled: !unconfirmed,
         onSyncComplete: (synced, failed, deadLettered) => {
             if (synced > 0) {
                 showToast('success', `已同步 ${synced} 项`);
@@ -168,6 +170,17 @@ function App() {
         document.addEventListener('visibilitychange', refresh);
         return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); };
     }, [user?.id, refreshFromServer, refreshSentencesFromServer, refreshReviewFromServer]);
+    // 离开页面后看不到撤销提示，先把等待中的删除发出去；没发成的留在队列，下次打开继续。
+    useEffect(() => {
+        const send = () => { if (user?.id && isOnline && document.visibilityState === 'hidden') void sendHeldDeletes(user.id).catch(() => {}); };
+        document.addEventListener('visibilitychange', send);
+        return () => document.removeEventListener('visibilitychange', send);
+    }, [user?.id, isOnline]);
+    const handleLogout = useCallback(async () => {
+        // 退出后不再同步这个账号，先用几秒把刚删除的内容发出去
+        if (user?.id && isOnline) await Promise.race([sendHeldDeletes(user.id).catch(() => {}), new Promise(done => setTimeout(done, LOGOUT_FLUSH_MS))]);
+        await logout();
+    }, [user?.id, isOnline, logout]);
     const [newPassword, setNewPassword] = useState('');
     const [passwordSaving, setPasswordSaving] = useState(false);
     const [passwordError, setPasswordError] = useState('');
@@ -360,6 +373,14 @@ function App() {
 
         // 竞态防护：非最新请求直接丢弃，loading 由更新的请求负责收尾
         if (seq !== aiSeqRef.current) return;
+        // 解析失败后，补上或更换 API Key 时可以自动重试
+        if (!result) filledKeyRef.current = null;
+        // 判为单词但用户已另选语言：这份结果不适用，按所选语言重新翻译
+        if (result?.inputType === 'word' && chosenLanguageRef.current && chosenLanguageRef.current !== result.language) {
+            filledKeyRef.current = `${chosenLanguageRef.current}:${text}`;
+            await handleSwitchInputMode('word', true);
+            return;
+        }
 
         // 仅当输入框文本仍等于发起时文本才回填，避免「词与释义错配」
         if (newWordRef.current.word.trim() === text) {
@@ -367,11 +388,10 @@ function App() {
                 // AI 权威：判为单词 → 切到单词表单并回填
                 setInputMode('word');
                 setSentenceDraft(null);
-                // 若用户已另选语言，键不匹配，会按所选语言重新翻译
                 filledKeyRef.current = `${result.language}:${newWordRef.current.word}`;
                 setNewWord(prev => ({
                     ...prev,
-                    language: chosenLanguageRef.current ?? result.language,
+                    language: result.language,
                     meaning: result.translation,
                     example: result.example,
                     exampleCn: result.exampleCn,
@@ -398,7 +418,9 @@ function App() {
         setAiLoading(false); setSentenceAiLoading(false);
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
         setInputMode(mode);
-        const text = newWord.word.trim();
+        // 可能由解析完成后的回调触发，从 ref 读取当前草稿
+        const draft = newWordRef.current;
+        const text = draft.word.trim();
 
         if (mode === 'word') {
             setSentenceDraft(null);
@@ -408,7 +430,7 @@ function App() {
             setAiLoading(true);
             const content = await getAIContent(
                 text,
-                newWord.language,
+                draft.language,
                 apiKey,
                 (msg) => { if (seq === aiSeqRef.current) showToast('error', msg); }
             );
@@ -428,7 +450,7 @@ function App() {
         } else {
             // 切到句子模式：先占位，再跑整句解析
             setSentenceNeedsConnection(false);
-            setSentenceDraft({ language: newWord.language, sentence: newWord.word, translation: '', keywords: [], grammar: [] });
+            setSentenceDraft({ language: draft.language, sentence: draft.word, translation: '', keywords: [], grammar: [] });
             if (!text) return;
             if (!apiKey) { setSentenceNeedsConnection(true); return; }
             setSentenceAiLoading(true);
@@ -457,7 +479,8 @@ function App() {
             return;
         }
         aiSeqRef.current++;
-        setAiLoading(false);
+        // 会按新语言重新翻译时，等结果回来再允许保存，避免存入旧语言的释义
+        setAiLoading(Boolean(apiKey && newWord.word.trim()));
         setNewWord(prev => ({ ...prev, language, example: '', exampleCn: '', category: '', etymology: '' }));
     };
 
@@ -861,7 +884,7 @@ function App() {
                     {words.length > 0 && (
                         <button className="flex items-center gap-2 px-2 sm:px-3 py-2 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap active:scale-95 transition-all" onClick={exportWords}><Icons.Download /> 导出</button>
                     )}
-                    <button className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={logout} title="退出登录"><Icons.LogOut /></button>
+                    <button className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={() => void handleLogout()} title="退出登录"><Icons.LogOut /></button>
                 </div>
             </div>
 

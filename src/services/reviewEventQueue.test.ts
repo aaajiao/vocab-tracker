@@ -138,21 +138,29 @@ describe('review event outbox', () => {
         expect(request).not.toHaveBeenCalled();
     });
 
-    it('时钟偏快的作答留待重试，不挡住更早的作答，校准后仍差太多的交给用户处理', async () => {
-        const now = Date.now();
-        const future = () => new LearningApiError('future_timestamp', '练习时间不能在未来', 400);
-        await enqueueReviewEvent('user-a', event('fast-clock', { practiced_at: new Date(now + 600_000).toISOString() }));
-        await enqueueReviewEvent('user-a', event('later-still', { practiced_at: new Date(now + 660_000).toISOString() }));
-        await enqueueReviewEvent('user-a', event('normal', { practiced_at: new Date(now).toISOString() }));
-        request.mockRejectedValueOnce(future());
-        const first = await syncReviewEvents('user-a');
-        expect(first).toMatchObject({ synced: 1, deadLettered: 0, pending: 2 });
-        expect(request.mock.calls.map((call) => call[1].body.id)).toEqual(['fast-clock', 'normal']);
-        expect((await syncReviewEvents('user-a')).synced).toBe(2);
+    it('时钟偏快的作答按服务器时间换算后立即重发，不会卡住队列', async () => {
+        const serverNow = Date.now() - 2 * 3_600_000; // 本机快两小时
+        request.mockImplementation(async (_path, options) => {
+            if (Date.parse(options.body.practiced_at) > serverNow + 300_000) throw new LearningApiError('future_timestamp', '练习时间不能在未来', 400, serverNow);
+            return accepted();
+        });
+        await enqueueReviewEvent('user-a', event('ten-minutes-ago', { practiced_at: new Date(Date.now() - 600_000).toISOString() }));
+        await enqueueReviewEvent('user-a', event('next-day', { practiced_at: new Date(Date.now() + 86_400_000).toISOString() }));
+        expect(await syncReviewEvents('user-a')).toMatchObject({ synced: 2, failed: 0, deadLettered: 0, pending: 0, errors: [] });
+        const sent = request.mock.calls.map((call) => call[1].body);
+        expect(sent.map((body) => body.id)).toEqual(['ten-minutes-ago', 'ten-minutes-ago', 'next-day', 'next-day']);
+        expect(Math.abs(Date.parse(sent[1].practiced_at) - (serverNow - 600_000))).toBeLessThan(5000);
+        expect(Date.parse(sent[3].practiced_at)).toBe(serverNow);
+    });
 
-        await enqueueReviewEvent('user-a', event('wrong-year', { practiced_at: new Date(now + 365 * 86_400_000).toISOString() }));
-        request.mockRejectedValueOnce(future());
-        expect((await syncReviewEvents('user-a')).deadLettered).toBe(1);
+    it('换算后仍被拒绝或拿不到服务器时间时停止重试，交给用户处理', async () => {
+        await enqueueReviewEvent('user-a', event('always-early'));
+        request.mockRejectedValue(new LearningApiError('future_timestamp', '练习时间不能在未来', 400, Date.now()));
+        expect(await syncReviewEvents('user-a')).toMatchObject({ failed: 1, deadLettered: 1, pending: 0 });
+        expect(request).toHaveBeenCalledTimes(2);
+        await enqueueReviewEvent('user-b', event('no-server-time'));
+        request.mockRejectedValue(new LearningApiError('future_timestamp', '练习时间不能在未来', 400));
+        expect(await syncReviewEvents('user-b')).toMatchObject({ failed: 1, deadLettered: 1, pending: 0 });
     });
 
     it('未能同步的作答可以重试或丢弃，且只影响当前账号', async () => {

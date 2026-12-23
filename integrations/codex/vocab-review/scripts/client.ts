@@ -124,7 +124,7 @@ export class ApiClient {
                 // 服务端已明确拒绝且没有记录，附上可执行的下一步。
                 const rejections: Record<string, string> = {
                     word_not_in_session: '这个词不在该会话的 word_ids 中，作答没有记录；discard 此请求后，去掉 session_id 重新提交这次作答。',
-                    future_timestamp: 'practiced_at 晚于当前时间，作答没有记录；请校准设备时间后重试原请求。',
+                    future_timestamp: 'practiced_at 晚于当前时间，作答没有记录；请校准设备时间，discard 这条请求后重新提交。',
                 };
                 const error = payload && typeof payload === 'object' ? (payload as { error?: unknown }).error : undefined;
                 const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;

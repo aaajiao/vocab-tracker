@@ -138,10 +138,9 @@ export function projectReviewStates(canonical: ReviewState[], entries: QueuedRev
 const inFlight = new Map<string, Promise<ReviewSyncResult>>();
 async function runSync(userId: string): Promise<ReviewSyncResult> {
     const result: ReviewSyncResult = { synced: 0, failed: 0, deadLettered: 0, errors: [], pending: 0 };
-    let tooEarly = Infinity; // 本轮已被判定为“在未来”的最早作答时间，不早于它的作答留到下次
+    const corrected = new Set<string>();
     for (let processed = 0; processed < 1000; processed++) {
-        const entry = (await getReviewEvents(userId)).find((candidate) => candidate.status !== 'failed'
-            && (candidate.status === 'acknowledged' || Date.parse(candidate.event.practiced_at) < tooEarly));
+        const entry = (await getReviewEvents(userId)).find((candidate) => candidate.status !== 'failed');
         if (!entry) break;
         try {
             let acknowledged = entry;
@@ -161,15 +160,15 @@ async function runSync(userId: string): Promise<ReviewSyncResult> {
                 await removeEntry(entry);
                 continue;
             }
-            result.failed++;
-            // 本机时钟偏快：作答本身有效，等真实时间追上后会自动通过；时间更早的作答照常发送。
-            // 时钟校准后仍差一天以上的记录等不到那时，按无法提交处理，由用户决定重试或丢弃。
-            if (error instanceof LearningApiError && error.code === 'future_timestamp' && Date.parse(entry.event.practiced_at) - Date.now() < 86_400_000) {
-                tooEarly = Date.parse(entry.event.practiced_at);
-                const message = '本机时间比标准时间快，作答已保留并会自动重试；请校准设备时间。';
-                if (!result.errors.includes(message)) result.errors.push(message);
+            // 本机时钟偏快：服务器明确没有记录这条作答，按服务器时间换算后用同一编号重发。
+            if (error instanceof LearningApiError && error.code === 'future_timestamp' && error.serverTime && !corrected.has(entry.event.id)) {
+                corrected.add(entry.event.id);
+                const skew = Math.max(0, Date.now() - error.serverTime);
+                const practicedAt = Math.min(Date.parse(entry.event.practiced_at) - skew, error.serverTime);
+                await updateEntry({ ...entry, event: { ...entry.event, practiced_at: new Date(practicedAt).toISOString() } });
                 continue;
             }
+            result.failed++;
             if (error instanceof LearningApiError && [400, 403, 409, 422].includes(error.status)) {
                 const message = error.status === 409 ? '有一条作答与云端记录冲突，已保留本地备份并停止重试。' : '有一条作答无法提交，已保留本地备份并停止重试。';
                 await updateEntry({ ...entry, status: 'failed', error: message });

@@ -6,7 +6,9 @@ import { useWords } from './useWords';
 import { useSentences } from './useSentences';
 import { getAllCachedWords, setCachedWords } from '../services/wordsCache';
 import { getAllCachedSentences, setCachedSentences } from '../services/sentencesCache';
-import { getMaterialOperations } from '../services/materialStore';
+import { LearningApiError } from '../services/learningApi';
+import { getMaterialOperations, isHeld } from '../services/materialStore';
+import { sendHeldDeletes } from '../services/materialQueue';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('../services/learningApi', async original => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
@@ -61,6 +63,30 @@ describe('联网删除与撤销', () => {
         await until(() => writes().length > 0);
         expect(writes()).toEqual(['DELETE']); await until(async () => !(await getMaterialOperations(owner)).length);
         expect(await getAllCachedWords(owner)).toEqual([]);
+    });
+    it('退出或离开页面时立即发送仍在等待的删除，不影响还没删除的内容', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(), kept = existingWord(); kept.word = 'Baum'; cloud.words = [value, kept];
+        await setCachedWords([value, kept], owner); await render(owner);
+        await act(async () => { await sendHeldDeletes(owner); }); expect(writes()).toEqual([]);
+        await act(async () => { await words.deleteWord(value.id); await sendHeldDeletes(owner); });
+        expect(writes()).toEqual(['DELETE']); expect(cloud.words.map(word => word.id)).toEqual([kept.id]); expect(await getMaterialOperations(owner)).toEqual([]);
+        // 此时再撤销，走云端恢复流程，内容不会丢
+        await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
+        expect(words.words.map(word => word.word).sort()).toEqual(['Baum', 'Haus']);
+    });
+    it('撤销删除会一并放回云端拒绝过的例句修改', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(); cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
+        const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (path: string, options?: { method?: string }) => { if (options?.method === 'PATCH') throw new LearningApiError('invalid_input', '格式', 400); return respond(path, options); });
+        await act(async () => { await words.updateWordExample(value.id, '新例句', '新翻译'); });
+        const [rejected] = await getMaterialOperations(owner); expect(rejected.status).toBe('failed');
+        await act(async () => { await words.deleteWord(value.id); }); expect((await getMaterialOperations(owner)).map(op => op.action)).toEqual(['delete']);
+        await act(async () => { await words.restoreWord(value); });
+        expect(words.words[0].example).toBe('新例句'); expect(await getMaterialOperations(owner)).toEqual([rejected]);
+    });
+    it('设备时钟被往回调后，删除不会一直停在撤销期', () => {
+        const op = { hold_until: 1_000_000 } as Parameters<typeof isHeld>[0];
+        expect(isHeld(op, 999_000)).toBe(true); expect(isHeld(op, 1_000_001)).toBe(false); expect(isHeld(op, 1_000_000 - 3_600_000)).toBe(false);
     });
     it('句子同样先保留再删除', async () => {
         const owner = crypto.randomUUID(), kept = existingSentence(); await setCachedSentences([kept], owner);

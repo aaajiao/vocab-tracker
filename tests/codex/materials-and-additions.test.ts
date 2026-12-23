@@ -44,7 +44,7 @@ test('materials defaults to ten with no language filter and preserves authoritat
         requests.push(new URL(request.url).pathname);
         expect(request.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
         expect(new URL(request.url).pathname).toBe('/api/v1/practice-materials');
-        expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({ limit: '10' });
+        expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({ limit: '10', device_zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
         return Response.json({ data: materials, meta });
     });
     const result = await invoke(['materials']);

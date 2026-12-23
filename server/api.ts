@@ -34,6 +34,10 @@ async function savedPreferences(db: SupabaseClient, userId: string) {
     const { data, error } = await db.from('learning_preferences').select('language,timezone,session_size,duration_minutes,correction_style,interests').eq('user_id', userId).maybeSingle();
     dbError(error); return data;
 }
+// 明确指定的时区优先，其次是保存过的学习时区；都没有时按调用方设备的日期，而不是把所有人都算到柏林的“今天”。
+function reviewZone(params: URLSearchParams, saved: { timezone?: string } | null) {
+    return timezone(params.get('timezone') || saved?.timezone || params.get('device_zone') || DEFAULT_PREFERENCES.timezone);
+}
 async function preferences(db: SupabaseClient, userId: string) { return await savedPreferences(db, userId) || { ...DEFAULT_PREFERENCES }; }
 
 export async function route(request: Request, db: SupabaseClient, identity: Identity): Promise<Response> {
@@ -101,10 +105,10 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
     }
     if (path === 'practice-materials' && method === 'GET') {
         read(); if (offset !== 0) invalid('混合练习自动选取一组材料，不支持分页偏移');
-        const prefs = await preferences(db, userId);
+        const saved = await savedPreferences(db, userId);
         const data = await rpc(db, 'learning_get_practice_materials', userId, {
             p_language: params.has('language') ? choice(params.get('language'), 'language', ['en', 'de']) : null,
-            p_timezone: timezone(params.get('timezone') || prefs.timezone), p_limit: limit,
+            p_timezone: reviewZone(params, saved), p_limit: limit,
         });
         return result(data.data, data.meta);
     }
@@ -145,8 +149,7 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
     }
     if (path === 'review' && method === 'GET') {
         read(); const saved = await savedPreferences(db, userId);
-        // 从未保存过时区的账号按网页所在设备的日期计算，不把所有人都算到柏林的“今天”。
-        const zone = timezone(params.get('timezone') || saved?.timezone || params.get('device_zone') || DEFAULT_PREFERENCES.timezone);
+        const zone = reviewZone(params, saved);
         const data = await rpc(db, 'learning_get_review', userId, { p_language: params.has('language') ? choice(params.get('language'), 'language', ['en', 'de']) : null, p_mode: choice(params.get('mode') ?? undefined, 'mode', ['due', 'ahead', 'all'], 'due'), p_timezone: zone, p_limit: limit, p_offset: offset });
         return result(data.data, { ...data.meta, timezone: zone });
     }

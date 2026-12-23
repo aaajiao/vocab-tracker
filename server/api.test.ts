@@ -185,6 +185,16 @@ describe('learning API boundary', () => {
         expect(response.status).toBe(500); expect(await response.text()).not.toContain('private');
     });
 
+    it('uses the caller’s day for practice materials only when no time zone was ever saved', async () => {
+        const zone = async (query: string) => { calls = []; await request(`practice-materials${query}`); return (calls.find(call => call.url.pathname.endsWith('/learning_get_practice_materials'))!.body as Record<string, unknown>).p_timezone; };
+        rpcResult = { data: [], meta: {} };
+        expect(await zone('?device_zone=America%2FNew_York')).toBe('America/New_York');
+        expect(await zone('')).toBe('Europe/Berlin');
+        preferenceRow = { timezone: 'Asia/Shanghai' };
+        expect(await zone('?device_zone=America%2FNew_York')).toBe('Asia/Shanghai');
+        expect(await zone('?device_zone=America%2FNew_York&timezone=UTC')).toBe('UTC');
+    });
+
     it('defaults mixed practice to 10 and never applies old language or size preferences', async () => {
         preferenceRow = { language: 'de', session_size: 1, timezone: 'Pacific/Honolulu' };
         rpcResult = { data: [

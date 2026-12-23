@@ -21,8 +21,12 @@ export interface MaterialOperation {
     restore_of?: string;
     /** 可撤销期限（毫秒时间戳）：到期前不发送，撤销时直接取消，云端记录和复习进度原样保留。 */
     hold_until?: number;
+    /** 被这次删除作废的、云端已拒绝的旧修改；撤销删除时放回队列。 */
+    replaced?: MaterialOperation[];
 }
-export const isHeld = (op: MaterialOperation, now = Date.now()) => (op.hold_until || 0) > now;
+// 撤销期只有几秒；剩余时间过长说明设备时钟被往回调过，按已到期处理。
+const MAX_HOLD = 60_000;
+export const isHeld = (op: MaterialOperation, now = Date.now()) => (op.hold_until || 0) > now && op.hold_until! - now <= MAX_HOLD;
 interface StoredRecord { key: string; user_id: string; kind: MaterialKind; value: MaterialValue }
 interface Receipt { key: string; user_id: string; id: string; result_id: string; body: string }
 const NAME = 'vocab-tracker-materials-v2';
@@ -126,14 +130,16 @@ export async function enqueueMaterial(op: Omit<MaterialOperation, 'sequence' | '
     const resolved = alias ? { ...op, record_id: alias.result_id, record: { ...op.record, id: alias.result_id } } : op;
     let earlier = (await request<MaterialOperation[]>(store.index('owner').getAll(op.user_id)))
         .filter(item => item.kind === resolved.kind && item.record_id === resolved.record_id).sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
+    let replaced: MaterialOperation[] = [];
     if (resolved.action === 'delete') {
         // 云端已拒绝的旧修改随删除一起作废，否则删除会一直被它挡住。被拒绝的新增由 cancelUnsentMaterial 直接取消。
         const obsolete = dependentsOf(earlier, earlier.filter(item => item.action === 'update' && item.status === 'failed').map(item => item.id));
-        earlier.filter(item => obsolete.has(item.id)).forEach(item => store.delete(item.sequence!));
+        replaced = earlier.filter(item => obsolete.has(item.id));
+        replaced.forEach(item => store.delete(item.sequence!));
         earlier = earlier.filter(item => !obsolete.has(item.id));
     }
     const prior = earlier[0];
-    store.add({ ...resolved, depends_on: resolved.depends_on || prior?.id, status: 'pending', attempted: false, attempts: 0, created_at: new Date().toISOString() });
+    store.add({ ...resolved, ...(replaced.length ? { replaced } : {}), depends_on: resolved.depends_on || prior?.id, status: 'pending', attempted: false, attempts: 0, created_at: new Date().toISOString() });
     await bump(tx, op.user_id, op.kind); await done;
 }
 /** 与取消操作共享同一个事务锁，已取消的未发送请求绝不会被发送。 */
@@ -184,7 +190,16 @@ export async function cancelUnsentMaterial(owner: string, kind: MaterialKind, re
         if (removed.has(op.id)) store.delete(op.sequence!);
         else if (op.depends_on && removed.has(op.depends_on)) store.put({ ...op, depends_on: undefined });
     }
+    found.replaced?.forEach(op => store.put(op));
     await bump(tx, owner, kind); await done; return true;
+}
+/** 结束当前账号全部可撤销期限；返回是否有需要立即发送的删除。 */
+export async function releaseHeldMaterials(owner: string): Promise<boolean> {
+    if (!owner) return false;
+    const tx = (await db()).transaction('operations', 'readwrite'); const done = complete(tx); const store = tx.objectStore('operations');
+    const held = (await request<MaterialOperation[]>(store.index('owner').getAll(owner))).filter(op => op.status === 'pending' && isHeld(op));
+    held.forEach(op => store.put({ ...op, hold_until: undefined }));
+    await done; return held.length > 0;
 }
 /** 结束可撤销期限，让后续操作不必等待它自然到期。 */
 export async function releaseMaterial(owner: string, id: string): Promise<void> {

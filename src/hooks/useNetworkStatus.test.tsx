@@ -9,7 +9,7 @@ vi.mock('../services/reviewEventQueue', () => ({ getPendingReviewEventCount: rev
 let root: Root, container: HTMLDivElement, current: ReturnType<typeof useNetworkStatus>;
 const callbacks = vi.fn();
 const success = { success: true, synced: 0, failed: 0, deadLettered: 0, errors: [] };
-function Probe({ owner }: { owner: string }) { current = useNetworkStatus({ userId: owner, onSyncComplete: callbacks }); return <span>{current.pendingCount}</span>; }
+function Probe({ owner, enabled }: { owner: string; enabled?: boolean }) { current = useNetworkStatus({ userId: owner, enabled, onSyncComplete: callbacks }); return <span>{current.pendingCount}</span>; }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 beforeEach(() => {
     stats.mockReset(); sync.mockReset(); reviews.mockReset(); callbacks.mockReset();
@@ -21,6 +21,13 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); vi.restoreAllMocks(); });
 
 describe('同步状态账号边界', () => {
+    it('登录尚未得到服务器确认时按离线处理，确认后立即同步', async () => {
+        await act(async () => root.render(<Probe owner="a" enabled={false} />));
+        await act(async () => { window.dispatchEvent(new Event('online')); });
+        expect(current.isOnline).toBe(false); expect(sync).not.toHaveBeenCalled();
+        await act(async () => root.render(<Probe owner="a" enabled />));
+        expect(current.isOnline).toBe(true); expect(sync).toHaveBeenCalledOnce();
+    });
     it('B初始同步未结束时不会继承A的待同步、失败或旧结果', async () => {
         const waiting = deferred<typeof success>(), bStats = deferred<{ pending: number; failed: number; legacy: number }>();
         stats.mockImplementation(async owner => owner === 'a' ? { pending: 3, failed: 2, legacy: 0 } : bStats.promise);

@@ -2,7 +2,7 @@ import type { Word, SavedSentence } from '../types';
 import { learningRequest, LearningApiError, learningErrorMessage } from './learningApi';
 import { getReviewEvents, removeReviewEventsForWord } from './reviewEventQueue';
 import { remove as removeReviewState } from './reviewCache';
-import { getMaterialOperations, materialOperation, materialConfirmed, claimMaterial, failMaterial, acknowledgeMaterial, isHeld, readLegacyMaterialData, retryFailedMaterialOperations, discardMaterialOperation as discardStoredOperation, discardLegacyMaterialData as discardStoredLegacy, type MaterialOperation } from './materialStore';
+import { getMaterialOperations, materialOperation, materialConfirmed, claimMaterial, failMaterial, acknowledgeMaterial, isHeld, releaseHeldMaterials, readLegacyMaterialData, retryFailedMaterialOperations, discardMaterialOperation as discardStoredOperation, discardLegacyMaterialData as discardStoredLegacy, type MaterialOperation } from './materialStore';
 export { getMaterialOperations, retryFailedMaterialOperations };
 export type { MaterialOperation };
 export function notifyMaterialsChanged(userId?: string) { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('vocab-material-change', { detail: { userId } })); }
@@ -74,6 +74,13 @@ export async function syncMaterialOperations(owner: string): Promise<MaterialSyn
         ? navigator.locks.request(`vocab-material-sync:${owner}`, () => process(owner)) : process(owner));
     running.set(owner, run);
     try { return await run; } finally { if (running.get(owner) === run) running.delete(owner); notifyMaterialsChanged(owner); }
+}
+/** 退出登录或离开页面后无法再撤销：立即发送仍在等待的删除，发送失败的留在队列。 */
+export async function sendHeldDeletes(owner: string): Promise<void> {
+    if (!await releaseHeldMaterials(owner)) return;
+    await syncMaterialOperations(owner);
+    // 复用的上一轮同步可能已扫描完队列，再补发一次。
+    if ((await getMaterialOperations(owner)).some(op => op.action === 'delete' && op.status === 'pending' && !op.attempted && !isHeld(op))) await syncMaterialOperations(owner);
 }
 export async function retryMaterialOperation(owner: string, id: string): Promise<void> {
     const op = await materialOperation(owner, id); if (op?.status === 'failed') await failMaterial(op, '', false);

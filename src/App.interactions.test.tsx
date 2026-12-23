@@ -14,7 +14,7 @@ vi.mock('./hooks/useWords', () => ({ useWords: () => ({ words: mocks.words, load
 vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: [], savingId: mocks.savingId, saveSentence: mocks.saveSentence, unsaveSentence: stable.refresh, restoreSentence: stable.refresh, isSentenceSaved: () => false, getSavedSentenceId: () => null, refreshFromServer: stable.refresh }) }));
 vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: () => ({ isOnline: mocks.isOnline, pendingCount: mocks.pendingCount, failedCount: mocks.failedCount, isSyncing: false, syncNow: mocks.syncNow, refreshPendingCount: stable.refresh }) }));
 vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, dueCount: 0, reviewedTodayCount: 0, totalTracked: 0, tomorrowDueCount: 0, aheadCount: 0, session: null, currentCard: null, isSessionFinished: false, summary: null, startSession: stable.noop, startAheadSession: stable.noop, nextRound: stable.noop, endSession: stable.noop, gradeWord: stable.refresh, previewFor: () => null, removeReviewState: stable.noop, refreshFromServer: stable.refresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
-vi.mock('./components/SettingsPanel', () => ({ default: () => <p>设置内容</p> }));
+vi.mock('./components/SettingsPanel', () => ({ default: ({ setApiKey }: { setApiKey: (key: string) => void }) => <p>设置内容<button onClick={() => setApiKey('sk-new')}>更换密钥</button></p> }));
 vi.mock('./services/openai', async (original) => ({ ...await original<typeof import('./services/openai')>(), getAIContent: mocks.getAIContent, detectAndAnalyze: mocks.detectAndAnalyze, generateVocabularyExpansion: mocks.generateVocabularyExpansion }));
 
 function setValue(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -236,6 +236,58 @@ describe('App draft and save recovery', () => {
         expect(meaning().value).toBe('毒药');
         await act(async () => button('保存').click());
         expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ word: 'Gift', meaning: '毒药', language: 'de' }));
+    });
+
+    it('translates the open word by itself once a working API key replaces a rejected one', async () => {
+        vi.useFakeTimers();
+        try {
+            localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-expired');
+            mocks.detectAndAnalyze.mockResolvedValue(null);
+            mocks.getAIContent.mockResolvedValue({ translation: '房子', example: '', exampleCn: '', category: 'daily' });
+            await act(async () => root.render(<App />));
+            await input('搜索词汇或输入新内容', 'house');
+            await act(async () => button('添加').click());
+            await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+            expect(mocks.getAIContent).not.toHaveBeenCalled();
+            await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="设置"], [title="设置"]')!.click());
+            await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(item => item.textContent === '更换密钥')!.click());
+            await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+            expect(mocks.getAIContent).toHaveBeenCalledExactlyOnceWith('house', 'en', 'sk-new', expect.any(Function));
+            expect(meaning().value).toBe('房子');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('waits for the new translation before saving after the language is switched', async () => {
+        vi.useFakeTimers();
+        try {
+            localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+            mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'word', language: 'en', translation: '礼物', example: 'A gift.', exampleCn: '礼物。', category: 'daily' });
+            mocks.getAIContent.mockResolvedValue({ translation: '毒药', example: '', exampleCn: '', category: 'daily' });
+            await act(async () => root.render(<App />));
+            await input('搜索词汇或输入新内容', 'Gift');
+            await act(async () => button('添加').click());
+            expect(meaning().value).toBe('礼物');
+            await act(async () => formLanguage('🇩🇪 德语').click());
+            expect(button('保存').disabled).toBe(true);
+            await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+            expect(meaning().value).toBe('毒药'); expect(button('保存').disabled).toBe(false);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('translates in the language chosen during the analysis when a guessed sentence turns out to be a phrase', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        let resolve!: (value: unknown) => void;
+        mocks.detectAndAnalyze.mockReturnValue(new Promise((done) => { resolve = done; }));
+        mocks.getAIContent.mockResolvedValue({ translation: '德语释义', example: '', exampleCn: '', category: 'daily' });
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'in the nick of time');
+        await act(async () => button('添加').click());
+        await act(async () => formLanguage('🇩🇪 德语').click());
+        await act(async () => resolve({ inputType: 'word', language: 'en', translation: '英语释义', example: 'x', exampleCn: 'x', category: 'daily' }));
+        expect(mocks.getAIContent).toHaveBeenCalledExactlyOnceWith('in the nick of time', 'de', 'sk-test-only', expect.any(Function));
+        expect(meaning().value).toBe('德语释义');
+        await act(async () => button('保存').click());
+        expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ word: 'in the nick of time', meaning: '德语释义', language: 'de', example: '' }));
     });
 
     it('saves a detected German sentence as German, also after it is edited or its language corrected', async () => {
