@@ -8,6 +8,8 @@ const TOKEN = 'vt_test_materials_not_a_real_credential_abcdefgh';
 const USER = '6114a13c-82e2-4a40-83c2-b41e842050dc';
 const WORD = 'ead1e16b-92c3-4a5e-9eb4-3d2278b10313';
 const SENTENCE = 'b8b4a0c7-d501-4b33-ae9d-744c45691a07';
+// bun test 默认使用 UTC，而子进程读取系统时区；固定子进程时区，结果才不随机器变化。
+const DEVICE_ZONE = 'America/New_York';
 const directories: string[] = [];
 const servers: ReturnType<typeof Bun.serve>[] = [];
 
@@ -23,7 +25,7 @@ async function fixture(handler: (request: Request) => Response | Promise<Respons
     servers.push(server);
     const invoke = async (args: string[], body?: unknown) => {
         const child = Bun.spawn(['bun', resolve('integrations/codex/vocab-review/scripts/vocab.ts'), ...args], {
-            env: { ...process.env, VOCAB_API_URL: `http://127.0.0.1:${server.port}`, VOCAB_API_TOKEN: TOKEN, VOCAB_CONFIG_DIR: directory },
+            env: { ...process.env, TZ: DEVICE_ZONE, VOCAB_API_URL: `http://127.0.0.1:${server.port}`, VOCAB_API_TOKEN: TOKEN, VOCAB_CONFIG_DIR: directory },
             stdin: body === undefined ? 'ignore' : new Blob([JSON.stringify(body)]), stdout: 'pipe', stderr: 'pipe',
         });
         const stdout = await new Response(child.stdout).text();
@@ -44,7 +46,7 @@ test('materials defaults to ten with no language filter and preserves authoritat
         requests.push(new URL(request.url).pathname);
         expect(request.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
         expect(new URL(request.url).pathname).toBe('/api/v1/practice-materials');
-        expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({ limit: '10', device_zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+        expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({ limit: '10', device_zone: DEVICE_ZONE });
         return Response.json({ data: materials, meta });
     });
     const result = await invoke(['materials']);
