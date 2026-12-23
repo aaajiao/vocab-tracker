@@ -75,7 +75,7 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             const operations = (await getMaterialOperations(userId)).filter(op => op.kind === 'sentence');
             // 已经恢复，或撤销前又重新收藏了同一句：不再生成第二份。
             const existing = (await readMaterials<SavedSentence>(userId, 'sentence')).find(item => item.id === sentence.id || (item.sentence === sentence.sentence && item.language === sentence.language));
-            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === sentence.id)) return true;
+            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === sentence.id)) { if (isCurrent()) showToast?.('success', '已恢复'); return true; }
             return save({ sentence: sentence.sentence, sentenceCn: sentence.sentence_cn, language: sentence.language, scene: sentence.scene,
                 sourceType: sentence.source_type, sourceWords: sentence.source_words, keywords: sentence.keywords, grammar: sentence.grammar }, '已恢复', sentence);
         } catch { if (isCurrent()) showToast?.('error', '恢复未完成，请重试。'); return false; }

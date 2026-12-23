@@ -22,7 +22,8 @@ const wordRow = (word: Word) => ({ ...word, example_cn: word.exampleCn, created_
 const writes = () => request.mock.calls.filter(call => call[1]?.method).map(call => call[1].method as string);
 
 let root: Root, container: HTMLDivElement, words: ReturnType<typeof useWords>, sentences: ReturnType<typeof useSentences>;
-function Probe({ owner }: { owner?: string }) { words = useWords({ userId: owner, isOnline: true }); sentences = useSentences({ userId: owner, isOnline: true }); return null; }
+const showToast = vi.fn();
+function Probe({ owner }: { owner?: string }) { words = useWords({ userId: owner, isOnline: true, showToast }); sentences = useSentences({ userId: owner, isOnline: true, showToast }); return null; }
 async function until(check: () => boolean | Promise<boolean>) {
     for (let i = 0; i < 300; i++) { await act(async () => { await new Promise(done => setTimeout(done, 2)); }); if (await check()) return; }
     throw new Error('材料 hook 没有完成');
@@ -31,7 +32,7 @@ async function render(owner?: string) { await act(async () => root.render(<Probe
 /** 模拟云端：保存当前词句，删除后不再返回。 */
 let cloud: { words: Word[] };
 beforeEach(() => {
-    cloud = { words: [] };
+    cloud = { words: [] }; showToast.mockClear();
     request.mockReset(); request.mockImplementation(async (path: string, options?: { method?: string; body?: Record<string, unknown> }) => {
         if (options?.method === 'DELETE') cloud.words = cloud.words.filter(word => !path.includes(word.id));
         if (options?.method) return { data: { ...options.body, created_at: options.body?.created_at || new Date().toISOString() } };
@@ -48,7 +49,7 @@ describe('联网删除与撤销', () => {
         await act(async () => { expect((await words.deleteWord(value.id))?.id).toBe(value.id); });
         expect(words.words).toEqual([]);
         await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
-        expect(words.words.map(word => word.id)).toEqual([value.id]);
+        expect(words.words.map(word => word.id)).toEqual([value.id]); expect(showToast).toHaveBeenLastCalledWith('success', '已恢复');
         await act(async () => { await new Promise(done => setTimeout(done, 300)); });
         expect(writes()).toEqual([]); expect(await getMaterialOperations(owner)).toEqual([]);
     });
@@ -66,7 +67,7 @@ describe('联网删除与撤销', () => {
         request.mockImplementation(async (path: string, options?: { method?: string }) => options?.method ? { data: {} } : { data: path.startsWith('/sentences') ? [kept] : [], meta: {} });
         await render(owner); await until(() => sentences.savedSentences.length === 1);
         await act(async () => { await sentences.unsaveSentence(kept.id); }); expect(sentences.savedSentences).toEqual([]);
-        await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(true); });
+        await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(true); }); expect(showToast).toHaveBeenLastCalledWith('success', '已恢复');
         expect(sentences.savedSentences.map(item => item.id)).toEqual([kept.id]); expect(writes()).toEqual([]);
         await act(async () => { await sentences.unsaveSentence(kept.id); }); await until(() => writes().length > 0); expect(writes()).toEqual(['DELETE']);
         await until(async () => !(await getAllCachedSentences(owner)).length);

@@ -93,7 +93,7 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             const operations = (await getMaterialOperations(userId)).filter(op => op.kind === 'word');
             // 已经恢复，或撤销前又手动加回了同一个词：不再生成第二份。
             const existing = (await readMaterials<Word>(userId, 'word')).find(item => item.id === word.id || sameWord(item, word));
-            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === word.id)) return true;
+            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === word.id)) { if (isCurrent()) showToast?.('success', '已恢复'); return true; }
             const deletion = operations.find(op => op.record_id === word.id && op.action === 'delete');
             const { id: _, timestamp: __, ...input } = word;
             return save(input, { restoreId: word.id, dependency: deletion?.id });

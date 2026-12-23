@@ -300,4 +300,12 @@ describe('播放被系统打断或拦截', () => {
         expect(getCachedAudio).toHaveBeenCalledOnce();
         MockAudio.instances.at(-1)!.end(); await second;
     });
+
+    it('清理发音时先停下正在播放的声音', async () => {
+        const setSpeakingId = vi.fn();
+        const playing = speakWord('playing while cleared', 'en', setSpeakingId, 'playing-word', '');
+        await flush(); const audio = MockAudio.instances.at(-1)!;
+        await clearAudioCache(); await playing;
+        expect(audio.pause).toHaveBeenCalled(); expect(setSpeakingId).toHaveBeenLastCalledWith(null);
+    });
 });

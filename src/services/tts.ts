@@ -41,6 +41,8 @@ export async function speakWord(
     // 认领本次播放令牌；后续所有清除指示的操作都要校验令牌是否仍然有效
     const token = ++playbackToken;
     const isCurrent = () => token === playbackToken;
+    // 已被新的播放接管时不触碰指示
+    const release = () => { if (isCurrent()) setSpeakingId(null); };
     setSpeakingId(wordId);
 
     // Cache key
@@ -119,7 +121,7 @@ export async function speakWord(
     // 1. Check session cache (fastest - already have blob URL)
     if (sessionCache.has(cacheKey)) {
         const result = await playAudio(sessionCache.get(cacheKey)!);
-        if (result === 'interrupted') return; // 已被新的播放接管，不要触碰指示
+        if (result === 'interrupted') { release(); return; }
         if (result !== 'failed') {
             if (result === 'blocked' && isCurrent()) useBrowserTTS();
             if (isCurrent()) setSpeakingId(null);
@@ -137,7 +139,7 @@ export async function speakWord(
             // 已被更新的 speakWord 接管（IndexedDB 读取期间用户点了别的词）：只写缓存，不开声，避免叠音
             if (!isCurrent()) return;
             const result = await playAudio(url);
-            if (result === 'interrupted') return;
+            if (result === 'interrupted') { release(); return; }
             if (result !== 'failed') {
                 // 音频完好，只是没获准播放：先用浏览器朗读，再点一次即可播放缓存，不必重新生成
                 if (result === 'blocked' && isCurrent()) useBrowserTTS();
@@ -202,7 +204,7 @@ export async function speakWord(
         // 缓存写入期间若用户点了别的词，不再播放旧音频。
         if (!isCurrent()) return;
         const result = await playAudio(audioUrl);
-        if (result === 'interrupted') return; // 已被新的播放接管
+        if (result === 'interrupted') { release(); return; }
         if (result !== 'ended' && isCurrent()) {
             useBrowserTTS();
         }
@@ -218,6 +220,8 @@ export async function speakWord(
 /** 清理全部发音：本机存储和本次打开期间留在内存里的音频一起清除。 */
 export async function clearAudioCache(): Promise<void> {
     await clearStoredAudio();
+    // 正在播放的音频会随内存地址一起失效，先停下来；正在生成的发音不受影响。
+    stopCurrentAudio?.();
     sessionCache.forEach(url => URL.revokeObjectURL(url));
     sessionCache.clear();
 }
