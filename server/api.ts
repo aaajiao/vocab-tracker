@@ -21,6 +21,24 @@ function searchPattern(query: string) {
     const like = query.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_');
     return `"%${like.replace(/[\\"]/g, '\\$&')}%"`;
 }
+/** 只取请求里给出的字段并逐个校验：没给的保持原值，不会被旧页面里的内容盖掉。 */
+function given(body: Record<string, unknown>, checks: Record<string, (value: unknown) => unknown>): Record<string, unknown> {
+    const patch: Record<string, unknown> = {};
+    for (const [key, check] of Object.entries(checks)) if (body[key] !== undefined) patch[key] = check(body[key]);
+    if (!Object.keys(patch).length) invalid('请提供需要修改的内容');
+    return patch;
+}
+/** 改写法不能撞上另一个词。与新增用同一条规则：同一语言，忽略大小写和首尾空格。 */
+async function rejectDuplicateWord(db: SupabaseClient, userId: string, id: string, word: string) {
+    const current = await db.from('words').select('language').eq('id', id).eq('user_id', userId).maybeSingle();
+    dbError(current.error); if (!current.data) throw new ApiError(404, 'not_found', '词汇不存在或已删除');
+    // PostgREST 把 * 也当通配符，换成匹配单个字符的 _；多匹配到的由下面逐字比较排除。
+    const { data, error } = await db.from('words').select('id,word').eq('user_id', userId).eq('language', current.data.language)
+        .neq('id', id).ilike('word', word.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_'));
+    dbError(error);
+    const same = (text: string) => text.trim().toLowerCase();
+    if ((data || []).some(row => same(row.word) === same(word))) throw new ApiError(409, 'duplicate_word', '生词本里已经有这个词');
+}
 async function rpc(db: SupabaseClient, name: string, userId: string, args: Record<string, unknown>) { const { data, error } = await db.rpc(name, { p_user_id: userId, ...args }); dbError(error); return data; }
 async function savedPreferences(db: SupabaseClient, userId: string) {
     const { data, error } = await db.from('learning_preferences').select('language,timezone,session_size,duration_minutes,correction_style,interests').eq('user_id', userId).maybeSingle();
@@ -113,15 +131,29 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
             const { error } = await db.from(kind === 'words' ? 'words' : 'saved_sentences').delete().eq('id', id).eq('user_id', userId);
             dbError(error); return result({ id, deleted: true });
         }
+        const body = await jsonBody(request);
         if (kind === 'words') {
-            const body = await jsonBody(request); keys(body, ['example', 'example_cn']);
-            const patch: Record<string, string> = {};
-            for (const key of ['example', 'example_cn']) if (body[key] !== undefined) patch[key] = str(body[key], key, 4000, true);
-            if (!Object.keys(patch).length) invalid('请提供需要更新的例句');
+            keys(body, ['word', 'meaning', 'example', 'example_cn', 'category', 'etymology']);
+            const patch = given(body, {
+                word: value => str(value, 'word', 200), meaning: value => str(value, 'meaning', 4000),
+                example: value => str(value, 'example', 4000, true), example_cn: value => str(value, 'example_cn', 4000, true),
+                category: value => choice(value, 'category', ['daily', 'professional', 'formal', '']), etymology: value => str(value, 'etymology', 8000, true),
+            });
+            if (typeof patch.word === 'string') await rejectDuplicateWord(db, userId, id, patch.word);
             const { data, error } = await db.from('words').update(patch).eq('id', id).eq('user_id', userId).select(WORD_COLUMNS).maybeSingle();
+            if (error?.code === '23505') throw new ApiError(409, 'duplicate_word', '生词本里已经有这个词');
             dbError(error); if (!data) throw new ApiError(404, 'not_found', '词汇不存在或已删除');
             return result(data);
         }
+        keys(body, ['sentence', 'sentence_cn', 'source_words', 'keywords', 'grammar']);
+        const patch = given(body, {
+            sentence: value => str(value, 'sentence', 4000), sentence_cn: value => str(value, 'sentence_cn', 4000, true),
+            source_words: value => strings(value, 'source_words', 50, 200),
+            keywords: value => sentenceAnnotations(value, 'keywords'), grammar: value => sentenceAnnotations(value, 'grammar'),
+        });
+        const { data, error } = await db.from('saved_sentences').update(patch).eq('id', id).eq('user_id', userId).select(SENTENCE_COLUMNS).maybeSingle();
+        dbError(error); if (!data) throw new ApiError(404, 'not_found', '句子不存在或已删除');
+        return result(data);
     }
     if (path === 'sentences' && method === 'GET') {
         read(); let query = db.from('saved_sentences').select(SENTENCE_COLUMNS).eq('user_id', userId);

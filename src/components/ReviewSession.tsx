@@ -1,6 +1,7 @@
 import { useCallback, memo } from 'react';
 import type { ReviewGrade } from '../types';
 import ReviewCard from './ReviewCard';
+import type { ReviewItem } from '../services/dailyPlan';
 import type { ReviewQuestion, ReviewSessionData, ReviewToday } from '../hooks/useReview';
 
 // props 接口就近定义：形状来自 useReview（避免 types.ts 反向依赖 hooks）
@@ -14,6 +15,7 @@ interface ReviewSessionProps {
     startExtraSession: () => void;
     endSession: () => void;
     gradeQuestion: (questionId: string, grade: ReviewGrade) => Promise<boolean>;
+    onEdit: (item: ReviewItem) => void;
     // TTS 三件套
     speakingId: string | null;
     setSpeakingId: (id: string | null) => void;
@@ -35,7 +37,7 @@ function describeToday({ mode, practice, triage, repeats, remaining, minutes, re
 // 复习主视图：开始 · 进行中 · 做完了 · 没有要练的
 function ReviewSession({
     loading, totalTracked, today, session, currentQuestion,
-    startSession, startExtraSession, endSession, gradeQuestion,
+    startSession, startExtraSession, endSession, gradeQuestion, onEdit,
     speakingId, setSpeakingId, apiKey, cachedKeys, setCachedKeys,
     getCategoryClass, getCategoryLabel,
 }: ReviewSessionProps) {
@@ -71,6 +73,7 @@ function ReviewSession({
                     item={currentQuestion.item}
                     repeat={repeating}
                     onGrade={handleGrade}
+                    onEdit={onEdit}
                     speakingId={speakingId}
                     setSpeakingId={setSpeakingId}
                     apiKey={apiKey}

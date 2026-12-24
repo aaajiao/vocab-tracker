@@ -21,12 +21,17 @@ export interface MaterialOperation {
     restore_of?: string;
     /** 可撤销期限（毫秒时间戳）：到期前不发送，撤销时直接取消，云端记录和复习进度原样保留。 */
     hold_until?: number;
-    /** 被这次删除作废的、云端已拒绝的旧修改；撤销删除时放回队列。 */
+    /** 被这次删除或新修改取代的、云端已拒绝的旧修改；撤销时放回队列。 */
     replaced?: MaterialOperation[];
 }
 // 撤销期只有几秒；剩余时间过长说明设备时钟被往回调过，按已到期处理。
 const MAX_HOLD = 60_000;
 export const isHeld = (op: MaterialOperation, now = Date.now()) => (op.hold_until || 0) > now && op.hold_until! - now <= MAX_HOLD;
+/** 修改请求用云端的字段名；本机的单词记录只有例句翻译这一项名字不同。 */
+export function applyChanges(value: MaterialValue, body: Record<string, unknown>): MaterialValue {
+    const { example_cn, ...rest } = body;
+    return { ...value, ...rest, ...(example_cn === undefined ? {} : { exampleCn: example_cn }) } as MaterialValue;
+}
 interface StoredRecord { key: string; user_id: string; kind: MaterialKind; value: MaterialValue }
 interface Receipt { key: string; user_id: string; id: string; result_id: string; body: string }
 const NAME = 'vocab-tracker-materials-v2';
@@ -90,11 +95,8 @@ export async function readMaterials<T extends MaterialValue>(owner: string, kind
         if (op.action === 'delete') values.delete(op.record_id);
         else if (op.action === 'add') values.set(op.record_id, op.record);
         else {
-            const base = values.get(op.record_id) || op.record;
-            // PATCH 只修改例句，不让过期的操作快照覆盖新释义/词源；清缓存后仍可显示完整待编辑材料。
-            values.set(op.record_id, op.kind === 'word'
-                ? { ...base, example: String(op.body.example ?? ''), exampleCn: String(op.body.example_cn ?? '') } as Word
-                : base);
+            // 只覆盖这次改动涉及的字段，不让过期的操作快照盖掉别处刚改的内容；清缓存后仍可显示完整的待同步材料。
+            values.set(op.record_id, applyChanges(values.get(op.record_id) || op.record, op.body));
         }
     }
     return [...values.values()] as T[];
@@ -130,16 +132,18 @@ export async function enqueueMaterial(op: Omit<MaterialOperation, 'sequence' | '
     const resolved = alias ? { ...op, record_id: alias.result_id, record: { ...op.record, id: alias.result_id } } : op;
     let earlier = (await request<MaterialOperation[]>(store.index('owner').getAll(op.user_id)))
         .filter(item => item.kind === resolved.kind && item.record_id === resolved.record_id).sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
-    let replaced: MaterialOperation[] = [];
-    if (resolved.action === 'delete') {
+    let replaced: MaterialOperation[] = [], { body } = resolved;
+    if (resolved.action !== 'add') {
         // 云端已拒绝的旧修改随删除一起作废，否则删除会一直被它挡住。被拒绝的新增由 cancelUnsentMaterial 直接取消。
         const obsolete = dependentsOf(earlier, earlier.filter(item => item.action === 'update' && item.status === 'failed').map(item => item.id));
         replaced = earlier.filter(item => obsolete.has(item.id));
         replaced.forEach(item => store.delete(item.sequence!));
         earlier = earlier.filter(item => !obsolete.has(item.id));
+        // 再改一次时把没存上的内容并进来，一次发送；earlier 从新到旧，后改的覆盖先改的。
+        if (resolved.action === 'update') body = Object.assign({}, ...replaced.slice().reverse().map(item => item.body), body);
     }
     const prior = earlier[0];
-    store.add({ ...resolved, ...(replaced.length ? { replaced } : {}), depends_on: resolved.depends_on || prior?.id, status: 'pending', attempted: false, attempts: 0, created_at: new Date().toISOString() });
+    store.add({ ...resolved, body, ...(replaced.length ? { replaced } : {}), depends_on: resolved.depends_on || prior?.id, status: 'pending', attempted: false, attempts: 0, created_at: new Date().toISOString() });
     await bump(tx, op.user_id, op.kind); await done;
 }
 /** 与取消操作共享同一个事务锁，已取消的未发送请求绝不会被发送。 */
@@ -192,6 +196,19 @@ export async function cancelUnsentMaterial(owner: string, kind: MaterialKind, re
     }
     found.replaced?.forEach(op => store.put(op));
     await bump(tx, owner, kind); await done; return true;
+}
+/** 撤回一条被云端拒绝的修改：本机恢复成修改前的样子，之前没存上的修改放回队列。 */
+export async function revertMaterialUpdate(owner: string, id: string): Promise<void> {
+    ownerRequired(owner);
+    const tx = (await db()).transaction(['operations', 'revisions'], 'readwrite'); const done = complete(tx); const store = tx.objectStore('operations');
+    const op = await request<MaterialOperation | undefined>(store.index('identity').get([owner, id]));
+    if (op?.action === 'update' && op.status === 'failed') {
+        store.delete(op.sequence!); op.replaced?.forEach(item => store.put(item));
+        // 保存期间排在它后面的操作不再等它。
+        for (const later of await request<MaterialOperation[]>(store.index('owner').getAll(owner))) if (later.depends_on === id) store.put({ ...later, depends_on: undefined });
+        await bump(tx, owner, op.kind);
+    }
+    await done;
 }
 /** 结束当前账号全部可撤销期限；返回是否有需要立即发送的删除。 */
 export async function releaseHeldMaterials(owner: string): Promise<boolean> {

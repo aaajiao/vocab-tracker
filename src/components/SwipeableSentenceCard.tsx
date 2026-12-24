@@ -6,13 +6,14 @@ import { SOURCE_TYPE_LABELS } from '../constants';
 interface SwipeableSentenceCardProps {
     sentence: SavedSentence;
     onDelete: () => void;
+    onEdit: () => void;
     onSpeak: () => void;
     speakingId: string | null;
     cached: boolean;
 }
 
 // Swipeable Sentence Card - swipe delete on mobile, hover delete on desktop
-function SwipeableSentenceCard({ sentence, onDelete, onSpeak, speakingId, cached }: SwipeableSentenceCardProps) {
+function SwipeableSentenceCard({ sentence, onDelete, onEdit, onSpeak, speakingId, cached }: SwipeableSentenceCardProps) {
     const [offset, setOffset] = useState(0);
     const [swiping, setSwiping] = useState(false);
     const [grammarOpen, setGrammarOpen] = useState(false);
@@ -112,15 +113,26 @@ function SwipeableSentenceCard({ sentence, onDelete, onSpeak, speakingId, cached
                         )}
                         <span className="text-xs text-slate-400">{SOURCE_TYPE_LABELS[s.source_type]}</span>
                     </div>
-                    {/* Desktop delete button (hover devices only) */}
-                    <button
-                        className={`p-1.5 rounded-lg text-red-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-all shrink-0 focus-visible:ring-2 focus-visible:ring-red-400`}
-                        onClick={(e) => { e.stopPropagation(); onDelete(); }}
-                        title="移除收藏"
-                        aria-label="移除收藏"
-                    >
-                        <Icons.Trash />
-                    </button>
+                    <div className="flex shrink-0 gap-1">
+                        <button
+                            type="button"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-all focus-visible:ring-2 focus-visible:ring-blue-400"
+                            onClick={(e) => { e.stopPropagation(); onEdit(); }}
+                            title="编辑句子"
+                            aria-label="编辑句子"
+                        >
+                            <Icons.Edit />
+                        </button>
+                        <button
+                            type="button"
+                            className="p-1.5 rounded-lg text-red-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-all focus-visible:ring-2 focus-visible:ring-red-400"
+                            onClick={(e) => { e.stopPropagation(); onDelete(); }}
+                            title="移除收藏"
+                            aria-label="移除收藏"
+                        >
+                            <Icons.Trash />
+                        </button>
+                    </div>
                 </div>
                 <div className="text-base text-slate-800 dark:text-slate-200 mb-1 leading-relaxed break-words">{s.sentence}</div>
                 <div className="text-sm text-slate-500 dark:text-slate-400 mb-2">{s.sentence_cn}</div>

@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
-import type { Word, SentenceData, ExpansionPreviewItem, SentenceAnalysis, SentenceKeyword, DetectResult } from './types';
+import type { Word, SavedSentence, SentenceData, ExpansionPreviewItem, SentenceAnalysis, SentenceKeyword, DetectResult } from './types';
 
 // Components
 import { Icons } from './components/Icons';
@@ -7,6 +7,7 @@ import VirtualWordList from './components/VirtualWordList';
 import AuthForm from './components/AuthForm';
 import SettingsPanel from './components/SettingsPanel';
 import SettingsDialog from './components/SettingsDialog';
+import EditDialog, { type EditTarget } from './components/EditDialog';
 import UndoToast from './components/UndoToast';
 import ToastContainer from './components/ToastContainer';
 import SwipeableSentenceCard from './components/SwipeableSentenceCard';
@@ -27,6 +28,8 @@ import { filterSavedSentences, type SentenceLanguageFilter } from './services/se
 import { supabase } from './supabaseClient';
 import { getLegacyReviewBackup, discardLegacyReviewBackup } from './services/reviewCache';
 import { sendHeldDeletes } from './services/materialQueue';
+import { applyMaterialEdits, type MaterialEdit } from './services/materialEdit';
+import type { ReviewItem } from './services/dailyPlan';
 import { discardFailedReviewEvents, getReviewEvents, retryFailedReviewEvents } from './services/reviewEventQueue';
 
 // Hooks
@@ -154,6 +157,7 @@ function App() {
         return import.meta.env.VITE_OPENAI_API_KEY || '';
     });
     const [showSettings, setShowSettings] = useState(false);
+    const [editing, setEditing] = useState<EditTarget | null>(null);
     const [todayFilter, setTodayFilter] = useState(false);
 
     // 从 Codex 回到网页时，重新读取云端学习结果及新收藏的句子。
@@ -222,7 +226,7 @@ function App() {
     useLayoutEffect(() => {
         aiSeqRef.current++; generationSeq.current++;
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
-        setIsAdding(false); setShowSettings(false); setSearchQuery(''); setNewPassword(''); setPasswordError(''); setSavingKeyword(null); keywordLock.current = false;
+        setIsAdding(false); setShowSettings(false); setEditing(null); setSearchQuery(''); setNewPassword(''); setPasswordError(''); setSavingKeyword(null); keywordLock.current = false;
         setInputMode('word'); setSentenceDraft(null); setAiLoading(false); setSentenceAiLoading(false);
         setNewWord(emptyWord('en')); setCorrection(null); chosenLanguageRef.current = null;
         setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
@@ -638,6 +642,22 @@ function App() {
         }
     }, [unsaveSentence, markDeleted, restoreSentence]);
 
+    const editWord = useCallback((word: Word) => setEditing({ kind: 'word', word }), []);
+    const editSentence = useCallback((sentence: SavedSentence) => setEditing({ kind: 'sentence', sentence }), []);
+    const editReviewItem = useCallback((item: ReviewItem) => { if (item.kind === 'sentence') editSentence(item.sentence); else editWord(item.word); }, [editSentence, editWord]);
+    const saveEdits = async (edits: MaterialEdit[]): Promise<string | null> => {
+        const owner = user?.id;
+        if (!owner) return '请先登录。';
+        const { status, message, missed } = await applyMaterialEdits(owner, edits, isOnline);
+        if (accountRef.current !== owner) return null;
+        if (status === 'rejected') return message || '没有改成，请稍后再试。';
+        setEditing(null);
+        if (status === 'queued') showToast('info', isOnline ? '已保存到本机，稍后自动同步' : '已保存到本机，联网后同步');
+        else if (missed > 0) showToast('info', `已改好，另有 ${missed} 处没能一起改`);
+        else showToast('success', '已改好');
+        return null;
+    };
+
     // Computed values with debounced search
     const filteredWords = useMemo(() =>
         getFilteredWords(activeTab, debouncedSearchQuery, todayFilter),
@@ -970,6 +990,7 @@ function App() {
                 </SettingsDialog>
             )}
 
+            {editing && user && <EditDialog target={editing} words={words} sentences={savedSentences} apiKey={apiKey} isOnline={isOnline} onSave={saveEdits} onClose={() => setEditing(null)} />}
             {showSettings && user && <SettingsDialog onClose={() => setShowSettings(false)}>
                 <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); await Promise.allSettled([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); }} />
             </SettingsDialog>}
@@ -1425,6 +1446,7 @@ function App() {
                     startExtraSession={startExtraSession}
                     endSession={endSession}
                     gradeQuestion={gradeQuestion}
+                    onEdit={editReviewItem}
                     speakingId={speakingId}
                     setSpeakingId={setSpeakingId}
                     apiKey={apiKey}
@@ -1476,6 +1498,7 @@ function App() {
                                             key={s.id}
                                             sentence={s}
                                             onDelete={() => handleDeleteSentence(s.id)}
+                                            onEdit={() => editSentence(s)}
                                             onSpeak={() => speakWord(s.sentence, s.language, setSpeakingId, s.id, apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)))}
                                             speakingId={speakingId}
                                             cached={cachedKeys.has(generateCacheKey(s.language, s.sentence))}
@@ -1504,6 +1527,7 @@ function App() {
                     groupedByDate={groupedByDate}
                     formatDate={formatDate}
                     deleteWord={handleDeleteWord}
+                    editWord={editWord}
                     speakWord={speakWord}
                     setSpeakingId={setSpeakingId}
                     speakingId={speakingId}

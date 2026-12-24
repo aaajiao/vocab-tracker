@@ -111,6 +111,7 @@ export interface SentenceData {
 export interface SwipeableCardProps {
     children: React.ReactNode;
     onDelete: () => void;
+    onEdit: () => void;
     className?: string;
 }
 
@@ -118,6 +119,7 @@ export interface VirtualWordListProps {
     groupedByDate: Record<string, Word[]>;
     formatDate: (d: string) => string;
     deleteWord: (id: string) => void;
+    editWord: (word: Word) => void;
     speakWord: (text: string, language: string, setSpeakingId: (id: string | null) => void, wordId: string, apiKey: string, onCacheUpdate?: (key: string) => void) => Promise<void>;
     setSpeakingId: (id: string | null) => void;
     speakingId: string | null;

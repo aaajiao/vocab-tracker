@@ -12,6 +12,7 @@ interface ReviewCardProps {
     /** 当次末尾的重复：只问记住没有，不影响长期排期。 */
     repeat: boolean;
     onGrade: (grade: ReviewGrade) => Promise<boolean>;
+    onEdit: (item: ReviewItem) => void;
     // TTS 三件套（复用现有管线与状态感知 SpeakerIcon）
     speakingId: string | null;
     setSpeakingId: (id: string | null) => void;
@@ -33,7 +34,7 @@ const PRACTICE_GRADES: [ReviewGrade, string][] = [['forgot', '没想起来'], ['
 
 // 复习卡片：先出题，点「看答案」后才出现评分按钮。答案翻开后不能再盖回去，评分时一定已经看过答案。
 function ReviewCard({
-    item, repeat, onGrade,
+    item, repeat, onGrade, onEdit,
     speakingId, setSpeakingId, apiKey, cachedKeys, setCachedKeys,
     getCategoryClass, getCategoryLabel,
 }: ReviewCardProps) {
@@ -131,6 +132,18 @@ function ReviewCard({
                 <div className="flex items-center gap-2 flex-wrap text-sm text-slate-500 dark:text-slate-400">
                     <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${langPill}`}>{LANGUAGE_CONFIG[language].label}</span>
                     <span>{prompt}</span>
+                    {/* 编辑框里就是答案，翻开之后才出现 */}
+                    {revealed && (
+                        <button
+                            type="button"
+                            className="ml-auto -my-1.5 -mr-2 p-2 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 active:scale-90 transition-all focus-visible:ring-2 focus-visible:ring-blue-400"
+                            onClick={() => onEdit(item)}
+                            aria-label={sentence ? '编辑句子' : '编辑单词'}
+                            title={sentence ? '编辑句子' : '编辑单词'}
+                        >
+                            <Icons.Edit />
+                        </button>
+                    )}
                 </div>
 
                 {!revealed && (kind === 'triage' || kind === 'recall') && word && (
