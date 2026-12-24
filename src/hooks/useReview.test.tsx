@@ -285,6 +285,22 @@ describe('useReview', () => {
                 expect(check).not.toHaveBeenCalled();
             });
 
+            it('写到一半刷新记录，写好的照样检查和留下，不重写', async () => {
+                reply({ [word.id]: 1 });
+                const writing = deferred<unknown>(), refreshing = deferred<unknown>();
+                write.mockReturnValue(writing.promise);
+                await render({ online: true, apiKey: 'key' }); await flush();
+                request.mockImplementation(async () => { await refreshing.promise; return { data: [{ word: { id: word.id }, state: learning(word.id, { reps: 1 }) }], meta: { has_more: false } }; });
+                await act(async () => { void current.refreshFromServer(); });
+                expect(current.loading).toBe(true);
+                await act(async () => writing.resolve([{ sentence: 'Unser Haus ist neu.', sentenceCn: '我们的房子很新。', target: ['Haus'], targetCn: '房子', others: [] }]));
+                await flush();
+                expect(check).toHaveBeenCalledOnce();
+                await act(async () => refreshing.resolve(null)); await settle(); await flush();
+                expect(write).toHaveBeenCalledOnce();
+                expect(await loadNewSentences('user-a')).toHaveLength(1);
+            });
+
             it('在别的窗口说过不对的句子，这里也不再出现', async () => {
                 await known(1); reply({ [word.id]: 1 });
                 await saveNewSentence(ready('a'));

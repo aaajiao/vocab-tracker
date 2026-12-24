@@ -437,7 +437,9 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
 
     // 今天和明天要用新句子问的词，提前在后台写好；明天没有网络也能用。
     useEffect(() => {
-        if (!userId || !apiKey || !isOnline || loading || wordsLoading) { shelf.prepare(null); return; }
+        if (!userId || !apiKey || !isOnline) { shelf.prepare(null); return; }
+        // 只是在刷新：正在写的接着写，刷新完再按新的计划来
+        if (loading || wordsLoading) return;
         const input = { words, sentences, pendingWordIds, states, timezone };
         const plans = [buildDailyPlan({ ...input, today, mode: loadTodayRecord(userId, today).mode }), buildDailyPlan({ ...input, today: addDays(today, 1) })];
         const items = plans.flatMap((plan) => [...plan.practice, ...plan.triage]);
