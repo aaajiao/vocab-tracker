@@ -159,8 +159,10 @@ export interface SentenceInput {
 }
 
 export interface SettingsPanelProps {
-    /** 立即同步并重新读取；返回 false 表示没能把云端内容读完整。 */
-    onSyncRequested?: () => Promise<boolean | undefined>;
+    /** 还没同步的数量，变化时重新读取面板里的各项数字。 */
+    pendingCount?: number;
+    /** 立即同步并重新读取；只有把云端内容读完整才返回 true。 */
+    onSyncRequested?: () => Promise<boolean>;
     onAudioCacheCleared?: () => void;
     userId: string;
     apiKey: string;

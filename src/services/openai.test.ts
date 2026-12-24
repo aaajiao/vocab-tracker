@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { parseJSONResponse, getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory, writeReviewSentences, checkReviewSentences } from './openai';
+import { parseJSONResponse, getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory, writeReviewSentences, checkReviewSentences, isChinese } from './openai';
 import type { Word } from '../types';
 
 describe('parseJSONResponse', () => {
@@ -276,6 +276,18 @@ describe('改正输入里的笔误', () => {
         }
         answer(word({ word: '雨伞' })); expect(await detectAndAnalyze('雨伞', 'k')).toBeNull(); expect(await getAIContent('雨伞', 'de', 'k')).toBeNull();
         answer(word({ word: 'Schirm', partOfSpeech: 'noun' })); expect((await getAIContent('雨伞', 'de', 'k'))?.corrected).toBe('Schirm');
+    });
+    it('中文里夹着外文词的也是中文；译了一半的不用', async () => {
+        for (const text of ['我想买一件T恤。', '今天的PPT还没做完。', '我用iPhone拍照', 'T恤', 'K歌', '3D打印', 'Haus 房子']) expect(isChinese(text)).toBe(true);
+        for (const text of ['Haus', 'What does 你好 mean?', 'Ich mag 你好.', '', '123']) expect(isChinese(text)).toBe(false);
+        const fetch = answer({ inputType: 'sentence', language: 'en', corrected: 'I want to buy a T-shirt.', translation: '我想买一件T恤。', keywords: [], grammar: [] });
+        expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toMatchObject({ corrected: 'I want to buy a T-shirt.' });
+        const prompt = JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
+        expect(prompt).toContain('how to say it in English'); expect(prompt).toContain('belong to the Chinese text');
+        for (const corrected of ['', '我想买一件T恤。', 'I want to buy a T恤.']) {
+            answer({ inputType: 'sentence', language: 'en', corrected, translation: '我想买一件T恤。', keywords: [], grammar: [] });
+            expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toBeNull();
+        }
     });
 
     it('英语单词不套用德语的大小写规则', async () => {

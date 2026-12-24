@@ -116,13 +116,19 @@ function readEtymology(data: Fields): string {
     return GARBLED.test(etymology) ? '' : etymology;
 }
 
-/** 整段都是中文，没有一个外文字母。 */
-export const isChinese = (value: string) => /\p{Script=Han}/u.test(value) && !/\p{Script=Latin}/u.test(value);
+/** 主要是中文。里面可以夹着 PPT、T恤、WiFi 这类外文词，按整个词算；外语句子里引用一两个汉字的不算。 */
+export function isChinese(value: string): boolean {
+    const han = value.match(/\p{Script=Han}/gu)?.length ?? 0;
+    const foreign = value.match(/\p{Script=Latin}[\p{Script=Latin}\p{M}\d'’-]*/gu)?.length ?? 0;
+    return han > foreign || (han === 1 && foreign === 1);
+}
+/** 要保存的外语还是中文，或译了一半还夹着汉字。 */
+const untranslated = (result: string, input: string) => isChinese(result || input) || isChinese(input) && /\p{Script=Han}/u.test(result);
 
 function readContent(data: Fields, input: string, language: 'en' | 'de' | null): AIContent | null {
     const word = readWord(data, language), translation = readMeaning(data, language);
     // 输入中文时要的是外语说法；没有给出来就不能用，否则会把中文当成外语词存进去。
-    if (!translation || isChinese(word || input)) return null;
+    if (!translation || untranslated(word, input)) return null;
     return {
         ...readCorrection(word, input), translation, example: text(data.example), exampleCn: text(data.exampleCn),
         category: sanitizeCategory(data.category), etymology: readEtymology(data)
@@ -247,7 +253,10 @@ const WORD_SHAPE = '"word":"","partOfSpeech":"noun|proper noun|verb|adjective|ad
 const chineseInput = (input: string, target: string) => {
     if (!isChinese(input)) return '';
     const name = getLanguageName(target);
-    return `The input is Chinese: the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text, never Chinese; "translation" holds the Chinese.\n`;
+    // 没有外文字母就不会是「外语词加中文注释」，不必多说
+    const note = /\p{Script=Latin}/u.test(input)
+        ? ` Latin letters inside it (APP, PPT, WiFi, T恤, K歌, a brand) belong to the Chinese text: say the whole thing in ${name}. Only if the input is an English or German word with a Chinese gloss beside it ("Haus 房子"), the input is just that foreign word, in its own language.` : '';
+    return `The input is Chinese: the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text without any Chinese characters; "translation" holds the Chinese.${note}\n`;
 };
 
 // Get translation and contextual example
@@ -323,7 +332,7 @@ Respond with the single matching JSON object only, no other text.`
                 const content = readContent(data, input, language);
                 return content && { inputType: 'word', language, ...content };
             }
-            if (data.inputType !== 'sentence' || !text(data.translation) || isChinese(text(data.corrected) || input)) return null;
+            if (data.inputType !== 'sentence' || !text(data.translation) || untranslated(text(data.corrected), input)) return null;
             return {
                 inputType: 'sentence', language, sentence: input, ...readCorrection(text(data.corrected), input), translation: text(data.translation),
                 keywords: list(data.keywords, readKeyword), grammar: list(data.grammar, readGrammar),

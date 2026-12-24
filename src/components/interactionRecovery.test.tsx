@@ -8,6 +8,7 @@ import type { Word } from '../types';
 import { STORAGE_KEYS } from '../constants';
 import { addPendingWord, getAllCachedWords, setCachedWords } from '../services/wordsCache';
 import { enqueueReviewEvent } from '../services/reviewEventQueue';
+import { discardMaterialOperation, getMaterialOperations } from '../services/materialQueue';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('../services/learningApi', async original => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
@@ -114,5 +115,9 @@ describe('设置里的清理操作', () => {
         await act(async () => root.render(<SettingsPanel userId="user-b" apiKey="" setApiKey={() => {}} />));
         await vi.waitFor(() => expect(host.textContent).toContain('待同步2 项'));
         expect(button('下载恢复备份')).toBeDefined();
+        // 设置开着时后台同步完成，数量跟着更新
+        await discardMaterialOperation('user-b', (await getMaterialOperations('user-b'))[0].id);
+        await act(async () => root.render(<SettingsPanel userId="user-b" apiKey="" setApiKey={() => {}} pendingCount={1} />));
+        await vi.waitFor(() => expect(host.textContent).toContain('待同步1 项'));
     });
 });

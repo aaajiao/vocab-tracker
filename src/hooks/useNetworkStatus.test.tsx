@@ -8,7 +8,7 @@ vi.mock('../services/syncQueue', () => ({ syncPendingOperations: sync }));
 vi.mock('../services/reviewEventQueue', () => ({ getPendingReviewEventCount: reviews }));
 let root: Root, container: HTMLDivElement, current: ReturnType<typeof useNetworkStatus>;
 const callbacks = vi.fn();
-const success = { success: true, synced: 0, failed: 0, deadLettered: 0, errors: [] };
+const success = { success: true, synced: 0, merged: 0, failed: 0, deadLettered: 0, refusedReviews: 0, errors: [] };
 function Probe({ owner, enabled }: { owner: string; enabled?: boolean }) { current = useNetworkStatus({ userId: owner, enabled, onSyncComplete: callbacks }); return <span>{current.pendingCount}</span>; }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 beforeEach(() => {

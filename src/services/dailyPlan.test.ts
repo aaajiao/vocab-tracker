@@ -61,25 +61,39 @@ describe('摸底期间的一份', () => {
         expect(plan({ words: old.words, states: answered, today: addDays(TODAY, 1) }).mode).toBe('steady');
     });
 
-    it('30 个旧词过完当天就不再出，练习部分单独计数', () => {
+    it('没有可练习的内容时用旧词补足，答完当天就不再出', () => {
         const old = backlog(100);
-        const states = old.states.map((entry, i) => i < 30 ? applyGrade(entry, i % 2 ? 'known' : 'forgot', TODAY, at(TODAY)) : entry);
+        expect(plan(old)).toMatchObject({ practice: [], triage: { length: 33 } });
+        const states = old.states.map((entry, i) => i < 33 ? applyGrade(entry, i % 2 ? 'known' : 'forgot', TODAY, at(TODAY)) : entry);
         expect(all(plan({ words: old.words, states }))).toEqual([]);
         const extra = plan({ words: old.words, states, extra: true });
-        expect(extra.triage).toHaveLength(30);
-        expect(ids(extra.triage).some((id) => Number(id.slice(4)) < 30)).toBe(false);
+        expect(extra.triage).toHaveLength(33);
+        expect(ids(extra.triage).some((id) => Number(id.slice(4)) < 33)).toBe(false);
     });
 
-    it('练习里第一次忘的旧词不占新词的位置，换设备也不会多出题', () => {
-        const old = backlog(100), learned = [word('p-0'), word('p-1')], saved = sentence('s-0');
-        const before = [...old.states, solid('p-0', '2027-03-09'), solid('p-1', '2027-03-09'), missed('s-0', '2027-03-09')];
-        const answer = (count: number) => before.map((entry, i) => i < count || i >= 100 ? applyGrade(entry, entry.wordId === 'p-0' ? 'forgot' : 'known', TODAY, at(TODAY)) : entry);
-        const input = { words: [...old.words, ...learned], sentences: [saved], mode: 'triage' as const };
-        // 退出再继续：本机记得 p-0 还要再来一遍
-        expect(plan({ ...input, states: answer(5) }).triage).toHaveLength(24);
-        expect(plan({ ...input, states: answer(5), practised: new Set(['word:p-0']) })).toMatchObject({ practice: [], triage: { length: 25 } });
-        // 另一台设备没有这份记录，全部做完后也是做完
-        expect(all(plan({ ...input, states: answer(30) }))).toEqual([]);
+    it('练习里第一次忘的旧词分不清是不是新词，换设备接着答也不多不少', () => {
+        const learned = many(6, (i) => word(`p-${i}`, { timestamp: TRIAGE_BACKLOG_BEFORE - 9_000_000 - i }));
+        // 剩 24 个是摸底的最后一天，一份不到 33 题；剩 19 个已经是平时的一份
+        for (const [left, size] of [[100, 33], [24, 27], [19, DAILY_SIZE]]) for (const misses of [0, 1, 2]) for (const stop of [1, 4, 8, size]) {
+            const old = backlog(left), words = [...old.words, ...learned];
+            const start = [...old.states, ...learned.map(({ id }) => solid(id, '2027-03-09'))];
+            const first = plan({ words, states: start }), states = new Map(start.map((entry) => [entry.wordId, entry]));
+            const answer = (items: ReturnType<typeof all>, grade: (index: number) => ReviewGrade) => items.forEach((item, index) =>
+                states.set(itemId(item), applyGrade(states.get(itemId(item))!, grade(index), TODAY, at(TODAY))));
+            const done = all(first).slice(0, stop);
+            expect(all(first)).toHaveLength(size);
+            answer(done, (index) => index < misses ? 'forgot' : 'known');
+            // 本机记得模式和要再来一遍的题；另一台设备什么都不记得
+            const here = { mode: first.mode, practised: new Set(done.slice(0, misses).map(({ key }) => key)) };
+            expect(all(plan({ words, states: [...states.values()], ...here }))).toHaveLength(size - stop);
+            // 平时的一份刚开头就换设备，且正好在转换的那一两天，才可能认错；答过四道练习以后不会
+            if (left === 19 && stop < 8 && misses) continue;
+            const elsewhere = plan({ words, states: [...states.values()] });
+            expect(all(elsewhere)).toHaveLength(size - stop);
+            answer(all(elsewhere), () => 'known');
+            expect(all(plan({ words, states: [...states.values()] }))).toEqual([]);
+            expect(all(plan({ words, states: [...states.values()], ...here }))).toEqual([]);
+        }
     });
 
     it('上线后存的词再多也不会重新进入摸底', () => {
@@ -220,7 +234,8 @@ describe('长期表现', () => {
         const days = simulate(9, words, [], words.map(({ id }) => state(id)), () => 'known');
         for (const day of days) {
             const german = day.triage.filter((item) => item.kind !== 'sentence' && item.word.language === 'de').length;
-            expect(day.triage).toHaveLength(30);
+            // 第一天还没有练过的词，多出来的 3 个补练习的位置
+            expect(day.practice.length + day.triage.length).toBe(33);
             expect(german).toBeGreaterThanOrEqual(11);
             expect(german).toBeLessThanOrEqual(13);
         }

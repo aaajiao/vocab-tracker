@@ -9,7 +9,7 @@ import { addPendingWord, getAllCachedWords, setCachedWords, markWordDeleted } fr
 import { addPendingSentence } from './sentencesCache';
 import { getMaterialOperations, readLegacyMaterialData, discardLegacyMaterialData } from './materialStore';
 import { getMaterialSyncStatus, exportMaterialRecovery } from './materialQueue';
-import { enqueueReviewEvent, getReviewEvents } from './reviewEventQueue';
+import { enqueueReviewEvent, getReviewEvents, syncReviewEvents } from './reviewEventQueue';
 import { upsert as saveReviewState, get as getReviewState } from './reviewCache';
 const word = (): Word => ({ id: crypto.randomUUID(), word: 'Haus', meaning: '房子', language: 'de', example: '', exampleCn: '', category: '', date: '2026-09-23', timestamp: Date.now() });
 const sentence = (): SavedSentence => ({ id: crypto.randomUUID(), sentence: 'Ich lerne.', sentence_cn: '我在学习。', language: 'de', scene: null, source_type: 'input', source_words: [], keywords: [{ word: 'lernen', meaning: '学习' }], grammar: [{ point: '动词', explanation: '位置' }], created_at: '2026-09-23T10:00:00Z' });
@@ -82,6 +82,16 @@ describe('稳定账号归属、FIFO与幂等材料同步', () => {
         await enqueueReviewEvent(owner, event); await enqueueReviewEvent(other, { ...event, id: crypto.randomUUID() });
         api.mockResolvedValue({ data: { event, state: { word_id: event.word_id, due: '2026-09-26', interval_days: 3, ease: 2.5, reps: 1, lapses: 0, last_reviewed_at: event.practiced_at, updated_at: event.practiced_at }, replayed: false } });
         expect((await syncPendingOperations(owner)).synced).toBe(1); expect(await getReviewEvents(owner)).toEqual([]); expect(await getReviewEvents(other)).toHaveLength(1);
+        // 被拒绝的作答单独计数：它在复习页处理，不在设置里
+        await enqueueReviewEvent(owner, { ...event, id: crypto.randomUUID() }); api.mockRejectedValue(new LearningApiError('invalid', '无法提交', 400));
+        expect(await syncPendingOperations(owner)).toMatchObject({ failed: 1, deadLettered: 0, refusedReviews: 1 });
+    });
+    it('恢复网络时复习同时在补发作答，提示的数量仍然包含它们', async () => {
+        const owner = crypto.randomUUID(), event = { id: crypto.randomUUID(), word_id: crypto.randomUUID(), grade: 'known' as const, source: 'web' as const, practiced_at: '2026-09-23T10:00:00Z', timezone: 'UTC' };
+        await enqueueReviewEvent(owner, event); await addPendingWord(word(), owner);
+        api.mockImplementation(async (path, options) => { if (path !== '/events') { await new Promise(done => setTimeout(done, 30)); return accepted(options.body); } return { data: { event, state: null, replayed: false } }; });
+        const all = syncPendingOperations(owner); await syncReviewEvents(owner);
+        expect((await all).synced).toBe(2);
     });
     it('删除尚未确认时保留复习作答，云端确认后才清理对应状态与队列', async () => {
         const owner = crypto.randomUUID(), value = word(); await setCachedWords([value], owner);

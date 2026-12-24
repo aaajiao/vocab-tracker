@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { syncPendingOperations } from '../services/syncQueue';
+import { syncPendingOperations, type SyncResult } from '../services/syncQueue';
 import { getMaterialSyncStatus } from '../services/materialQueue';
 import { getPendingReviewEventCount } from '../services/reviewEventQueue';
 /** enabled 为 false 时（登录尚未得到服务器确认）按离线处理，恢复后自动同步。 */
-interface Props { userId: string | undefined; enabled?: boolean; onSyncComplete?: (synced: number, failed: number, deadLettered: number, merged: number) => void }
+interface Props { userId: string | undefined; enabled?: boolean; onSyncComplete?: (result: SyncResult) => void }
 export function useNetworkStatus({ userId, enabled = true, onSyncComplete }: Props) {
     const [connected, setConnected] = useState(navigator.onLine);
     const isOnline = connected && enabled;
@@ -30,7 +30,7 @@ export function useNetworkStatus({ userId, enabled = true, onSyncComplete }: Pro
         try {
             const result = await syncPendingOperations(userId, options); if (!valid()) return;
             setState(previous => ({ ...(previous.owner === userId ? previous : { pending: 0, failed: 0, legacy: 0, syncing: true }), owner: userId, result })); await refreshPendingCount();
-            if (valid()) callback.current?.(result.synced, result.failed, result.deadLettered, result.merged);
+            if (valid()) callback.current?.(result);
         } finally { active.current.delete(userId); if (valid()) setState(previous => ({ ...previous, owner: userId, syncing: false })); }
     }, [userId, valid, refreshPendingCount]);
     useEffect(() => {

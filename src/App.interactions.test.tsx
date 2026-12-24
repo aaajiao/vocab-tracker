@@ -294,6 +294,44 @@ describe('App draft and save recovery', () => {
         expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ word: 'in the nick of time', meaning: '德语释义', language: 'de', example: '' }));
     });
 
+    it('没有译成新语言时不能保存：旧释义清掉，中文也不会当成外语存进去', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'word', language: 'en', corrected: 'bucket', translation: '水桶', example: '', exampleCn: '', category: 'daily', etymology: '' });
+        mocks.getAIContent.mockResolvedValue(null);
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', '水桶');
+        await act(async () => button('添加').click());
+        expect(host.textContent).toContain('将保存为 bucket');
+        await act(async () => formLanguage('🇩🇪 德语').click());
+        await act(async () => { await vi.waitFor(() => expect(mocks.getAIContent).toHaveBeenCalled(), { timeout: 2000 }); });
+        expect(meaning().value).toBe(''); expect(button('保存').disabled).toBe(true);
+        // 自己补上释义也不行：要存的原文还是中文
+        await input('中文翻译', '水桶');
+        await act(async () => button('保存').click());
+        expect(mocks.addWord).not.toHaveBeenCalled(); expect(mocks.showToast).toHaveBeenLastCalledWith('info', '原文还是中文，没有保存。请先译成德语，或直接输入德语。');
+        mocks.detectAndAnalyze.mockResolvedValue(null); await act(async () => button('句子').click());
+        await input('整句中文翻译', '水桶'); await act(async () => button('保存到收藏').click());
+        expect(mocks.saveSentence).not.toHaveBeenCalled();
+    });
+
+    it('中文句子还在解析时换语言：按新语言重新判断，仍然当句子存', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        const waiting: Array<(value: unknown) => void> = [];
+        mocks.detectAndAnalyze.mockImplementation(() => new Promise(done => { waiting.push(done); }));
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', '我想买一件T恤。');
+        await act(async () => button('添加').click());
+        await act(async () => formLanguage('🇩🇪 德语').click());
+        expect(mocks.detectAndAnalyze).toHaveBeenLastCalledWith('我想买一件T恤。', 'sk-test-only', expect.any(Function), 'de');
+        const sentence = { inputType: 'sentence', translation: '我想买一件T恤。', keywords: [], grammar: [] };
+        await act(async () => waiting[1]({ ...sentence, language: 'de', corrected: 'Ich möchte ein T-Shirt kaufen.' }));
+        await act(async () => waiting[0]({ ...sentence, language: 'en', corrected: 'I want to buy a T-shirt.' }));
+        expect(host.textContent).toContain('已译成德语'); expect(button('保留我输入的')).toBeUndefined();
+        await act(async () => button('保存到收藏').click());
+        expect(mocks.saveSentence).toHaveBeenCalledWith(expect.objectContaining({ sentence: 'Ich möchte ein T-Shirt kaufen.', language: 'de' }), expect.any(String));
+        expect(mocks.getAIContent).not.toHaveBeenCalled(); expect(mocks.addWord).not.toHaveBeenCalled();
+    });
+
     it('saves a detected German sentence as German, also after it is edited or its language corrected', async () => {
         localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
         mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'de', sentence: 'Ich bin zu Hause.', translation: '我在家。', keywords: [], grammar: [] });
@@ -364,7 +402,7 @@ describe('App draft and save recovery', () => {
         await input('搜索词汇或输入新内容', 'die wand hat eine Riss');
         await act(async () => button('添加').click());
         await act(async () => button('加入生词本').click());
-        expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ example: 'Die Wand hat einen Riss.' }), { silent: true });
+        expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ example: 'Die Wand hat einen Riss.' }), expect.objectContaining({ silent: true }));
         await act(async () => button('保存到收藏').click());
         expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'Die Wand hat einen Riss.' }), expect.any(String));
         await act(async () => button('保留我输入的').click());
@@ -381,7 +419,7 @@ describe('App draft and save recovery', () => {
         await input('搜索词汇或输入新内容', 'I have an appointment.');
         await act(async () => button('添加').click());
         await act(async () => button('加入生词本').click());
-        expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ category: 'daily' }), { silent: true });
+        expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ category: 'daily' }), expect.objectContaining({ silent: true }));
         expect(mocks.showToast).toHaveBeenCalledWith('info', '已保存到本机，联网后同步');
         mocks.words = [{ id: 'queued', word: 'Appointment', language: 'en' }]; mocks.pendingWordIds = new Set(['queued']);
         await act(async () => root.render(<App />));

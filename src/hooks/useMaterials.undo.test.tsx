@@ -134,6 +134,9 @@ describe('云端已经有同样的内容', () => {
         await act(async () => { expect(await words.addWord(newWord)).toBe(true); });
         expect(showToast).toHaveBeenLastCalledWith('info', '该词已在生词本中，保留原来的内容');
         expect(words.words).toMatchObject([{ id: theirs.id, meaning: '家' }]);
+        const onKept = vi.fn(); showToast.mockClear();
+        await act(async () => { expect(await words.addWords([newWord, { ...newWord, meaning: '楼房' }], { onKept })).toBe(true); });
+        expect(onKept).toHaveBeenCalledTimes(2); expect(showToast).not.toHaveBeenCalled();
         await act(async () => { expect(await sentences.saveSentence(input)).toBe(true); });
         expect(showToast).toHaveBeenLastCalledWith('info', '这句话已经收藏，保留原来的内容'); expect(sentences.savedSentences.map(item => item.id)).toEqual([sentence.id]);
         const offline = crypto.randomUUID(); await render(offline, false); await act(async () => { await words.addWord(newWord); });
@@ -147,6 +150,11 @@ describe('刷新与保存交错', () => {
         await act(async () => { expect(await words.refreshFromServer()).toBe(true); });
         request.mockRejectedValue(new LearningApiError('network_error', '断网'));
         await act(async () => { expect(await words.refreshFromServer()).toBe(false); });
+        // 读到一半又切回窗口：前一次被取代，以后一次的结果为准，不能当成已经读完
+        request.mockImplementation((_path: string, options: { signal: AbortSignal }) => new Promise((_done, fail) => {
+            options.signal.addEventListener('abort', () => fail(new Error('aborted'))); setTimeout(() => fail(new LearningApiError('network_error', '断网')), 30);
+        }));
+        await act(async () => { const first = words.refreshFromServer(); await new Promise(done => setTimeout(done, 10)); const second = words.refreshFromServer(); expect(await Promise.all([first, second])).toEqual([false, false]); });
     });
     it('下载词库时又保存了新内容，会重新下载而不是丢掉整份词库', async () => {
         const owner = crypto.randomUUID(); cloud.words = Array.from({ length: 5 }, (_, i) => ({ ...existingWord(), word: `Wort${i}` }));

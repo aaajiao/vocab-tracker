@@ -97,7 +97,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const stateById = new Map(states.map((state) => [state.wordId, state]));
     const reviewedToday = (state: ReviewState) => state.lastReviewedAt !== null && dayOf(state.lastReviewedAt) === today;
     const done = { sentences: 0, words: 0, fresh: 0 };
-    let backlog = 0;
+    let backlog = 0, unsureBacklog = 0;
     // 今天已经看过或排进来的原句。从句子里添加的词以这句话为例句，答案一翻开，同一句里的其他题就等于看过了，所以一天只出一个。
     const texts = new Set<string>();
     const noteText = (item: Word | SavedSentence) => { const text = textOf(item); if (text) texts.add(text); };
@@ -108,8 +108,11 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         const state = stateById.get(word.id);
         if (!state || word.id.startsWith('temp_') || pendingWordIds?.has(word.id)) continue;
         const firstReviewedToday = reviewedToday(state) && state.reps + state.lapses === 1 && !practised?.has(wordKey(word.id));
-        // 按今天开始时的数量判断是否还在摸底。只凭状态分不清今天是第一次答还是第一次忘，所以开始之后以记下的模式为准。
-        if ((state.lastReviewedAt === null || firstReviewedToday) && word.timestamp < TRIAGE_BACKLOG_BEFORE && dayOf(word.timestamp) < today) backlog++;
+        // 按今天开始时的数量判断是否还在摸底。答了没想起来的，只凭状态分不清是第一次答还是练过的词第一次忘，另外记数。
+        if ((state.lastReviewedAt === null || firstReviewedToday) && word.timestamp < TRIAGE_BACKLOG_BEFORE && dayOf(word.timestamp) < today) {
+            backlog++;
+            if (firstReviewedToday && state.reps === 0) unsureBacklog++;
+        }
         if (reviewedToday(state)) { noteText(word); if (firstReviewedToday) done.fresh++; else done.words++; continue; }
         const candidate: Candidate = { item: wordItem(word, state), language: word.language, state, createdAt: word.timestamp || 0 };
         if (state.lastReviewedAt === null) {
@@ -157,15 +160,18 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         return items;
     };
 
-    const mode = startedMode ?? (backlog >= TRIAGE_MIN_BACKLOG ? 'triage' : 'steady');
+    // 本机没有记下模式（换了设备）又分不清时，看练习题的数量：摸底只有三道，超过就是平时的一份。
+    const triageDay = backlog - unsureBacklog >= TRIAGE_MIN_BACKLOG || (backlog >= TRIAGE_MIN_BACKLOG && done.sentences + done.words <= TRIAGE_PRACTICE);
+    const mode = startedMode ?? (triageDay ? 'triage' : 'steady');
     const past = extra ? { sentences: 0, words: 0, fresh: 0 } : done;
     let sentenceSlots: number, freshSlots: number, wordSlots: number;
     if (mode === 'triage') {
-        // 多出来的“新词”其实是练习里第一次忘的词：别的设备上答的分不清，按数量算回练习。
-        const left = Math.max(0, TRIAGE_PRACTICE - past.sentences - past.words - Math.max(0, past.fresh - TRIAGE_FRESH));
+        // 一份总是先练习、再过旧词，所以只看今天一共答了几个：哪些是旧词分不清时，换一台设备接着答也不会多出题。
+        const answered = past.sentences + past.words + past.fresh;
+        const left = Math.max(0, TRIAGE_PRACTICE - answered);
         sentenceSlots = Math.min(left, Math.max(0, TRIAGE_SENTENCES - past.sentences));
         wordSlots = left - sentenceSlots;
-        freshSlots = Math.max(0, TRIAGE_FRESH - past.fresh);
+        freshSlots = Math.max(0, TRIAGE_FRESH - Math.max(0, answered - TRIAGE_PRACTICE));
     } else {
         const left = Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh);
         sentenceSlots = Math.min(left, Math.max(0, DAILY_SENTENCES - past.sentences));
@@ -202,8 +208,9 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         (index) => (index === 0 && solidSlot ? take(solid) : undefined) || nextLearning() || take(solid));
     const missing = wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length;
     pickedSentences.push(...takeMany(missing, (index) => nextSentence(sentenceSlots + index)));
-    // 平时练习内容不够时用新词补足；摸底期间本来就以旧词为主，不再加码。
-    if (mode === 'steady') triage.push(...takeMany(wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length, () => take(fresh)));
+    // 练习内容不够时用没问过的词补足，一份的总数不变。
+    triage.push(...takeMany(wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length,
+        (index) => take(fresh, mode === 'triage' ? triageLanguage(freshSlots + index) : undefined)));
 
     // 句子夹在单词中间，不连着出。
     const practice = pickedWords;

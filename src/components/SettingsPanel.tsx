@@ -14,7 +14,7 @@ import CodexConnectionPanel from './CodexConnectionPanel';
 type RecoveryOperation = { id: string; kind: 'word' | 'sentence'; action: 'add' | 'delete' | 'update'; status: 'pending' | 'failed'; error?: string; created_at: string };
 const actionClass = 'px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50';
 
-function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
+function SettingsPanel({ apiKey, setApiKey, userEmail, userId, pendingCount, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
     const [audioStats, setAudioStats] = useState<{ count: number; totalSize: number } | null>(null);
     const [wordStats, setWordStats] = useState<{ count: number; pendingCount: number } | null>(null);
     const [sentenceStats, setSentenceStats] = useState<{ count: number; pendingCount: number } | null>(null);
@@ -43,7 +43,8 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, 
         void refresh();
         window.addEventListener('focus', refresh);
         return () => { mounted.current = false; window.removeEventListener('focus', refresh); };
-    }, [refresh]);
+        // pendingCount：设置开着时后台同步完成，也要重新读数量
+    }, [refresh, pendingCount]);
     const run = useCallback(async (operation: () => Promise<void>) => {
         if (lock.current) return;
         lock.current = true; setBusy(true); setError(''); setMessage('');
@@ -76,7 +77,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, 
         // 清理后立即重新下载，避免词表看起来像被清空
         const reloaded = await onSyncRequested?.();
         if (!mounted.current) return;
-        if (reloaded === false) setError('缓存已经清理，但没能从云端重新读取完整。云端的内容没有变，请稍后刷新页面。');
+        if (!reloaded) setError('缓存已经清理，但没能从云端重新读取完整。云端的内容没有变，请稍后刷新页面。');
         else setMessage('已清理当前账号的已同步缓存，并从云端重新读取。');
     });
     const size = audioStats ? audioStats.totalSize < 1024 * 1024 ? `${(audioStats.totalSize / 1024).toFixed(1)} KB` : `${(audioStats.totalSize / (1024 * 1024)).toFixed(1)} MB` : '';

@@ -67,7 +67,7 @@ function App() {
     const { isOnline, pendingCount, failedCount = 0, isSyncing: networkSyncing, syncNow, refreshPendingCount } = useNetworkStatus({
         userId: user?.id,
         enabled: !unconfirmed,
-        onSyncComplete: (synced, failed, deadLettered, merged) => {
+        onSyncComplete: ({ synced, merged, failed, deadLettered, refusedReviews }) => {
             if (synced > 0) {
                 showToast('success', `已同步 ${synced} 项${merged ? `，其中 ${merged} 项云端已经有了，保留原来的内容` : ''}`);
                 // Refresh data from server after sync
@@ -75,10 +75,11 @@ function App() {
                 refreshSentencesFromServer();
                 refreshReviewFromServer();
             }
-            // deadLettered 是 failed 的子集：云端明确拒绝，不会再自动重试，要用户在设置里处理；
-            // 其余是临时失败，稍后自动重试。
+            // 云端明确拒绝的不会再自动重试，要用户处理：词句在设置里，作答在复习页。其余是临时失败，稍后自动重试。
             if (deadLettered > 0) {
                 showToast('error', `${deadLettered} 项没有同步成功，请到设置里处理`);
+            } else if (refusedReviews > 0) {
+                showToast('error', `${refusedReviews} 条作答没有同步成功，请到「复习」里处理`);
             } else if (failed > 0) {
                 showToast('error', `${failed} 项同步失败`);
             }
@@ -217,6 +218,8 @@ function App() {
     const chosenLanguageRef = useRef<'en' | 'de' | null>(null);
     // AI 请求序号：每次发起 ++，回填前校验仍是最新，避免双请求竞态（后返回者覆盖）
     const aiSeqRef = useRef(0);
+    // 正在判断是单词还是句子的那次请求的序号；与 aiSeqRef 相同说明还没判断完
+    const detectingRef = useRef(-1);
     // 保存最新的 newWord，供异步回调中读取（规避闭包捕获的过期值）
     const newWordRef = useRef(newWord);
     newWordRef.current = newWord;
@@ -361,7 +364,7 @@ function App() {
             if (!isAdding) { setNewWord(prev => ({ ...prev, language })); setIsAdding(true); }
             return;
         }
-        const seq = ++aiSeqRef.current;
+        aiSeqRef.current++;
         chosenLanguageRef.current = null;
         setIsAdding(true);
         // 文本已捕获进 text/newWord，立即清空搜索框：进入添加态后词列表不再被这段整句过滤成空
@@ -372,7 +375,7 @@ function App() {
         // 本地启发式先定默认模式，立即渲染对应骨架（不等 AI）
         const guessed = classifyInput(text);
         setInputMode(guessed);
-        filledKeyRef.current = apiKey ? `${language}:${text}` : null;
+        filledKeyRef.current = null;
         // 整份草稿重新开始，避免新词带着上一个词的释义或例句保存
         setNewWord(emptyWord(language, text));
         setAiLoading(false); setSentenceAiLoading(false); setSentenceNeedsConnection(false);
@@ -389,7 +392,14 @@ function App() {
             if (guessed === 'sentence') setSentenceNeedsConnection(true);
             return;
         }
+        await detectInput(text, language, guessed);
+    };
 
+    // 由 AI 判断输入是单词还是句子，并一次填好对应的表单
+    const detectInput = async (text: string, language: 'en' | 'de', guessed: 'word' | 'sentence') => {
+        const seq = ++aiSeqRef.current;
+        detectingRef.current = seq;
+        filledKeyRef.current = `${language}:${text}`;
         if (guessed === 'sentence') setSentenceAiLoading(true); else setAiLoading(true);
 
         const result = await detectAndAnalyze(
@@ -401,6 +411,7 @@ function App() {
 
         // 竞态防护：非最新请求直接丢弃，loading 由更新的请求负责收尾
         if (seq !== aiSeqRef.current) return;
+        detectingRef.current = -1;
         // 解析失败后，补上或更换 API Key 时可以自动重试
         if (!result) filledKeyRef.current = null;
         // 判为单词但用户已另选语言：这份结果不适用，按所选语言重新翻译
@@ -516,11 +527,15 @@ function App() {
             }
             return;
         }
+        // 会按新语言重新翻译时，清掉旧语言的释义：没译成就不能保存，不会把旧释义配给新语言
+        const retranslate = Boolean(apiKey && typedText);
+        const detecting = detectingRef.current === aiSeqRef.current;
         aiSeqRef.current++;
-        // 会按新语言重新翻译时，等结果回来再允许保存，避免存入旧语言的释义
-        setAiLoading(Boolean(apiKey && newWord.word.trim()));
-        setNewWord(prev => ({ ...prev, language, example: '', exampleCn: '', category: '', etymology: '' }));
+        setAiLoading(retranslate);
+        setNewWord(prev => ({ ...prev, language, ...(retranslate ? { meaning: '' } : {}), example: '', exampleCn: '', category: '', etymology: '' }));
         setCorrection(null);
+        // 中文没有空格，还没判断完时表单总是先显示成单词：按新语言重新判断，不能直接当单词存
+        if (retranslate && detecting && isChinese(typedText)) void detectInput(typedText, language, 'word');
     };
 
     // 修改原文即使旧分析失效，保存与朗读始终使用当前可见的原句。
@@ -558,6 +573,7 @@ function App() {
         const owner = accountRef.current;
         keywordLock.current = true; setSavingKeyword(trimmed);
         try {
+        let kept = false;
         const saved = await addWord({
             word: trimmed, // 保留词典原型大小写（德语名词首字母大写不被归一）
             meaning: kw.meaning,
@@ -567,8 +583,8 @@ function App() {
             category: sanitizeCategory(draft.register) || 'daily',
             etymology: '',
             date: new Date().toLocaleDateString('sv-SE')
-        }, { silent: true });
-        if (saved && accountRef.current === owner) showToast(isOnline ? 'success' : 'info', isOnline ? '已加入生词本' : '已保存到本机，联网后同步');
+        }, { silent: true, onKept: () => { kept = true; } });
+        if (saved && accountRef.current === owner) showToast(isOnline && !kept ? 'success' : 'info', kept ? '该词已在生词本中，保留原来的内容' : isOnline ? '已加入生词本' : '已保存到本机，联网后同步');
         } finally { if (accountRef.current === owner) { keywordLock.current = false; setSavingKeyword(null); } }
     }, [sentenceDraft, textToSave, addWord, showToast, isOnline]);
 
@@ -586,12 +602,19 @@ function App() {
         speakWord(textToSave, d.language, setSpeakingId, 'input-sentence', apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)));
     }, [sentenceDraft, textToSave, apiKey]);
 
+    // 存的是外语。还没译出来（翻译失败，或没有网页 AI）时不能把中文当成外语存进去
+    const refuseChinese = useCallback(() => {
+        if (!isChinese(textToSave)) return false;
+        showToast('info', `原文还是中文，没有保存。请先译成${LANGUAGE_CONFIG[newWord.language].name}，或直接输入${LANGUAGE_CONFIG[newWord.language].name}。`);
+        return true;
+    }, [textToSave, newWord.language, showToast]);
+
     // 保存句子输入到收藏
     const handleSaveSentenceInput = useCallback(async () => {
         const draft = sentenceDraft;
         if (!draft) return;
         const translation = draft.translation.trim();
-        if (!textToSave || !translation) return;
+        if (!textToSave || !translation || refuseChinese()) return;
         const sequence = aiSeqRef.current;
         const ok = await saveSentence({
             sentence: textToSave,                  // 绝不 toLowerCase，保留大小写
@@ -609,10 +632,10 @@ function App() {
             resetAddForm();
             setActiveTab('saved'); // 保存成功后跳到「收藏」，直接看到刚存的句子，而非停在原词表 tab
         }
-    }, [sentenceDraft, textToSave, saveSentence, resetAddForm]);
+    }, [sentenceDraft, textToSave, refuseChinese, saveSentence, resetAddForm]);
 
     const handleAddWord = async () => {
-        if (!textToSave || !newWord.meaning.trim()) return;
+        if (!textToSave || !newWord.meaning.trim() || refuseChinese()) return;
 
         const sequence = aiSeqRef.current;
         const saved = await addWord({
@@ -839,9 +862,10 @@ function App() {
             etymology: `通过"${expansionData.sourceWord.word}"扩展学习 (${item.relationType})`,
             date: new Date().toLocaleDateString('sv-SE')
         }));
-        const saved = await addWords(selectedWords);
+        let kept = 0;
+        const saved = await addWords(selectedWords, { onKept: () => { kept++; } });
         if (!saved) return;
-        showToast(isOnline ? 'success' : 'info', isOnline ? '已保存所选词汇' : '所选词汇已保存到本机，联网后同步');
+        showToast(isOnline ? 'success' : 'info', `${isOnline ? '已保存所选词汇' : '所选词汇已保存到本机，联网后同步'}${kept ? `，其中 ${kept} 个生词本里已经有了，保留原来的内容` : ''}`);
 
         setShowExpansion(false);
         setExpansionData(null);
@@ -1004,7 +1028,7 @@ function App() {
 
             {editing && user && <EditDialog target={editing} words={words} sentences={savedSentences} apiKey={apiKey} isOnline={isOnline} onSave={saveEdits} onClose={() => setEditing(null)} />}
             {showSettings && user && <SettingsDialog onClose={() => setShowSettings(false)}>
-                <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); const [wordsLoaded, sentencesLoaded] = await Promise.all([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); return wordsLoaded === false || sentencesLoaded === false ? false : true; }} />
+                <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} pendingCount={pendingCount} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); const [wordsLoaded, sentencesLoaded] = await Promise.all([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); return wordsLoaded === true && sentencesLoaded === true; }} />
             </SettingsDialog>}
 
             {!inReview && <>

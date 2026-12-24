@@ -17,6 +17,7 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
     const undoTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
     const mounted = useRef(true); const controller = useRef<AbortController | null>(null);
     const localGeneration = useRef(0);
+    const latestRefresh = useRef<Promise<boolean | undefined> | null>(null);
     const readyOwner = useRef<string | undefined>(undefined);
     const callbacks = useRef({ onError, onLoadComplete }); callbacks.current = { onError, onLoadComplete };
     const values = view.owner === userId ? view.values : [];
@@ -33,8 +34,8 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
             readyOwner.current = userId; valuesRef.current = next; setView({ owner: userId, values: next, pendingIds }); setLoading(false);
         }
     }, [userId, kind, isCurrent]);
-    /** true 表示已经把云端的最新内容读到本机，false 表示没有读成；被更新的一次刷新取代时为 undefined。 */
-    const refreshFromServer = useCallback(async (): Promise<boolean | undefined> => {
+    /** 读取一次。被更新的一次刷新取代时为 undefined。 */
+    const load = useCallback(async (): Promise<boolean | undefined> => {
         if (!userId) return undefined;
         let saved = false;
         controller.current?.abort(); const active = new AbortController(); controller.current = active;
@@ -64,6 +65,12 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
         finally { if (valid()) { readyOwner.current = userId; setLoading(false); callbacks.current.onLoadComplete?.(); } }
         return saved;
     }, [userId, kind, isOnline, decode, isCurrent, loadLocal]);
+    /** true 表示已经把云端的最新内容读到本机，false 表示没有读成。被取代时以取代它的那一次为准；退出登录后没有结果，为 undefined。 */
+    const refreshFromServer = useCallback((): Promise<boolean | undefined> => {
+        const request: Promise<boolean | undefined> = load().then(done => done === undefined && latestRefresh.current !== request ? latestRefresh.current ?? undefined : done);
+        latestRefresh.current = request;
+        return request;
+    }, [load]);
     /** 撤销期限过后才发送删除；期间撤销只需取消本机请求，云端记录和复习进度不受影响。 */
     const sendAfterUndo = useCallback((operationId: string, onDeleted: () => void) => {
         if (!userId) return;

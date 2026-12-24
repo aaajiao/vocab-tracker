@@ -90,7 +90,7 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
                 if (isCurrent()) showToast?.(back ? 'success' : 'info', back ? '已恢复' : NOT_RESTORED); return true;
             }
             return save({ sentence: sentence.sentence, sentenceCn: sentence.sentence_cn, language: sentence.language, scene: sentence.scene,
-                sourceType: sentence.source_type, sourceWords: sentence.source_words, keywords: sentence.keywords, grammar: sentence.grammar }, '已恢复', sentence);
+                sourceType: sentence.source_type, sourceWords: sentence.source_words, keywords: sentence.keywords, grammar: sentence.grammar }, '已恢复，复习进度重新开始', sentence);
         } catch { if (isCurrent()) showToast?.('error', '恢复未完成，请重试。'); return false; }
     }, [userId, isCurrent, loadLocal, onPendingChange, save, showToast]);
     const isSentenceSaved = useCallback((sentence: string) => savedSentences.some(item => item.sentence === sentence), [savedSentences]);
