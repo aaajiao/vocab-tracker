@@ -9,6 +9,7 @@ import { STORAGE_KEYS } from '../constants';
 import { addPendingWord, getAllCachedWords, setCachedWords } from '../services/wordsCache';
 import { enqueueReviewEvent } from '../services/reviewEventQueue';
 import { discardMaterialOperation, getMaterialOperations } from '../services/materialQueue';
+import { claimMaterial, failMaterial } from '../services/materialStore';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('../services/learningApi', async original => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
@@ -114,6 +115,18 @@ describe('设置里的清理操作', () => {
         await act(async () => button('重新读取').click());
         await vi.waitFor(() => expect(host.textContent).toContain('已从云端重新读取。'));
         expect(host.textContent).not.toContain('没能从云端重新读取完整');
+        // 从别的按钮触发的读取成功了，提示也收掉；没读成的还留着
+        await setCachedWords([word], 'user-a'); await act(async () => { window.dispatchEvent(new Event('focus')); }); await ready(); synced.mockResolvedValueOnce(false);
+        await act(async () => button('清理已同步缓存').click()); await vi.waitFor(() => expect(host.textContent).toContain('没能从云端重新读取完整'));
+        const refuse = async () => {
+            await addPendingWord({ ...word, word: 'Baum', id: crypto.randomUUID() }, 'user-a');
+            for (const op of await getMaterialOperations('user-a')) await failMaterial((await claimMaterial('user-a', op.id)) ?? op, '无法保存', true);
+            await act(async () => { window.dispatchEvent(new Event('focus')); }); await vi.waitFor(() => expect(button('重试失败项目')).toBeDefined()); await ready();
+        };
+        await refuse(); synced.mockResolvedValueOnce(false); await act(async () => button('停止重试').click());
+        await ready(); expect(host.textContent).toContain('没能从云端重新读取完整');
+        await refuse(); await act(async () => button('重试失败项目').click());
+        await vi.waitFor(() => expect(host.textContent).not.toContain('没能从云端重新读取完整'));
     });
     it('待同步的数量包含还没发出的复习作答', async () => {
         await enqueueReviewEvent('user-b', { id: crypto.randomUUID(), word_id: 'word-a', grade: 'known', source: 'web', practiced_at: '2026-09-23T10:00:00.000Z', timezone: 'UTC' });

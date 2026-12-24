@@ -282,9 +282,10 @@ describe('改正输入里的笔误', () => {
         for (const text of ['Haus', 'What does 你好 mean?', 'Ich mag 你好.', '你好 means hello', '', '123']) expect(isChinese(text)).toBe(false);
         // 只看字面分不清的，不能拦着不让存
         for (const text of ['My name is 李明', 'I live in 上海浦东新区', 'Was bedeutet 加油？', 'google maps 导航', 'spill the beans 泄密', 'Guten Morgen, 王老师!', 'Danke, 小王!',
-            'Hallo 李明', 'Dear Mr. 王', 'Lieber Herr 陈!', 'Danke 你', '李小龙 was amazing', '北京大学 is a great university']) expect(isChinese(text)).toBe(false);
-        // 招呼词后面跟着一整句中文、名字后面只有品牌名的，还是中文
-        for (const text of ['Hello 这个词怎么用', 'Hallo Welt 是什么意思', '李小龙 Netflix', '李小龙 的 movie']) expect(isChinese(text)).toBe(true);
+            'Hallo 李明', 'Hi 小王', 'Good morning 张老师', 'Prost 李明!', 'Dear Mr. 王', 'Lieber Herr 陈!', '李小龙 was amazing', '北京大学 is a great university']) expect(isChinese(text)).toBe(false);
+        // 招呼词后面跟着的不是人名、开头不是人名、名字后面只有品牌名的，还是中文
+        for (const text of ['Hello 这个词怎么用', 'Hallo Welt 是什么意思', '李小龙 Netflix', '李小龙 的 movie', 'Hallo 大家', 'Hi 房东', 'Dear 面试官', 'Hi 你好吗', 'Bye 周末愉快', 'Bye 周末',
+            'Hallo 你好', 'Danke 谢谢', 'Frau 女人', 'Hi-Fi 音响', 'Hello Kitty 贴纸', '怎么用 google maps', '哪里买 bubble tea', '马上去 google maps']) expect(isChinese(text)).toBe(true);
         const fetch = answer({ inputType: 'sentence', language: 'en', corrected: 'I want to buy a T-shirt.', translation: '我想买一件T恤。', keywords: [], grammar: [] });
         expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toMatchObject({ corrected: 'I want to buy a T-shirt.' });
         const prompt = JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;

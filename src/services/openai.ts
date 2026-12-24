@@ -116,7 +116,12 @@ function readEtymology(data: Fields): string {
     return GARBLED.test(etymology) ? '' : etymology;
 }
 
-const SALUTATION = /^\P{L}*(?:hi|hello|hey|dear|thanks|thank you|sorry|bye|goodbye|welcome|happy birthday|good (?:morning|afternoon|evening|night)|mr|mrs|ms|miss|hallo|liebe[rs]?|danke|tschüss|ciao|moin|servus|willkommen|entschuldigung|guten? (?:morgen|tag|abend|nacht)|herr|frau)\b/iu;
+const SALUTATION = /^\P{L}*(?:hi|hello|hey|dear|thanks|thank you|sorry|bye|goodbye|welcome|congratulations|cheers|happy birthday|happy new year|merry christmas|good (?:morning|afternoon|evening|night)|mrs?|ms|miss|hallo|liebe[rs]?|danke|tschüss|ciao|moin|servus|prost|grüße|willkommen|entschuldigung|alles gute|frohe weihnachten|guten? (?:morgen|tag|abend|nacht)|herr|frau)(?![\p{L}'’-])/iu;
+const SURNAME = '[王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范石廖贾夏韦傅方邹孟熊秦邱江尹薛阎段雷侯龙陶黎贺顾毛郝龚邵钱严覃武戴莫孔向汤]';
+// 像人名的几个字：常见的姓，后面最多两个字（李明、王老师），或小王、老李。大家、同学、房东这些要翻译，不算。
+const NAME = `(?:[小老]?${SURNAME}|(?!谢谢|马上|马路|高兴|高级|高清|方便|方法|何时|何处|程序|周[末一二三四五六日])${SURNAME}\\p{Script=Han}{1,2}|(?:欧阳|司马|诸葛|上官|司徒|慕容)\\p{Script=Han}{0,2})`;
+const AFTER_GREETING = new RegExp(`^\\P{Script=Han}+${NAME}\\P{L}*$`, 'u');
+const AS_SUBJECT = new RegExp(`^\\P{L}*${NAME}\\s+\\P{Script=Han}+$`, 'u');
 /** 含有汉字：中文、中外夹杂，或外语里提到中文的人名地名。 */
 export const hasChinese = (value: string): boolean => /\p{Script=Han}/u.test(value);
 /**
@@ -129,12 +134,11 @@ export function isChinese(value: string): boolean {
     const foreign = value.match(/\p{Script=Latin}[\p{Script=Latin}\p{M}\d'’-]*/gu) ?? [];
     // 缩写和品牌名都带大写；有普通的小写词，又以外文开头或外文词不比汉字少，才可能是一句外语。
     const plain = foreign.some((word) => !/\p{Lu}/u.test(word));
-    // 「Guten Morgen, 王老师!」「Hallo 李明」：外文后面带一个称呼，用逗号隔开，或以招呼、称呼开头
+    // 「Guten Morgen, 王老师!」「Hallo 李明」：外文后面带一个称呼，用逗号隔开，或招呼后面是人名
     const greeting = /^\P{Script=Han}*\p{Script=Latin}\P{Script=Han}*[,，]\s*\p{Script=Han}{1,4}\P{L}*$/u.test(value)
-        || SALUTATION.test(value) && /^\P{Script=Han}+\p{Script=Han}{1,4}\P{L}*$/u.test(value);
-    // 「李小龙 was amazing」：开头是一个名字，后面全是外语
-    const subject = /^\P{L}*\p{Script=Han}{2,6}\s+\P{Script=Han}+$/u.test(value);
-    return !(greeting || plain && foreign.length > 1 && (subject || /^\P{L}*\p{Script=Latin}/u.test(value) || foreign.length >= han));
+        || SALUTATION.test(value) && AFTER_GREETING.test(value);
+    // 「李小龙 was amazing」：开头是人名，后面全是外语
+    return !(greeting || plain && foreign.length > 1 && (AS_SUBJECT.test(value) || /^\P{L}*\p{Script=Latin}/u.test(value) || foreign.length >= han));
 }
 /** 要保存的外语还是中文，或译了一半还夹着汉字。 */
 const untranslated = (result: string, input: string) => isChinese(result || input) || isChinese(input) && hasChinese(result);
@@ -281,9 +285,9 @@ const chineseInput = (input: string, target: string, chosen = false) => {
     const wanted = `the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text without any Chinese characters${target === 'de' ? ', a noun in the form used without an article ("Leuchtturm", "Weißes Haus", "Deutscher")' : ''}; "translation" holds the Chinese.`;
     const glossed = `English or German text with its Chinese translation beside it ("Haus 房子", "spill the beans 泄密")`;
     if (!isChinese(input)) return `The input mixes Chinese with English or German. Decide first what it is:
-(1) an English or German sentence or greeting that only mentions a Chinese name, place or word ("My name is 李明", "Hallo 李明", "I live in 上海", "What does 你好 mean?"): ordinary foreign text. Keep the Chinese part in it exactly as typed.
+(1) an English or German sentence or greeting that only mentions a Chinese name, place or word ("My name is 李明", "Hallo 李明", "I live in 上海", "What does 你好 mean?"): ordinary foreign text. Keep the Chinese part in it exactly as typed. A name is the name of one particular person, place or brand; an ordinary word for people or things ("大家", "同学们", "房东", "世界") is not a name, and a greeting to it or a Chinese sentence after a greeting is case (3).
 (2) ${glossed}: the input is just that foreign text, ${kept}.
-(3) a Chinese phrase or sentence with foreign names in it ("google maps 导航", "app store 打不开了"): ${wanted}\n`;
+(3) a Chinese phrase or sentence with foreign names in it ("google maps 导航", "app store 打不开了") or after a foreign greeting ("Hi, 房东", "Bye, 路上小心"; say the greeting too): ${wanted}\n`;
     // 没有外文字母就不会是「外语词加中文注释」，不必多说
     const note = /\p{Script=Latin}/u.test(input)
         ? ` Latin letters inside it (APP, PPT, WiFi, T恤, K歌, a brand) belong to the Chinese text: say the whole thing in ${name}. Only if the input is ${glossed}, the input is just that foreign text, ${kept}.` : '';

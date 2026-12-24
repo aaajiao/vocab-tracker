@@ -97,10 +97,11 @@ describe('联网删除与撤销', () => {
         await act(async () => root.render(<Probe owner={owner} online />));
         await act(async () => { expect(await words.restoreWord(value)).toBe(false); }); expect(showToast).toHaveBeenLastCalledWith('error', expect.any(String));
         await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(false); }); expect(showToast).toHaveBeenLastCalledWith('error', expect.any(String));
-        // 断网时撤销也一样
+        // 断网时撤销也一样；撤销提示拿着的是断网前的函数
+        const { restoreWord } = words, { restoreSentence } = sentences;
         await act(async () => root.render(<Probe owner={owner} online={false} />));
-        await act(async () => { expect(await words.restoreWord(value)).toBe(true); }); expect(showToast).toHaveBeenLastCalledWith('info', expect.stringContaining('请到设置里处理'));
-        await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(true); }); expect(showToast).toHaveBeenLastCalledWith('info', expect.stringContaining('请到设置里处理'));
+        await act(async () => { expect(await restoreWord(value)).toBe(true); }); expect(showToast).toHaveBeenLastCalledWith('info', expect.stringContaining('请到设置里处理'));
+        await act(async () => { expect(await restoreSentence(kept)).toBe(true); }); expect(showToast).toHaveBeenLastCalledWith('info', expect.stringContaining('请到设置里处理'));
     });
     it('删除后马上按改好的大小写加回：按新写法保存', async () => {
         const owner = crypto.randomUUID(), value = { ...existingWord(), word: 'haus' }; cloud.words = [value]; await setCachedWords([value], owner); await render(owner);

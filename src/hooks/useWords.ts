@@ -20,6 +20,8 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
     const { values: words, valuesRef, pendingIds: pendingWordIds, loading, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<Word>({ userId, isOnline, kind: 'word', decode: wordFromApi, onLoadComplete, onError: message => showToast?.('error', message) });
     const [busy, setBusy] = useState<{ owner?: string; count: number }>({ owner: userId, count: 0 });
     const intents = useRef(new Map<string, string>());
+    // 撤销提示拿着删除那一刻的函数，期间可能已经断网，要看现在的网络状态
+    const online = useRef(isOnline); online.current = isOnline;
     const today = useToday();
     const pendingNotice = () => { if (isCurrent()) onPendingChange?.(); };
     const save = useCallback(async (input: NewWord, options: SaveOptions & { restoreId?: string; dependency?: string } = {}): Promise<boolean> => {
@@ -71,7 +73,7 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             await loadLocal(); onPendingChange?.();
             // 云端不肯删的，要用户处理后才会同步，不能说会自动同步
             const refused = async () => Boolean(dependency && (await materialOperation(userId, dependency))?.status === 'failed');
-            if (!isOnline) {
+            if (!online.current) {
                 if (!options.silent) showToast?.('info', !options.restoreId ? '已保存到本机，联网后同步' : await refused() ? '已恢复到本机。之前的删除没有成功，请到设置里处理' : '已恢复到本机，联网后同步');
                 intents.current.delete(fingerprint); return true;
             }
@@ -91,7 +93,7 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
         } catch { if (isCurrent()) showToast?.('error', '保存未完成，草稿已保留，请重试或检查本机存储。'); return false; }
         // 中途退出登录也要归还计数，否则同一账号重新登录后表单会一直停在“保存中”。
         finally { setBusy(old => old.owner === userId ? { ...old, count: Math.max(0, old.count - 1) } : old); }
-    }, [userId, isCurrent, isOnline, loadLocal, showToast, onPendingChange]);
+    }, [userId, isCurrent, loadLocal, showToast, onPendingChange]);
     const addWord = useCallback((word: NewWord, options?: SaveOptions) => save(word, options), [save]);
     const addWords = useCallback(async (items: NewWord[], options: SaveOptions = {}): Promise<boolean> => {
         if (!userId || !isCurrent() || !items.length) return false;
@@ -142,10 +144,10 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             await enqueueMaterial({ id: requestId, user_id: userId, kind: 'word', action: 'update', record_id: id, record: { ...word, example, exampleCn }, body: { example, example_cn: exampleCn }, depends_on: addition?.id });
             if (!isCurrent()) return false;
             await loadLocal(); pendingNotice();
-            if (isOnline) { await retryMaterialOperation(userId, requestId); await syncMaterialOperations(userId); if (!isCurrent()) return false; await loadLocal(); pendingNotice(); if (!await materialConfirmed(userId, requestId)) { showToast?.('error', '例句尚未同步，已保留更新供重试。'); return false; } }
+            if (online.current) { await retryMaterialOperation(userId, requestId); await syncMaterialOperations(userId); if (!isCurrent()) return false; await loadLocal(); pendingNotice(); if (!await materialConfirmed(userId, requestId)) { showToast?.('error', '例句尚未同步，已保留更新供重试。'); return false; } }
             intents.current.delete(fingerprint); return true;
         } catch { if (isCurrent()) showToast?.('error', '更新例句失败，请重试。'); return false; }
-    }, [userId, isCurrent, isOnline, loadLocal, onPendingChange, showToast]);
+    }, [userId, isCurrent, loadLocal, onPendingChange, showToast]);
     const getFilteredWords = useCallback((activeTab: string, searchQuery: string, todayFilter: boolean) => {
         // 与收藏句搜索一致：忽略首尾空白（手机输入法常自动补空格）与大小写。
         const query = searchQuery.trim().toLowerCase();

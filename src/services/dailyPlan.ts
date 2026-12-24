@@ -13,7 +13,7 @@ const DAILY_FRESH = 3;
 const TRIAGE_PRACTICE = 3;
 const TRIAGE_SENTENCES = 1;
 const TRIAGE_FRESH = 30;
-/** 积压的旧词少到连同练习凑不出平时一份的题数时，就并入平时的一份。两边题数在这里正好接上，换设备后认错了也只差几题。 */
+/** 积压的旧词少到连同练习凑不出平时一份的题数时，就并入平时的一份。摸底的一份也至少有平时那么多题，两边在这里正好接上，换设备后认错了也只差几题。 */
 const TRIAGE_MIN_BACKLOG = DAILY_SIZE - TRIAGE_PRACTICE;
 /** 只有这个时间以前存的词算积压。之后存的词由平时每份里的几个新词消化，不会重新进入摸底。 */
 export const TRIAGE_BACKLOG_BEFORE = Date.UTC(2027, 0, 1);
@@ -150,7 +150,14 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
 
     const isLong = ({ item }: Candidate) => item.kind === 'sentence' && item.sentence.sentence.trim().split(/\s+/).length > SHORT_SENTENCE_WORDS ? 1 : 0;
     fresh.sort(newestFirst);
-    const oldFresh = fresh.filter(({ createdAt }) => createdAt < TRIAGE_BACKLOG_BEFORE);
+    // 今天还能问的旧词。同一句原文里的一天只出一个，其余的不算。
+    const oldTexts = new Set<string>();
+    const oldFresh = fresh.filter(({ item, createdAt }) => {
+        const text = textOf(contentOf(item));
+        if (createdAt >= TRIAGE_BACKLOG_BEFORE || texts.has(text) || oldTexts.has(text)) return false;
+        if (text) oldTexts.add(text);
+        return true;
+    });
     shaky.sort(byDue); solid.sort(byDue); dueSentences.sort(byDue); ahead.sort(byDue);
     newSentences.sort((a, b) => isLong(a) - isLong(b) || newestFirst(a, b));
     // 刚忘的趁热先练（昨天的最先）；同时留一个位置给忘了最久的，免得它们一直排不上。
@@ -182,7 +189,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     // 过到旧词时练习还没做满，之后又做了练习、或还有到期的词：前面是昨晚那一份过了零点接着答的，不算今天的练习。
     const practisedFirst = practisedAt.filter((at) => at < firstKnown).length;
     const carriedOver = firstKnown < Infinity && practisedFirst + leading.length < TRIAGE_PRACTICE
-        && (practiceDone > practisedFirst || missed.length + shaky.length + solid.length > 0);
+        && (practiceDone > practisedFirst || missed.length + shaky.length + solid.length + dueSentences.length + newSentences.length > 0);
     const missedPractice = carriedOver ? [] : leading.slice(0, Math.max(0, TRIAGE_PRACTICE - practiceDone));
     // 本机没有记下模式（换了设备）又分不清时，看已经做了几道练习：摸底只有三道，超过就是平时的一份。
     // 旧词只剩几个的那一两天，连着忘了几道再换设备，仍可能认错，只差几题。
@@ -191,7 +198,9 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const mode = startedMode ?? (triageDay ? 'triage' : 'steady');
     const past = extra ? { sentences: 0, words: 0, fresh: 0 } : done;
     let sentenceSlots: number, freshSlots: number, wordSlots: number;
-    if (mode === 'triage') {
+    // 再来一份时旧词已经过完的，按平时的一份来
+    const triaging = mode === 'triage' && (!extra || oldFresh.length >= TRIAGE_MIN_BACKLOG);
+    if (triaging) {
         const missedToday = extra ? 0 : missedPractice.length;
         // 在 Codex 里多练的不占旧词的名额。
         const answered = Math.min(past.sentences + past.words + missedToday, TRIAGE_PRACTICE);
@@ -199,8 +208,8 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         const practiceSlots = Math.min(left, TRIAGE_PRACTICE - answered);
         sentenceSlots = Math.min(practiceSlots, Math.max(0, TRIAGE_SENTENCES - past.sentences));
         wordSlots = practiceSlots - sentenceSlots;
-        // 剩下的旧词不到 30 个时，这一份只过旧词，过完就结束；之后存的词从第二天起按平时的一份来。
-        freshSlots = extra ? left - practiceSlots : Math.min(left - practiceSlots, oldFresh.length);
+        // 剩下的旧词不到 30 个时，这一份只过旧词；之后存的词从第二天起按平时的一份来。
+        freshSlots = Math.min(left - practiceSlots, oldFresh.length);
     } else {
         const left = Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh);
         sentenceSlots = Math.min(left, Math.max(0, DAILY_SENTENCES - past.sentences));
@@ -209,13 +218,13 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     }
 
     // 到期的句子和没问过的句子轮流来；一天只有一句时按日期轮换。
-    const sentenceTurn = mode === 'triage' ? dayNumber : past.sentences;
+    const sentenceTurn = triaging ? dayNumber : past.sentences;
     const nextSentence = (index: number) => (sentenceTurn + index) % 2 === 0
         ? take(dueSentences) || take(newSentences) : take(newSentences) || take(dueSentences);
     const learning = [recentMisses, shaky, oldMisses, shaky];
     // 平时每份的第一个词是已经记牢的，其余都给还在学的。
-    const solidSlot = mode === 'steady' && past.words === 0;
-    let turn = Math.max(0, past.words - (mode === 'steady' ? 1 : 0));
+    const solidSlot = !triaging && past.words === 0;
+    let turn = Math.max(0, past.words - (!triaging ? 1 : 0));
     const nextLearning = () => {
         for (let step = 0; step < learning.length; step++) {
             const item = take(learning[(turn + step) % learning.length]);
@@ -227,20 +236,25 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     // 新词从最近存的开始；平时每份留最后一个位置给存得最久的，免得它们一直排不上。
     const oldestFresh = fresh.slice().reverse();
     // 摸底按剩下的比例取两种语言：固定 6:4 会让德语先过完，最后几天只剩英语。
-    const triagePool = !extra && freshSlots === oldFresh.length ? oldFresh : fresh;
+    const onlyOld = triaging && freshSlots === oldFresh.length;
+    const triagePool = onlyOld ? oldFresh : fresh;
     const germanShare = triagePool.filter(({ language }) => language === 'de').length / Math.max(1, triagePool.length);
     const triageLanguage = (index: number) => Math.round((index + 1) * germanShare) > Math.round(index * germanShare) ? 'de' : 'en';
-    const triage = takeMany(freshSlots, (index) => mode === 'triage'
+    const triage = takeMany(freshSlots, (index) => triaging
         ? take(triagePool, triageLanguage(index))
         : take(past.fresh + index === DAILY_FRESH - 1 ? oldestFresh : fresh));
-    if (mode === 'steady') wordSlots += freshSlots - triage.length;
+    // 摸底的一份凑不到平时的题数时，多练几题补足。
+    if (!triaging) wordSlots += freshSlots - triage.length;
+    else wordSlots += Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh - sentenceSlots - wordSlots - triage.length);
     const pickedWords = takeMany(wordSlots + sentenceSlots - pickedSentences.length,
         (index) => (index === 0 && solidSlot ? take(solid) : undefined) || nextLearning() || take(solid));
     const missing = wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length;
     pickedSentences.push(...takeMany(missing, (index) => nextSentence(sentenceSlots + index)));
-    // 练习内容不够时用没问过的词补足，一份的总数不变。
-    triage.push(...takeMany(wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length,
-        (index) => mode === 'triage' ? take(triagePool, triageLanguage(freshSlots + index)) : take(fresh)));
+    // 练习内容不够时用没问过的词补足，一份的总数不变。旧词快过完时只补到平时的题数。
+    const picked = pickedSentences.length + pickedWords.length;
+    const floor = Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh - picked - triage.length);
+    triage.push(...takeMany(Math.min(wordSlots + sentenceSlots - picked, onlyOld ? floor : Infinity),
+        (index) => take(fresh, triaging ? triageLanguage(freshSlots + index) : undefined)));
 
     // 句子夹在单词中间，不连着出。
     const practice = pickedWords;

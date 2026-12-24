@@ -128,6 +128,37 @@ describe('摸底期间的一份', () => {
         expect([31, 30, 29, 20, 19, 8, 7, 6, 5].map(size)).toEqual([['triage', 33], ['triage', 33], ['triage', 32], ['triage', 23], ['triage', 22], ['triage', 11], ['triage', 10], ['steady', 10], ['steady', 10]]);
     });
 
+    it('旧词共用例句、或没有到期的练习时，最后几天的一份也不会少于平时的题数', () => {
+        const old = backlog(12), recent = many(12, (i) => word(`new-${i}`)), learned = many(10, (i) => word(`p-${i}`));
+        const states = [...old.states, ...recent.map(({ id }) => state(id))];
+        const idle = plan({ words: [...old.words.slice(0, 7), ...recent], states });
+        expect([idle.mode, all(idle).length]).toEqual(['triage', DAILY_SIZE]);
+        // 12 个旧词来自两句话：每句一天只出一个，其余多练几题
+        const words = [...old.words.map((entry, i) => ({ ...entry, example: `Satz ${i % 2}.` })), ...recent, ...learned];
+        const shared = plan({ words, states: [...states, ...learned.map(({ id }) => missed(id, '2027-03-09'))] });
+        expect([shared.practice.length, shared.triage.length]).toEqual([DAILY_SIZE - 2, 2]);
+        const bare = plan({ words, states: [...states, ...learned.map(({ id }) => solid(id, '2027-04-01'))] });
+        expect([bare.practice.length, bare.triage.length]).toEqual([0, DAILY_SIZE]);
+    });
+
+    it('旧词过完后再来一份，是平时的份量', () => {
+        const old = backlog(15), recent = many(40, (i) => word(`new-${i}`));
+        const answered = old.states.map((entry) => applyGrade(entry, 'known', TODAY, at(TODAY)));
+        const input = { words: [...old.words, ...recent], states: [...answered, ...recent.map(({ id }) => state(id))], mode: 'triage' as const };
+        expect(all(plan({ ...input, extra: true }))).toHaveLength(DAILY_SIZE);
+        expect(plan({ ...input, words: [...backlog(60).words, ...recent], states: [...answered, ...backlog(60).states.slice(15), ...input.states.slice(15)], extra: true }).triage).toHaveLength(33);
+    });
+
+    it('昨晚的一份过了零点，今天只有整句到期：答完一句就少一题', () => {
+        const old = backlog(24), sentences = many(6, (i) => sentence(`s-${i}`));
+        const states = new Map([...old.states.map((entry, i) => i < 4 ? applyGrade(entry, i ? 'known' : 'forgot', TODAY, at(TODAY, `00:0${i}`)) : entry), ...sentences.map(({ id }) => state(id))].map((entry) => [entry.wordId, entry]));
+        const now = () => plan({ words: old.words, sentences, states: [...states.values()], mode: 'triage' });
+        for (let left = all(now()).length, minute = 10; left > 0; minute++) {
+            const id = itemId(all(now())[0]); states.set(id, applyGrade(states.get(id)!, 'known', TODAY, at(TODAY, `10:${minute}`)));
+            expect(all(now())).toHaveLength(--left);
+        }
+    });
+
     it('上线后存的词再多也不会重新进入摸底', () => {
         const words = many(80, (i) => word(`new-${i}`));
         expect(plan({ words, states: words.map(({ id }) => state(id)) }).mode).toBe('steady');
