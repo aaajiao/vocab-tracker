@@ -72,7 +72,7 @@ brew install supabase/tap/supabase
 4. 升级 v1.10.0 时，先应用 `supabase/migrations/20260923173917_mixed_practice_and_word_writes.sql`，再部署新 API 和网页，最后重新执行 `bun run codex:install`。该迁移兼容已有会话与令牌，不自动扩充旧令牌权限；旧连接要保存新词时，在设置里点击「允许保存新词」。
 5. 升级网页词句可靠性修复时，先应用 `supabase/migrations/20260923181745_browser_material_reliability.sql`，再部署网页与 API。新增句子收据并保留分析字段、来源和创建时间。删除和例句编辑接口仅供网页登录使用，不扩大个人连接的新增权限。
 6. 应用 `supabase/migrations/20261224082905_rls_initplan_and_index_cleanup.sql`，让权限策略每条语句只计算一次登录用户，并删除没有实际收益的句子语言索引。访问规则不变，与新旧网页都兼容，不需要配合部署。
-7. 应用 `supabase/migrations/20261224120000_sentence_review_events.sql`，新增整句作答记录表，仅服务端可读和追加。与旧网页兼容；表建好之前新网页只练单词，整句不出题。回滚时重新部署旧版本即可，保留这张表和其中的记录。
+7. 应用 `supabase/migrations/20261224125801_sentence_review_events.sql`，新增整句作答记录表，仅服务端可读和追加。与旧网页兼容；表建好之前新网页只练单词，整句不出题。回滚时重新部署旧版本即可，保留这张表和其中的记录。
 
 新项目直接执行最终 `schema.sql`。回滚到旧版网页前，必须评估其直接写复习状态的权限要求，不能静默撤掉事件保护。
 
