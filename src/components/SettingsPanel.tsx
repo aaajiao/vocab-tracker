@@ -25,6 +25,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
     const [exported, setExported] = useState(false);
+    const [incomplete, setIncomplete] = useState(false);
     const mounted = useRef(false);
     const lock = useRef(false);
     const refresh = useCallback(async () => {
@@ -67,6 +68,17 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
         localStorage.removeItem(STORAGE_KEYS.API_KEY);
         localStorage.setItem(STORAGE_KEYS.API_KEY_DELETED, 'true');
     };
+    // 不论从哪个按钮触发，只要读完整了，就不必再提示
+    const sync = async () => {
+        const complete = Boolean(await onSyncRequested?.());
+        if (complete && mounted.current) setIncomplete(false);
+        return complete;
+    };
+    const reload = async (done: string) => {
+        const complete = await sync();
+        if (!mounted.current) return;
+        if (complete) setMessage(done); else setIncomplete(true);
+    };
     const clearData = () => run(async () => {
         if (!navigator.onLine) { setMessage('离线时不能清理：清理后需要联网重新下载，才能继续查看。'); return; }
         if (!confirm('清理当前账号已经同步的本机缓存？云端数据和所有待同步操作都会保留。')) return;
@@ -75,10 +87,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
         catch { if (mounted.current) setError('现在连不上云端，没有清理。请稍后再试。'); return; }
         await Promise.all([clearWordsCache(userId), clearSentencesCache(userId), clearNewSentences(userId)]);
         // 清理后立即重新下载，避免词表看起来像被清空
-        const reloaded = await onSyncRequested?.();
-        if (!mounted.current) return;
-        if (!reloaded) setError('缓存已经清理，但没能从云端重新读取完整。云端的内容没有变，请稍后刷新页面。');
-        else setMessage('已清理当前账号的已同步缓存，并从云端重新读取。');
+        await reload('已清理当前账号的已同步缓存，并从云端重新读取。');
     });
     const size = audioStats ? audioStats.totalSize < 1024 * 1024 ? `${(audioStats.totalSize / 1024).toFixed(1)} KB` : `${(audioStats.totalSize / (1024 * 1024)).toFixed(1)} MB` : '';
 
@@ -97,6 +106,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
         <section className="pt-4 border-t border-slate-200 dark:border-slate-700 space-y-3">
             <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">本机数据与同步</h3>
             {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+            {incomplete && !error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">缓存已经清理，但没能从云端重新读取完整。云端的内容没有变。<button type="button" disabled={busy} className="ml-1 underline disabled:opacity-50" onClick={() => void run(() => reload('已从云端重新读取。'))}>重新读取</button></p>}
             {message && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">{message}</p>}
             <dl className="space-y-2 text-sm text-slate-600 dark:text-slate-400">
                 <div className="flex justify-between"><dt>词汇缓存</dt><dd>{wordStats?.count ?? '…'} 个</dd></div>
@@ -106,10 +116,10 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
             </dl>
             {!!syncStatus?.failed && <div className="space-y-2">
                 <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">部分操作需要处理，内容保存在本机。可以重试，或下载备份后停止重试。</p>
-                <button type="button" disabled={busy} className={actionClass} onClick={() => void run(async () => { await retryFailedMaterialOperations(userId); await onSyncRequested?.(); })}>重试失败项目</button>
+                <button type="button" disabled={busy} className={actionClass} onClick={() => void run(async () => { await retryFailedMaterialOperations(userId); await sync(); })}>重试失败项目</button>
                 <ul className="space-y-2">{operations.filter((item) => item.status === 'failed').map((item) => <li key={item.id} className="text-xs text-slate-600 dark:text-slate-400 flex items-start justify-between gap-3">
                     <span className="min-w-0 break-words">{item.kind === 'word' ? '单词' : '句子'} · {{ add: '新增', delete: '删除', update: '更新' }[item.action]}{item.error ? `：${item.error}` : ''}</span>
-                    <button type="button" disabled={busy} className="shrink-0 text-red-600 dark:text-red-400 underline" onClick={() => { if (confirm('停止重试这条操作？已发送的请求可能已经保存到云端，不会被撤回。建议先下载备份。')) void run(async () => { await discardMaterialOperation(userId, item.id); await onSyncRequested?.(); }); }}>停止重试</button>
+                    <button type="button" disabled={busy} className="shrink-0 text-red-600 dark:text-red-400 underline" onClick={() => { if (confirm('停止重试这条操作？已发送的请求可能已经保存到云端，不会被撤回。建议先下载备份。')) void run(async () => { await discardMaterialOperation(userId, item.id); await sync(); }); }}>停止重试</button>
                 </li>)}</ul>
             </div>}
             {!!syncStatus?.legacy && <div className="space-y-2 text-xs text-amber-700 dark:text-amber-400">

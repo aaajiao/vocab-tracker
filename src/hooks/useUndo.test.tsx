@@ -23,6 +23,14 @@ it('keeps a failed restore available and clears only after confirmed success', a
     expect(current.deletedItem).toBeNull();
 });
 
+it('在别处恢复了的，提示自己收掉；刚删除时列表还没更新，不能误收', async () => {
+    await act(async () => current.markDeleted({ id: 'one', type: 'word', label: 'Haus', restore: async () => true }));
+    const item = current.deletedItem!;
+    await act(async () => current.noteListed(item, true)); expect(current.deletedItem).toBe(item);
+    await act(async () => current.noteListed(item, false)); expect(current.deletedItem).toBe(item);
+    await act(async () => current.noteListed(item, true)); expect(current.deletedItem).toBeNull();
+});
+
 it('does not erase a newer undo action when an earlier restore completes late', async () => {
     let resolve!: (value: boolean) => void;
     const pending = new Promise<boolean>((done) => { resolve = done; });

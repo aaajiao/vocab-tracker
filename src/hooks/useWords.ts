@@ -20,6 +20,8 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
     const { values: words, valuesRef, pendingIds: pendingWordIds, loading, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<Word>({ userId, isOnline, kind: 'word', decode: wordFromApi, onLoadComplete, onError: message => showToast?.('error', message) });
     const [busy, setBusy] = useState<{ owner?: string; count: number }>({ owner: userId, count: 0 });
     const intents = useRef(new Map<string, string>());
+    // 撤销提示拿着删除那一刻的函数，期间可能已经断网，要看现在的网络状态
+    const online = useRef(isOnline); online.current = isOnline;
     const today = useToday();
     const pendingNotice = () => { if (isCurrent()) onPendingChange?.(); };
     const save = useCallback(async (input: NewWord, options: SaveOptions & { restoreId?: string; dependency?: string } = {}): Promise<boolean> => {
@@ -69,13 +71,18 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             } else await addPendingWord(word, userId);
             if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
-            if (!isOnline) { if (!options.silent) showToast?.('info', '已保存到本机，联网后同步'); intents.current.delete(fingerprint); return true; }
+            // 云端不肯删的，要用户处理后才会同步，不能说会自动同步
+            const refused = async () => Boolean(dependency && (await materialOperation(userId, dependency))?.status === 'failed');
+            if (!(options.restoreId ? online.current : isOnline)) {
+                if (!options.silent) showToast?.('info', !options.restoreId ? '已保存到本机，联网后同步' : await refused() ? '已恢复到本机。之前的删除没有成功，请到设置里处理' : '已恢复到本机，联网后同步');
+                intents.current.delete(fingerprint); return true;
+            }
             await retryMaterialOperation(userId, id);
             const result = await syncMaterialOperations(userId); if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
             const saved = await confirmedRecordId(userId, id);
-            // 撤销时连不上网：已经放回本机并排队，撤销就算完成了。云端不肯删的，要用户处理后才会同步，不能这么说
-            if (!saved && options.restoreId && (await materialOperation(userId, id))?.status === 'pending' && !(dependency && (await materialOperation(userId, dependency))?.status === 'failed')) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
+            // 撤销时连不上网：已经放回本机并排队，撤销就算完成了
+            if (!saved && options.restoreId && (await materialOperation(userId, id))?.status === 'pending' && !await refused()) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
             if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，已保留草稿和待同步请求，可重试。'); return false; }
             intents.current.delete(fingerprint);
             // 另一台设备已经加过同一个词：云端保留原来那一条，不能说成这次的内容已保存。

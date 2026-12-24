@@ -12,6 +12,8 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
     const { values: savedSentences, valuesRef, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<SavedSentence>({ userId, isOnline, kind: 'sentence', decode: sentenceFromApi, onError: message => showToast?.('error', message) });
     const [saving, setSaving] = useState<{ owner?: string; id: string | null }>({ owner: userId, id: null });
     const intents = useRef(new Map<string, SavedSentence>());
+    // 撤销提示拿着删除那一刻的函数，期间可能已经断网，要看现在的网络状态
+    const online = useRef(isOnline); online.current = isOnline;
     const save = useCallback(async (input: SentenceInput, message = '已收藏', restored?: SavedSentence): Promise<boolean> => {
         if (!userId || !isCurrent()) return false;
         const fingerprint = `${userId}:${restored ? `restore:${restored.id}` : JSON.stringify(input)}`;
@@ -51,12 +53,17 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             else await addPendingSentence(sentence, userId);
             if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
-            if (!isOnline) { showToast?.('info', '已保存到本机，联网后同步'); intents.current.delete(fingerprint); return true; }
+            // 云端不肯删的，要用户处理后才会同步，不能说会自动同步
+            const refused = async () => Boolean(deletion && (await materialOperation(userId, deletion.id))?.status === 'failed');
+            if (!(restored ? online.current : isOnline)) {
+                showToast?.('info', !restored ? '已保存到本机，联网后同步' : await refused() ? '已恢复到本机。之前的删除没有成功，请到设置里处理' : '已恢复到本机，联网后同步');
+                intents.current.delete(fingerprint); return true;
+            }
             await retryMaterialOperation(userId, sentence.id);
             const result = await syncMaterialOperations(userId); if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
             const saved = await confirmedRecordId(userId, sentence.id);
-            if (!saved && restored && (await materialOperation(userId, sentence.id))?.status === 'pending' && !(deletion && (await materialOperation(userId, deletion.id))?.status === 'failed')) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
+            if (!saved && restored && (await materialOperation(userId, sentence.id))?.status === 'pending' && !await refused()) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
             if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，草稿和原请求已保留，可重试。'); return false; }
             intents.current.delete(fingerprint);
             // 另一台设备已经收藏过同一句：云端保留原来那一条。

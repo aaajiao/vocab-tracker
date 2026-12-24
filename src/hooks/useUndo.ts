@@ -22,7 +22,13 @@ export function useUndo() {
         finally { restoringRef.current = false; }
     }, [deletedItem]);
     const dismiss = useCallback(() => setDeletedItem(null), []);
-    return { deletedItem, markDeleted, handleUndo, dismiss };
+    // 在设置里停止了那次删除，这一条会自己回到列表，提示就该收掉。刚删除时列表可能还没更新，要先看到它消失过。
+    const goneRef = useRef<DeletedItem | null>(null);
+    const noteListed = useCallback((item: DeletedItem, listed: boolean) => {
+        if (!listed) goneRef.current = item;
+        else if (goneRef.current === item) setDeletedItem((current) => current === item ? null : current);
+    }, []);
+    return { deletedItem, markDeleted, handleUndo, dismiss, noteListed };
 }
 
 export default useUndo;
