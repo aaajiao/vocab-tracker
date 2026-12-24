@@ -87,31 +87,37 @@ function readCorrection(corrected: string, input: string): { corrected?: string 
     return corrected && comparable(corrected) !== comparable(input) ? { corrected } : {};
 }
 
-// 德语单词的首字母大小写由词性决定：名词大写，其余小写。模型常常照抄手机键盘自动加上的大写。
+// 首字母大小写：德语由词性决定，英语看例句。模型常常照抄用户的小写，或手机键盘自动加上的大写。
+// 只处理形状普通的单词：EU-weit、pH-Wert、x-Achse 这类自有写法，以及敬称 Sie、Ihnen 和 Berliner 这类地名形容词，都以模型给的为准。
 function readWord(data: Fields, language: 'en' | 'de' | null): string {
     const word = text(data.word), partOfSpeech = text(data.partOfSpeech).toLowerCase();
-    if (language !== 'de' || /\s/.test(word)) return word;
-    if (/^(proper )?noun/.test(partOfSpeech)) return word.charAt(0).toUpperCase() + word.slice(1);
-    return /^(verb|adjective|adverb|participle|conjunction|preposition|pronoun|particle|interjection)/.test(partOfSpeech)
-        ? word.charAt(0).toLowerCase() + word.slice(1) : word;
+    if (language !== 'de') {
+        // 英语看模型自己的例句：句子里写成小写，说明开头的大写是键盘加的；Monday、French 在例句里仍是大写
+        const lower = word.toLowerCase();
+        return /^\p{Lu}\p{Ll}+$/u.test(word) && text(data.example).split(/[^\p{L}]+/u).includes(lower) ? lower : word;
+    }
+    if (/^(proper )?noun/.test(partOfSpeech) && /^\p{Ll}{2,}$/u.test(word)) return word.charAt(0).toUpperCase() + word.slice(1);
+    const lowercase = /^(verb|adverb|conjunction|preposition|particle)/.test(partOfSpeech) || /^(adjective|participle)/.test(partOfSpeech) && !/er$/.test(word);
+    return lowercase && /^\p{Lu}\p{Ll}+$/u.test(word) ? word.charAt(0).toLowerCase() + word.slice(1) : word;
 }
 
 // 德语名词的释义以「der Bahnhof; 」开头。只在提示词里要求时，模型常常漏掉冠词，所以单独取出来再拼上。
-function readMeaning(data: Fields, word: string, language: 'en' | 'de' | null): string {
-    const translation = text(data.translation), article = text(data.article).toLowerCase();
-    if (!translation || language !== 'de' || !/^(der|die|das)$/.test(article) || !/^[A-ZÄÖÜ]\S*$/.test(word)) return translation;
-    return translation.includes(`${article} ${word}`) ? translation : `${article} ${word}; ${translation}`;
+// 取的是词典里的整个写法，不是把冠词贴到输入的词形上：Angestellter 要写成 der Angestellte，Kindern 要写成 die Kinder。
+function readMeaning(data: Fields, language: 'en' | 'de' | null): string {
+    const translation = text(data.translation), noun = text(data.nounWithArticle);
+    if (!translation || language !== 'de' || !/^(der|die|das)(\/(der|die|das))* \p{L}/u.test(noun) || translation.includes(noun)) return translation;
+    return `${noun}; ${translation}`;
 }
 
-// 偶尔会混进别的文字（如“ удерж住”）。这样的词源没法读，宁可不要。希腊字母留着，来源里可能用到。
-const FOREIGN_SCRIPT = /[^\p{Script=Han}\p{Script=Latin}\p{Script=Greek}\p{Script=Common}\p{Script=Inherited}]/u;
+// 偶尔会把一半中文写成别的文字（如“ удерж住”），没法读，整条不要。来源语言的原词（спутник、カラオケ）不受影响。
+const GARBLED = /[^\p{Script=Han}\p{Script=Latin}\p{Script=Greek}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Common}\p{Script=Inherited}]\p{Script=Han}/u;
 function readEtymology(data: Fields): string {
     const etymology = text(data.etymology);
-    return FOREIGN_SCRIPT.test(etymology) ? '' : etymology;
+    return GARBLED.test(etymology) ? '' : etymology;
 }
 
 function readContent(data: Fields, input: string, language: 'en' | 'de' | null): AIContent | null {
-    const word = readWord(data, language), translation = readMeaning(data, word, language);
+    const word = readWord(data, language), translation = readMeaning(data, language);
     if (!translation) return null;
     return {
         ...readCorrection(word, input), translation, example: text(data.example), exampleCn: text(data.exampleCn),
@@ -219,9 +225,9 @@ async function callOpenAI<T>(
 
 // 单词的整理规则，两个入口（自动识别、手动选单词）共用，避免各写一套后互相走样。
 // 词源和语法点宁缺毋滥：旧提示词要求每条都写，模型拿不准时只能编（词库里约五分之一的词源因此写错）。
-const WORD_RULES = `- word: the input with ONLY its mistakes corrected: spelling, capitalisation, missing umlauts or ß, and in a phrase also wrong word forms. German nouns start with a capital letter; other German words do not, even if they were typed with one ("Wichtig" → "wichtig", "guten appetit" → "guten Appetit"). English words are lowercase except proper names and words derived from them ("Monday", "French"). Otherwise keep the words, their form and their order as typed: do not add an article, do not turn an inflected form into the dictionary form, do not complete or shorten a phrase. If the input is already an existing, correctly written word or phrase, copy it unchanged, even if it is rare or colloquial.
+const WORD_RULES = `- word: the input with ONLY its mistakes corrected: spelling, capitalisation, missing umlauts or ß, and in a phrase also wrong word forms. German nouns start with a capital letter; other German words do not, even if they were typed with one ("Wichtig" → "wichtig", "guten appetit" → "guten Appetit"), except the polite forms Sie, Ihnen, Ihr and words such as "Berliner". English words are lowercase except proper names and words derived from them ("Monday", "French"). Otherwise keep the words, their form and their order as typed: do not add an article, do not turn an inflected form into the dictionary form, do not complete or shorten a phrase. If the input is already an existing, correctly written word or phrase, copy it unchanged, even if it is rare or colloquial.
 - partOfSpeech: the word class of this word as typed; "phrase" for more than one word.
-- article: for a German noun its nominative article, der, die or das (die for a plural form); otherwise "".
+- nounWithArticle: for a German noun or noun phrase, its dictionary form with the nominative article, exactly as a dictionary would print it: "der Bahnhof", "die Eltern", "die Erste Hilfe"; for an inflected or adjectival noun the correct basic form ("Kindern" → "die Kinder", "Angestellter" → "der Angestellte"). For everything else and for English: "".
 - All other fields describe this corrected word.
 - translation: 简体中文释义，对应这个词形本身；最常用的义项在前，最多 3 个，用分号分隔，如 "单位; 统一; 团结"。只写中文，不带冠词。
 - example: one idiomatic, grammatically correct sentence in the word's language that uses the word in its first listed meaning. Match the context to the word: casual words in daily life, technical terms in a professional context, formal words in a formal context.
@@ -229,7 +235,7 @@ const WORD_RULES = `- word: the input with ONLY its mistakes corrected: spelling
 - category: "daily", "professional" or "formal".
 - etymology: 用简体中文写一句帮助记忆的构词或来源说明。优先拆解看得见的构词：复合词、前缀、后缀、固定搭配里各部分的意思，只拆真正存在的成分。没有可拆的构词时，只在来源有定论且你确定时写出来源语言和原词。不要写年代、构拟形式、古代拼写，也不要列举同源词。拿不准就返回空字符串 ""，空着比猜错好。`;
 
-const WORD_SHAPE = '"word":"","partOfSpeech":"noun|proper noun|verb|adjective|adverb|phrase|...","article":"","translation":"","example":"","exampleCn":"","category":"","etymology":""';
+const WORD_SHAPE = '"word":"","partOfSpeech":"noun|proper noun|verb|adjective|adverb|phrase|...","nounWithArticle":"","translation":"","example":"","exampleCn":"","category":"","etymology":""';
 
 // Get translation and contextual example
 export async function getAIContent(input: string, sourceLang: string, apiKey: string, onError?: (message: string) => void): Promise<AIContent | null> {

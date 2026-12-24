@@ -137,10 +137,9 @@ function App() {
     const [inputMode, setInputMode] = useState<'word' | 'sentence'>('word');
     const [sentenceDraft, setSentenceDraft] = useState<SentenceAnalysis | null>(null);
     const [sentenceAiLoading, setSentenceAiLoading] = useState(false);
-    // AI 改正后的写法（错字、德语名词大写等）。只对当时那份输入有效，文本一变就作废
-    const [correction, setCorrection] = useState<{ typed: string; fixed: string } | null>(null);
-    // 用户选择保留原样的那份输入
-    const [keptText, setKeptText] = useState<string | null>(null);
+    // AI 改正后的写法（错字、德语名词大写等）。只对当时那份输入有效，文本一变就作废。
+    // kept：用户选择保留自己输入的。每次得到新的改正都重新问，不沿用对上一份的选择
+    const [correction, setCorrection] = useState<{ typed: string; fixed: string; kept: boolean } | null>(null);
     // 句子解析因离线 / AI 失败而不可得：仍允许手填翻译后离线保存
     const [sentenceNeedsConnection, setSentenceNeedsConnection] = useState(false);
     const [aiLoading, setAiLoading] = useState(false);
@@ -225,7 +224,7 @@ function App() {
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
         setIsAdding(false); setShowSettings(false); setSearchQuery(''); setNewPassword(''); setPasswordError(''); setSavingKeyword(null); keywordLock.current = false;
         setInputMode('word'); setSentenceDraft(null); setAiLoading(false); setSentenceAiLoading(false);
-        setNewWord(emptyWord('en')); setCorrection(null); setKeptText(null); chosenLanguageRef.current = null;
+        setNewWord(emptyWord('en')); setCorrection(null); chosenLanguageRef.current = null;
         setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
         setSentenceLoading(false); setExpansionLoading(false); dismissUndo();
     }, [user?.id, dismissUndo]);
@@ -257,9 +256,9 @@ function App() {
 
     // 真正要保存的文本：默认用改正后的写法，用户可以改回自己输入的
     const typedText = newWord.word.trim();
-    const activeCorrection = correction?.typed === typedText ? correction.fixed : null;
-    const textToSave = activeCorrection && keptText !== typedText ? activeCorrection : typedText.replace(/\s+/g, ' ');
-    const applyCorrection = (typed: string, fixed?: string) => setCorrection(fixed ? { typed, fixed } : null);
+    const activeCorrection = correction?.typed === typedText ? correction : null;
+    const textToSave = activeCorrection && !activeCorrection.kept ? activeCorrection.fixed : typedText.replace(/\s+/g, ' ');
+    const applyCorrection = (typed: string, fixed?: string) => setCorrection(fixed ? { typed, fixed, kept: false } : null);
 
     // AI content（仅单词模式逐字防抖重取；句子模式不逐字重取，交由 handleStartAdd / 手动切换触发）
     useEffect(() => {
@@ -328,7 +327,7 @@ function App() {
         setSentenceNeedsConnection(false);
         setAiLoading(false);
         setNewWord(prev => emptyWord(prev.language));
-        setCorrection(null); setKeptText(null);
+        setCorrection(null);
         // 搜索框兼作句子/单词输入框，退出添加态时一并清空——否则残留的整句会把词列表按词过滤成空
         // （只剩刚存的句子在收藏命中），且这是纯内存态，用户只能退出重进才恢复。覆盖成功/取消/失败全路径。
         setSearchQuery('');
@@ -437,6 +436,8 @@ function App() {
         const seq = ++aiSeqRef.current;
         setAiLoading(false); setSentenceAiLoading(false);
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
+        // 句子的改正带着句首大写和句号，不能留给单词；重新分析失败时宁可按原样保存
+        setCorrection(null);
         setInputMode(mode);
         // 可能由解析完成后的回调触发，从 ref 读取当前草稿
         const draft = newWordRef.current;
@@ -1316,13 +1317,13 @@ function App() {
                     />
                     {activeCorrection && !aiLoading && !sentenceAiLoading && (
                         <div role="status" className="mb-2 px-1 flex flex-wrap items-center gap-x-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                            {keptText === typedText
+                            {activeCorrection.kept
                                 ? <span>按你输入的原样保存</span>
                                 // 句子卡片里已经显示改正后的整句，这里不重复
                                 : inputMode === 'sentence' ? <span>已改正笔误，保存下面这句</span>
-                                    : <span>已改正笔误，将保存为 <span className="font-semibold text-slate-800 dark:text-slate-100 wrap-anywhere">{activeCorrection}</span></span>}
-                            <button type="button" className="underline py-1" disabled={syncing || savingId !== null} onClick={() => setKeptText(keptText === typedText ? null : typedText)}>
-                                {keptText === typedText ? '改用改正后的写法' : '保留我输入的'}
+                                    : <span>已改正笔误，将保存为 <span className="font-semibold text-slate-800 dark:text-slate-100 wrap-anywhere">{activeCorrection.fixed}</span></span>}
+                            <button type="button" className="underline py-1" disabled={syncing || savingId !== null} onClick={() => setCorrection({ ...activeCorrection, kept: !activeCorrection.kept })}>
+                                {activeCorrection.kept ? '改用改正后的写法' : '保留我输入的'}
                             </button>
                         </div>
                     )}

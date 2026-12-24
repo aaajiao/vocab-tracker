@@ -214,6 +214,10 @@ describe('改正输入里的笔误', () => {
         ['名词小写', 'bahnhof', { word: 'bahnhof', partOfSpeech: 'noun' }, 'Bahnhof'],
         ['手机键盘自动大写的形容词', 'Gefährlich', { word: 'Gefährlich', partOfSpeech: 'adjective' }, 'gefährlich'],
         ['代词不当成名词', 'jeden', { word: 'jeden', partOfSpeech: 'pronoun' }, undefined],
+        ['敬称保持大写', 'Sie', { word: 'Sie', partOfSpeech: 'pronoun' }, undefined],
+        ['地名形容词保持大写', 'Berliner', { word: 'Berliner', partOfSpeech: 'adjective' }, undefined],
+        ['缩写开头的形容词不动', 'EU-weit', { word: 'EU-weit', partOfSpeech: 'adjective' }, undefined],
+        ['小写开头的名词写法不动', 'pH-Wert', { word: 'pH-Wert', partOfSpeech: 'noun' }, undefined],
         ['写对的词', 'Bahnhof', { word: 'Bahnhof', partOfSpeech: 'noun' }, undefined],
         ['短语保持自己的大小写', 'gute besserung', { word: 'gute Besserung', partOfSpeech: 'phrase' }, 'gute Besserung'],
         ['只差引号样式', "wie geht's", { word: 'wie geht’s', partOfSpeech: 'phrase' }, undefined],
@@ -225,10 +229,13 @@ describe('改正输入里的笔误', () => {
     });
 
     it.each([
-        ['名词拼上冠词', { word: 'Bahnhof', partOfSpeech: 'noun', article: 'der', translation: '火车站' }, 'der Bahnhof; 火车站'],
-        ['释义里已经有冠词时不重复', { word: 'Bahnhof', partOfSpeech: 'noun', article: 'der', translation: 'der Bahnhof；火车站' }, 'der Bahnhof；火车站'],
-        ['不是名词就不加', { word: 'gefährlich', partOfSpeech: 'adjective', article: '', translation: '危险的' }, '危险的'],
-        ['冠词不合法时忽略', { word: 'Bahnhof', partOfSpeech: 'noun', article: 'the', translation: '火车站' }, '火车站'],
+        ['名词拼上冠词', { nounWithArticle: 'der Bahnhof', translation: '火车站' }, 'der Bahnhof; 火车站'],
+        ['用词典里的写法，不把冠词贴到输入的词形上', { word: 'Angestellter', nounWithArticle: 'der Angestellte', translation: '职员' }, 'der Angestellte; 职员'],
+        ['多个词的名词', { nounWithArticle: 'die Erste Hilfe', translation: '急救' }, 'die Erste Hilfe; 急救'],
+        ['两种性别', { nounWithArticle: 'der/die Angestellte', translation: '职员' }, 'der/die Angestellte; 职员'],
+        ['释义里已经有时不重复', { nounWithArticle: 'der Bahnhof', translation: 'der Bahnhof；火车站' }, 'der Bahnhof；火车站'],
+        ['不是名词就不加', { nounWithArticle: '', translation: '危险的' }, '危险的'],
+        ['没有冠词的写法忽略', { nounWithArticle: 'Bahnhof', translation: '火车站' }, '火车站'],
     ])('德语释义：%s', async (_name, fields, meaning) => {
         answer(word(fields));
         expect((await detectAndAnalyze('x', 'k'))?.translation).toBe(meaning);
@@ -236,11 +243,24 @@ describe('改正输入里的笔误', () => {
     });
 
     it.each([
-        ['混进别的文字的词源整条不要', '由“zurück”（向后）和“halten”（ удерж住）组成。', ''],
+        ['中文写成别的文字的词源整条不要', '由“zurück”（向后）和“halten”（ удерж住）组成。', ''],
+        ['来源语言的原词保留', '来自俄语 спутник（旅伴）。', '来自俄语 спутник（旅伴）。'],
+        ['假名保留', '来自日语 カラオケ：空＋オケ。', '来自日语 カラオケ：空＋オケ。'],
         ['变音符号、长音和希腊字母照常保留', '源自希腊语 λόγος，经拉丁语 stāre 传入。', '源自希腊语 λόγος，经拉丁语 stāre 传入。'],
     ])('词源：%s', async (_name, etymology, kept) => {
         answer(word({ etymology }));
         expect((await getAIContent('x', 'de', 'k'))?.etymology).toBe(kept);
+    });
+
+    it.each([
+        ['Umbrella', 'I always carry an umbrella.', 'umbrella'],
+        ['Umbrella', '', undefined],
+        ['Monday', 'See you on Monday.', undefined],
+        ['house', 'Our house is small.', undefined],
+    ])('英语单词 %s 的大小写以例句「%s」为准', async (input, example, corrected) => {
+        answer(word({ language: 'en', word: input, partOfSpeech: 'noun', example }));
+        expect((await detectAndAnalyze(input, 'k'))?.corrected).toBe(corrected);
+        expect((await getAIContent(input, 'en', 'k'))?.corrected).toBe(corrected);
     });
 
     it('英语单词不套用德语的大小写规则', async () => {

@@ -330,6 +330,32 @@ describe('App draft and save recovery', () => {
         expect(host.textContent).not.toContain('将保存为');
     });
 
+    it('换语言或换成单词后，改正重新给出，不沿用上一份的结果和选择', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'word', language: 'en', corrected: 'hound', translation: '猎犬', example: '', exampleCn: '', category: '', etymology: '' });
+        mocks.getAIContent.mockResolvedValue({ corrected: 'Hund', translation: 'der Hund; 狗', example: '', exampleCn: '', category: '', etymology: '' });
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'hund');
+        await act(async () => button('添加').click());
+        await act(async () => button('保留我输入的').click());
+        await act(async () => button('🇩🇪 德语').click());
+        await act(async () => { await vi.waitFor(() => expect(mocks.getAIContent).toHaveBeenCalled(), { timeout: 2000 }); });
+        expect(host.textContent).toContain('将保存为 Hund');
+        await act(async () => button('保存').click());
+        expect(mocks.addWord).toHaveBeenLastCalledWith(expect.objectContaining({ word: 'Hund', language: 'de' }));
+    });
+
+    it('句子的改正不会在换成单词、重新分析失败后存成单词', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'de', sentence: 'guten appetit zusammen', corrected: 'Guten Appetit zusammen!', translation: '大家好胃口！', keywords: [], grammar: [] });
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'guten appetit zusammen');
+        await act(async () => button('添加').click());
+        expect(host.textContent).toContain('保存下面这句');
+        await act(async () => button('单词').click());
+        expect(host.textContent).not.toContain('已改正笔误');
+    });
+
     it('句子改正笔误后再收藏，加入生词本的例句也用改正后的', async () => {
         localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
         mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'de', sentence: 'die wand hat eine Riss', corrected: 'Die Wand hat einen Riss.', translation: '墙上有条裂缝。', keywords: [{ word: 'der Riss', meaning: '裂缝' }], grammar: [] });
