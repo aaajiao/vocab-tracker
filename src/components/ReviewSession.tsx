@@ -107,7 +107,7 @@ function ReviewSession({
                 <div className="text-6xl mb-4">🎉</div>
                 <div className={title}>今天的做完了</div>
                 {today.reviewed > 0 && <div className={note}>
-                    今天答了 {today.reviewed} 个{today.knownAlready > 0 && `，其中 ${today.knownAlready} 个旧词本来就会`}
+                    今天答了 {today.reviewed} 个{today.mode === 'triage' && today.knownAlready > 0 && `，其中 ${today.knownAlready} 个旧词本来就会`}
                 </div>}
                 {extraButton('再来一份')}
             </div>

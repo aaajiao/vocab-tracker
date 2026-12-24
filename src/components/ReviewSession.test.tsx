@@ -157,12 +157,13 @@ describe('复习页面', () => {
         });
 
         it('做完后只说今天答了多少，还能再来一份', async () => {
-            await page({ done: true, reviewed: 35, knownAlready: 18, canPractiseMore: true });
+            await page({ mode: 'triage', done: true, reviewed: 35, knownAlready: 18, canPractiseMore: true });
             expect(host.textContent).toContain('今天的做完了今天答了 35 个，其中 18 个旧词本来就会');
             await click('再来一份');
             expect(extra).toHaveBeenCalledOnce();
-            await page({ done: true, reviewed: 10 });
-            expect(host.textContent).toContain('今天答了 10 个');
+            // 平时那几个是新存的词，不能说成旧词
+            await page({ mode: 'steady', done: true, reviewed: 10, knownAlready: 3 });
+            expect(host.textContent).toBe('🎉今天的做完了今天答了 10 个');
             expect(labels()).toEqual([]);
         });
 

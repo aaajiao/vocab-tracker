@@ -127,7 +127,9 @@ describe('平时的一份', () => {
         expect(group(all(plan({ words: pair, sentences: saved, states: answered, today: addDays(TODAY, 1) })))).toHaveLength(1);
         // 没有例句的词不算同一句
         const plain = many(3, (i) => word(`plain-${i}`, { example: '' }));
-        expect(all(plan({ words: plain, states: plain.map(({ id }) => missed(id, '2027-03-09')) }))).toHaveLength(3);
+        const plainStates = plain.map(({ id }) => missed(id, '2027-03-09'));
+        expect(all(plan({ words: plain, states: plainStates }))).toHaveLength(3);
+        expect(all(plan({ words: plain, states: [applyGrade(plainStates[0], 'known', TODAY, at(TODAY)), ...plainStates.slice(1)] }))).toHaveLength(2);
     });
 
     it('某一类不够时由其他内容补足，都没有时不硬凑', () => {

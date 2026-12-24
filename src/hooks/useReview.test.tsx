@@ -206,6 +206,36 @@ describe('useReview', () => {
             expect(await events()).toEqual([[first, 'known']]);
         });
 
+        it('记录还没取到就开始了，取到后按新记录重新排后面的题', async () => {
+            // 本机以为都没答过；其实另一台设备昨天已经摸底完，今天到期的是另外 20 个
+            const old = Array.from({ length: 33 }, (_, i) => another(`old-${i}`)), due = Array.from({ length: 20 }, (_, i) => another(`due-${i}`)), list = [...old, ...due];
+            for (const { id } of list) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
+            const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+            const rows = [...old.map(({ id }) => baseline({ word_id: id, reps: 1, interval_days: 3, due: '2099-01-01', last_reviewed_at: ago(1), updated_at: ago(1) })), ...due.map(({ id }) => learning(id, { updated_at: ago(1) }))];
+            const download = deferred<void>(), normal = request.getMockImplementation()!;
+            request.mockImplementation(async (path: string, ...rest: unknown[]) => {
+                if (path === '/events') throw new LearningApiError('network_error', '连接失败');
+                if (!path.startsWith('/review')) return normal(path, ...rest);
+                await download.promise;
+                return { data: rows.map((state) => ({ word: { id: state.word_id }, state })), meta: { has_more: false } };
+            });
+            await act(async () => root.render(<Probe online list={list} />)); await settle(() => paths().includes('/review'));
+            await act(async () => current.startSession());
+            expect(current.session!.questions).toHaveLength(30);
+            const shown = asked()!;
+            await act(async () => download.resolve());
+            await settle(() => current.session!.questions.length !== 30);
+            // 正在看的这一题不换，恰好也在今天到期的词里，合计 10 题
+            const ids = current.session!.questions.map(({ item }) => itemId(item));
+            expect(ids[0]).toBe(shown);
+            expect(ids.every((id) => id.startsWith('due-'))).toBe(true);
+            expect(new Set(ids).size).toBe(10);
+            expect(ids).toHaveLength(10);
+            expect(current.today).toMatchObject({ mode: 'steady', done: false });
+            while (current.session) await grade('known');
+            expect(current.today.done).toBe(true);
+        });
+
         it('连续几题遇到同一个网络错误只提示一次', async () => {
             const list = [word, another('word-b'), another('word-c')];
             for (const { id } of list) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');

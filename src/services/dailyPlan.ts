@@ -53,7 +53,8 @@ export interface DailyPlanInput {
 
 export const wordKey = (id: string) => `word:${id}`;
 export const sentenceKey = (id: string) => `sentence:${id}`;
-export function itemId(item: ReviewItem): string { return item.kind === 'sentence' ? item.sentence.id : item.word.id; }
+export function itemId(item: ReviewItem): string { return contentOf(item).id; }
+const contentOf = (item: ReviewItem) => item.kind === 'sentence' ? item.sentence : item.word;
 const textOf = (item: Word | SavedSentence) => ('sentence' in item ? item.sentence : item.example).trim();
 
 export function dayFormatter(timezone: string): (time: string | number | Date) => string {
@@ -86,6 +87,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     let backlog = 0;
     // 今天已经看过或排进来的原句。从句子里添加的词以这句话为例句，答案一翻开，同一句里的其他题就等于看过了，所以一天只出一个。
     const texts = new Set<string>();
+    const noteText = (item: Word | SavedSentence) => { const text = textOf(item); if (text) texts.add(text); };
 
     const fresh: Candidate[] = [], missed: Candidate[] = [], shaky: Candidate[] = [], solid: Candidate[] = [];
     const dueSentences: Candidate[] = [], newSentences: Candidate[] = [], ahead: Candidate[] = [];
@@ -95,7 +97,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         const firstReviewedToday = reviewedToday(state) && state.reps + state.lapses === 1;
         // 按今天开始时的数量判断是否还在摸底。只凭状态分不清今天是第一次答还是第一次忘，所以开始之后以记下的模式为准。
         if ((state.lastReviewedAt === null || firstReviewedToday) && word.timestamp < TRIAGE_BACKLOG_BEFORE && dayOf(word.timestamp) < today) backlog++;
-        if (reviewedToday(state)) { texts.add(textOf(word)); if (firstReviewedToday) done.fresh++; else done.words++; continue; }
+        if (reviewedToday(state)) { noteText(word); if (firstReviewedToday) done.fresh++; else done.words++; continue; }
         const candidate: Candidate = { item: wordItem(word, state), language: word.language, state, createdAt: word.timestamp || 0 };
         if (state.lastReviewedAt === null) {
             // 当天存的词隔天再问。
@@ -109,7 +111,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         const state = stateById.get(sentence.id);
         // 题面就是中文，没有译文的句子无法提问。
         if (!state || !sentence.sentence_cn.trim()) continue;
-        if (reviewedToday(state)) { texts.add(textOf(sentence)); done.sentences++; continue; }
+        if (reviewedToday(state)) { noteText(sentence); done.sentences++; continue; }
         const candidate: Candidate = { item: { key: sentenceKey(sentence.id), kind: 'sentence', sentence }, language: sentence.language, state, createdAt: Date.parse(sentence.created_at) || 0 };
         if (state.lastReviewedAt === null) { if (dayOf(sentence.created_at) < today) newSentences.push(candidate); }
         else (state.due > today ? ahead : dueSentences).push(candidate);
@@ -129,12 +131,11 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const used = new Set<string>();
     const take = (pool: Candidate[]): ReviewItem | undefined => {
         const language = LANGUAGE_PATTERN[(dayNumber + reviewed + used.size) % LANGUAGE_PATTERN.length];
-        const left = pool.filter(({ item }) => !used.has(item.key) && !texts.has(textOf(item.kind === 'sentence' ? item.sentence : item.word)));
+        const left = pool.filter(({ item }) => !used.has(item.key) && !texts.has(textOf(contentOf(item))));
         const picked = left.find((candidate) => candidate.language === language) || left[0];
         if (!picked) return undefined;
         used.add(picked.item.key);
-        const text = textOf(picked.item.kind === 'sentence' ? picked.item.sentence : picked.item.word);
-        if (text) texts.add(text);
+        noteText(contentOf(picked.item));
         return picked.item;
     };
     const takeMany = (count: number, next: (index: number) => ReviewItem | undefined): ReviewItem[] => {

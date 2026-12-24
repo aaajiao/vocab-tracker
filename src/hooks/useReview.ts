@@ -272,7 +272,20 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         words.forEach((word) => latest.set(wordKey(word.id), word));
         sentences.forEach((sentence) => latest.set(sentenceKey(sentence.id), sentence));
         const dayOf = dayFormatter(timezoneRef.current.timezone);
-        const answered = new Set(statesRef.current.filter((state) => state.lastReviewedAt && dayOf(state.lastReviewedAt) >= current.day).map((state) => state.wordId));
+        const elsewhere = statesRef.current.filter((state) => state.lastReviewedAt);
+        // 开始时本机的记录可能还是旧的。当天的一份只会排没答过或已到期的题，所以后面的题若前几天答过又没到期，说明整份都排错了：
+        // 保留已经答的和正在看的这一题，其余按刚取到的记录重新排。
+        const early = new Set(elsewhere.filter((state) => state.due > current.day && dayOf(state.lastReviewedAt!) < current.day).map((state) => state.wordId));
+        if (!current.extra && words.length > 0 && dayOf(new Date()) === current.day && current.questions.some((entry, index) => index > current.index && entry.attempt === 1 && early.has(itemId(entry.item)))) {
+            updateRecord(current.day, { mode: undefined });
+            const plan = currentPlan();
+            updateRecord(current.day, { mode: plan.mode });
+            const kept = current.questions.slice(0, current.index + 1), keys = new Set(kept.map(({ item }) => item.key));
+            const fresh = [...plan.practice, ...plan.triage].filter((item) => !keys.has(item.key)).map((item) => question(item, 1));
+            moveTo({ ...current, questions: [...kept, ...fresh, ...current.questions.slice(current.index + 1).filter((entry) => entry.attempt > 1)] });
+            return;
+        }
+        const answered = new Set(elsewhere.filter((state) => dayOf(state.lastReviewedAt!) >= current.day).map((state) => state.wordId));
         const questions: ReviewQuestion[] = [];
         current.questions.forEach((entry, index) => {
             if (index < current.index) { questions.push(entry); return; }
@@ -291,7 +304,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
             return entry.item.kind === 'sentence' ? before.kind === 'sentence' && before.sentence === entry.item.sentence : before.kind !== 'sentence' && before.word === entry.item.word;
         });
         if (!same) moveTo({ ...current, questions });
-    }, [words, sentences, wordsLoading, states, moveTo]);
+    }, [words, sentences, wordsLoading, states, moveTo, currentPlan, updateRecord]);
 
     const begin = useCallback((extra: boolean) => {
         const owner = userRef.current;
