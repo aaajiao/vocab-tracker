@@ -365,7 +365,7 @@ describe('App draft and save recovery', () => {
         await input('搜索词汇或输入新内容', '我想买一件T恤。');
         await act(async () => button('添加').click());
         await act(async () => formLanguage('🇩🇪 德语').click());
-        expect(mocks.detectAndAnalyze).toHaveBeenLastCalledWith('我想买一件T恤。', 'sk-test-only', expect.any(Function), 'de');
+        expect(mocks.detectAndAnalyze).toHaveBeenLastCalledWith('我想买一件T恤。', 'sk-test-only', expect.any(Function), 'de', true);
         const sentence = { inputType: 'sentence', translation: '我想买一件T恤。', keywords: [], grammar: [] };
         await act(async () => waiting[1]({ ...sentence, language: 'de', corrected: 'Ich möchte ein T-Shirt kaufen.' }));
         await act(async () => waiting[0]({ ...sentence, language: 'en', corrected: 'I want to buy a T-shirt.' }));
@@ -399,13 +399,28 @@ describe('App draft and save recovery', () => {
         await act(async () => button('添加').click());
         mocks.detectAndAnalyze.mockResolvedValueOnce(sentence('Gestern Abend fiel der Strom aus.', 'de'));
         await act(async () => formLanguage('🇩🇪 德语').click());
-        expect(mocks.detectAndAnalyze).toHaveBeenLastCalledWith('昨天晚上停电了', 'sk-test-only', expect.any(Function), 'de');
+        expect(mocks.detectAndAnalyze).toHaveBeenLastCalledWith('昨天晚上停电了', 'sk-test-only', expect.any(Function), 'de', true);
         expect(button('保存到收藏')).toBeTruthy();
         await act(async () => button('单词').click());
         mocks.detectAndAnalyze.mockResolvedValueOnce(sentence('Wir fahren morgen los.', 'de'));
         await input('单词、短语或句子原文', '我们明天出发。');
         await act(async () => { await vi.waitFor(() => expect(mocks.detectAndAnalyze).toHaveBeenCalledTimes(3), { timeout: 2000 }); });
         expect(button('保存到收藏')).toBeTruthy(); expect(host.textContent).toContain('Wir fahren morgen los.');
+    });
+
+    it('原句旁边带着中文翻译：换语言就译过去，没译成时不标成另一种语言', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        const sentence = (corrected: string, language: string) => ({ inputType: 'sentence', language, corrected, translation: '我查一下。', keywords: [], grammar: [] });
+        mocks.detectAndAnalyze.mockResolvedValueOnce(sentence('I will look it up.', 'en')).mockResolvedValueOnce(sentence('I will look it up.', 'en')).mockResolvedValueOnce(sentence('Ich schlage es nach.', 'de'));
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'I will look it up. 我查一下。');
+        await act(async () => button('添加').click());
+        for (const saved of [{ sentence: 'I will look it up.', language: 'en' }, { sentence: 'Ich schlage es nach.', language: 'de' }]) {
+            await act(async () => formLanguage('🇩🇪 德语').click());
+            expect(mocks.detectAndAnalyze).toHaveBeenLastCalledWith('I will look it up. 我查一下。', 'sk-test-only', expect.any(Function), 'de', true);
+            await act(async () => button('保存到收藏').click());
+            expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining(saved), expect.any(String));
+        }
     });
 
     it('没有密钥时写下的中文句子，补上密钥后按句子重新判断', async () => {

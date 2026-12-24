@@ -56,7 +56,7 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             const result = await syncMaterialOperations(userId); if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
             const saved = await confirmedRecordId(userId, sentence.id);
-            if (!saved && restored && (await materialOperation(userId, sentence.id))?.status === 'pending') { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
+            if (!saved && restored && (await materialOperation(userId, sentence.id))?.status === 'pending' && !(deletion && (await materialOperation(userId, deletion.id))?.status === 'failed')) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
             if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，草稿和原请求已保留，可重试。'); return false; }
             intents.current.delete(fingerprint);
             // 另一台设备已经收藏过同一句：云端保留原来那一条。

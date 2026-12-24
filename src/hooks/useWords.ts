@@ -53,8 +53,13 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
                 word = queued.record as Word;
             } else if (!options.restoreId) {
                 const additions = new Set(operations.filter(op => op.action === 'add' && !edited.has(op.record_id)).map(op => op.record_id));
-                if ((await readMaterials<Word>(userId, 'word')).some(existing => !additions.has(existing.id) && same(existing))) {
-                    options.onKept?.(); if (isCurrent() && !options.silent) showToast?.('info', '该词已在生词本中'); return isCurrent();
+                const existing = (await readMaterials<Word>(userId, 'word')).find(item => !additions.has(item.id) && same(item));
+                if (existing) {
+                    // 上次没等到确认、随后自动同步成功的，就是这次要存的这一条
+                    const mine = existing.id === intended;
+                    intents.current.delete(fingerprint); if (!mine) options.onKept?.();
+                    if (isCurrent() && !options.silent) showToast?.(mine ? 'success' : 'info', mine ? '已保存' : '该词已在生词本中');
+                    return isCurrent();
                 }
             }
             if (!isCurrent()) return false;
@@ -69,8 +74,8 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             const result = await syncMaterialOperations(userId); if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
             const saved = await confirmedRecordId(userId, id);
-            // 撤销时连不上网：已经放回本机并排队，撤销就算完成了
-            if (!saved && options.restoreId && (await materialOperation(userId, id))?.status === 'pending') { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
+            // 撤销时连不上网：已经放回本机并排队，撤销就算完成了。云端不肯删的，要用户处理后才会同步，不能这么说
+            if (!saved && options.restoreId && (await materialOperation(userId, id))?.status === 'pending' && !(dependency && (await materialOperation(userId, dependency))?.status === 'failed')) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
             if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，已保留草稿和待同步请求，可重试。'); return false; }
             intents.current.delete(fingerprint);
             // 另一台设备已经加过同一个词：云端保留原来那一条，不能说成这次的内容已保存。

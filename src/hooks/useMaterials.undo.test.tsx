@@ -87,6 +87,17 @@ describe('联网删除与撤销', () => {
         request.mockImplementation(normal); await act(async () => { await syncMaterialOperations(owner); });
         expect(await getMaterialOperations(owner)).toEqual([]); expect(writes().filter(method => method === 'POST').length).toBeGreaterThan(1);
     });
+    it('云端不肯删，再点撤销：要先处理，不说会自动同步', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(), kept = existingSentence(); await setCachedWords([value], owner); await setCachedSentences([kept], owner); await render(owner, false);
+        await until(() => sentences.savedSentences.length === 1);
+        const normal = request.getMockImplementation()!;
+        request.mockImplementation(async (path: string, options?: { method?: string }) => { if (options?.method === 'DELETE') throw new LearningApiError('invalid_request', '无法删除', 422); return normal(path, options); });
+        await act(async () => { await words.deleteWord(value.id); await sentences.unsaveSentence(kept.id); await sendHeldDeletes(owner); });
+        await until(async () => (await getMaterialOperations(owner)).every(op => op.status === 'failed'));
+        await act(async () => root.render(<Probe owner={owner} online />));
+        await act(async () => { expect(await words.restoreWord(value)).toBe(false); }); expect(showToast).toHaveBeenLastCalledWith('error', expect.any(String));
+        await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(false); }); expect(showToast).toHaveBeenLastCalledWith('error', expect.any(String));
+    });
     it('删除后马上按改好的大小写加回：按新写法保存', async () => {
         const owner = crypto.randomUUID(), value = { ...existingWord(), word: 'haus' }; cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
         await act(async () => { await words.deleteWord(value.id); });
@@ -157,6 +168,14 @@ describe('云端已经有同样的内容', () => {
         expect(onKept).toHaveBeenCalledTimes(2); expect(showToast).not.toHaveBeenCalled();
         await act(async () => { expect(await sentences.saveSentence(input)).toBe(true); });
         expect(showToast).toHaveBeenLastCalledWith('info', '这句话已经收藏，保留原来的内容'); expect(sentences.savedSentences.map(item => item.id)).toEqual([sentence.id]);
+        // 第一次没存上、随后自动补发成功的，再存一次不算“已经有了”
+        const retried = crypto.randomUUID(); await render(retried); const normal = request.getMockImplementation()!;
+        request.mockImplementation(async (_path: string, options?: { method?: string }) => { if (options?.method) throw new LearningApiError('network_error', '连接失败'); return { data: [], meta: { has_more: false } }; });
+        await act(async () => { expect(await words.addWords([newWord])).toBe(false); });
+        request.mockImplementation(async (path: string, options?: { method?: string; body?: Record<string, unknown> }) => options?.method ? { data: { ...options.body, created_at: new Date().toISOString() } } : normal(path, options));
+        await act(async () => { await syncMaterialOperations(retried); });
+        onKept.mockClear(); await act(async () => { expect(await words.addWords([newWord], { onKept })).toBe(true); }); expect(onKept).not.toHaveBeenCalled();
+        request.mockImplementation(normal);
         const offline = crypto.randomUUID(); await render(offline, false); await act(async () => { await words.addWord(newWord); });
         expect(await syncMaterialOperations(offline)).toMatchObject({ synced: 1, merged: 1, failed: 0 });
     });

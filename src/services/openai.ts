@@ -141,7 +141,9 @@ function withoutArticle(word: string, data: Fields, input: string): string {
 }
 
 function readContent(data: Fields, input: string, language: 'en' | 'de' | null): AIContent | null {
-    const word = withoutArticle(readWord(data, language), data, input), translation = readMeaning(data, language);
+    const translation = readMeaning(data, language), noun = text(data.nounWithArticle), given = readWord(data, language);
+    // 译成德语时，模型有时把中文照抄进 word，德语只写在带冠词的写法里
+    const word = withoutArticle(noun && !hasChinese(noun) && untranslated(given, input) ? noun : given, data, input);
     // 输入中文时要的是外语说法；没有给出来就不能用，否则会把中文当成外语词存进去。
     if (!translation || untranslated(word, input)) return null;
     return {
@@ -268,7 +270,8 @@ const WORD_SHAPE = '"word":"","partOfSpeech":"noun|proper noun|verb|adjective|ad
 // chosen：语言是用户亲手选定的，外语加中文注释的也要译成这种语言
 const chineseInput = (input: string, target: string, chosen = false) => {
     if (!hasChinese(input)) return '';
-    const name = getLanguageName(target), kept = chosen ? `which you translate if it is not ${name}` : 'in its own language';
+    const name = getLanguageName(target), other = getLanguageName(target === 'de' ? 'en' : 'de');
+    const kept = chosen ? `but the answer must be ${name}: if that text is ${other}, translate it and use only the ${name} translation, also in "word" or "corrected"` : 'in its own language';
     const wanted = `the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text without any Chinese characters${target === 'de' ? ', a noun in the form used without an article ("Leuchtturm", "Weißes Haus", "Deutscher")' : ''}; "translation" holds the Chinese.`;
     const glossed = `English or German text with its Chinese translation beside it ("Haus 房子", "spill the beans 泄密")`;
     if (!isChinese(input)) return `The input mixes Chinese with English or German. Decide first what it is:
@@ -307,8 +310,8 @@ Respond in this exact JSON format only, no other text:
 }
 
 // 单次调用完成「分类 + 分析」：判断输入是单词还是句子，并返回对应的结构化结果
-// target：输入中文时译成哪种语言，用界面上当前选中的语言
-export async function detectAndAnalyze(input: string, apiKey: string, onError?: (message: string) => void, target: 'en' | 'de' = 'en'): Promise<DetectResult | null> {
+// target：输入中文时译成哪种语言，用界面上当前选中的语言；chosen：这种语言是用户在表单里亲手选的
+export async function detectAndAnalyze(input: string, apiKey: string, onError?: (message: string) => void, target: 'en' | 'de' = 'en', chosen = false): Promise<DetectResult | null> {
     return callOpenAI<DetectResult>(
         [
             {
@@ -324,7 +327,7 @@ STEP 1 — Classify inputType:
 - "sentence": a complete sentence or clause with a subject and predicate, OR text ending with sentence-final punctuation, OR 5+ words.
 
 STEP 2 — Detect language: "en" (English) or "de" (German).
-${chineseInput(input, target)}
+${chineseInput(input, target, chosen)}
 STEP 3 — Produce output based on inputType.
 
 If inputType is "word", respond EXACTLY in this shape:

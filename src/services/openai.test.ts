@@ -307,6 +307,9 @@ describe('改正输入里的笔误', () => {
         const noun = word({ word: 'der Leuchtturm', partOfSpeech: 'noun', nounWithArticle: 'der Leuchtturm', translation: '灯塔' });
         answer(noun); expect(await getAIContent('灯塔', 'de', 'k')).toMatchObject({ corrected: 'Leuchtturm', translation: 'der Leuchtturm; 灯塔' });
         answer(noun); expect((await getAIContent('der Leuchtturm', 'de', 'k'))?.corrected).toBeUndefined();
+        // 中文照抄进了 word，德语只写在带冠词的写法里
+        answer(word({ word: '剪刀', partOfSpeech: 'noun', nounWithArticle: 'die Schere' })); expect((await getAIContent('剪刀', 'de', 'k'))?.corrected).toBe('Schere');
+        answer(word({ word: '剪刀', partOfSpeech: 'noun', nounWithArticle: 'die 剪刀' })); expect(await getAIContent('剪刀', 'de', 'k')).toBeNull();
         // 去掉冠词后词尾也要变的，留着冠词
         for (const kept of ['das Weiße Haus', 'der Deutsche', 'die Deutschen']) { answer(word({ word: kept, partOfSpeech: 'noun' })); expect((await getAIContent('某个词', 'de', 'k'))?.corrected).toBe(kept); }
         answer(word({ word: 'die Nase voll haben', partOfSpeech: 'phrase' })); expect((await getAIContent('受够了', 'de', 'k'))?.corrected).toBe('die Nase voll haben');

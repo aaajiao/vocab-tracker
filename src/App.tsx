@@ -356,7 +356,8 @@ function App() {
 
     // 句子草稿与表单的语言保持一致，切回单词或再次编辑时不会沿用旧语言
     const fillSentence = (result: DetectResult, sentence: string) => {
-        const language = chosenLanguageRef.current ?? result.language;
+        // 带中文的会按选定的语言译；没译成那种语言时照实标，不能把英语句子存成德语
+        const language = hasChinese(sentence) ? result.language : chosenLanguageRef.current ?? result.language;
         setNewWord(prev => ({ ...prev, language }));
         setSentenceDraft(result.inputType === 'sentence'
             ? { language, sentence, translation: result.translation, keywords: result.keywords, grammar: result.grammar, register: result.register }
@@ -416,7 +417,8 @@ function App() {
             text,
             apiKey,
             (msg) => { if (seq === aiSeqRef.current) showToast('error', msg); },
-            language
+            language,
+            chosenLanguageRef.current !== null
         );
 
         // 竞态防护：非最新请求直接丢弃，loading 由更新的请求负责收尾
@@ -513,7 +515,8 @@ function App() {
                 text,
                 apiKey,
                 (msg) => { if (seq === aiSeqRef.current) showToast('error', msg); },
-                draft.language
+                draft.language,
+                chosenLanguageRef.current !== null
             );
             if (seq !== aiSeqRef.current) return;
             if (newWordRef.current.word.trim() === text) {
