@@ -51,10 +51,10 @@ export const STORAGE_KEYS = {
 // ==================== Tab Configuration ====================
 export const TABS = [
     { id: 'all' as const, label: '全部' },
+    { id: 'review' as const, label: '📖 复习' },
     { id: 'en' as const, label: '🇬🇧 英语' },
     { id: 'de' as const, label: '🇩🇪 德语' },
-    { id: 'saved' as const, label: '⭐ 收藏' },
-    { id: 'review' as const, label: '📖 复习' }
+    { id: 'saved' as const, label: '⭐ 收藏' }
 ] as const;
 
 export type TabId = 'all' | 'en' | 'de' | 'saved' | 'review';

@@ -348,7 +348,11 @@ describe('App draft and save recovery', () => {
             expect(host.querySelector('input')).toBeNull();
             mocks.session = null;
             await openReview();
-            for (const shown of ['总计', '云端同步', '练习记录', '云端生词本']) expect(host.textContent).toContain(shown);
+            for (const shown of ['添加', '云端同步', '练习记录', '云端生词本']) expect(host.textContent).toContain(shown);
+            // 数量统计留在词表页，复习页的开始按钮不用滚动就能看到
+            expect(host.textContent).not.toContain('总计');
+            await act(async () => button('全部0').click());
+            expect(host.textContent).toContain('总计');
         });
 
         it('答题时收起联网同步提示，离线和需要处理的失败仍然显示', async () => {

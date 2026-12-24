@@ -947,8 +947,8 @@ function App() {
             </SettingsDialog>}
 
             {!inReview && <>
-            {/* Stats */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+            {/* Stats：复习页不显示，手机上不用滚动就能看到开始按钮 */}
+            {activeTab !== 'review' && <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
                 <button
                     className={`bg-white dark:bg-slate-800 border rounded-xl p-3 shadow-sm text-left transition-all hover:border-slate-400 dark:hover:border-slate-500 active:scale-95 ${activeTab === 'all' ? 'border-slate-400 dark:border-slate-500 ring-1 ring-slate-400/20' : 'border-slate-200 dark:border-slate-700'}`}
                     onClick={() => { setActiveTab('all'); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
@@ -977,7 +977,7 @@ function App() {
                     <div className="text-2xl font-bold text-amber-600">{allStats.today}</div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">今日新增</div>
                 </button>
-            </div>
+            </div>}
 
             {/* Search */}
             <div className="flex gap-3 mb-6">
@@ -999,9 +999,9 @@ function App() {
                 </button>
             </div>
 
-            {/* Tabs：按钮禁止换行，窄屏时整条横向滚动而非挤压换行 */}
+            {/* Tabs：按钮禁止换行，窄屏时整条横向滚动而非挤压换行。复习排在第二，手机上才看得到圆点 */}
             <div className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-6 overflow-x-auto">
-                {[{ id: 'all' as const, label: '全部' }, { id: 'en' as const, label: '🇬🇧 英语' }, { id: 'de' as const, label: '🇩🇪 德语' }, { id: 'saved' as const, label: '⭐ 收藏' }, { id: 'review' as const, label: '📖 复习' }].map(t => {
+                {[{ id: 'all' as const, label: '全部' }, { id: 'review' as const, label: '📖 复习' }, { id: 'en' as const, label: '🇬🇧 英语' }, { id: 'de' as const, label: '🇩🇪 德语' }, { id: 'saved' as const, label: '⭐ 收藏' }].map(t => {
                     // 复习 tab 只用一个圆点提示今天的还没做，不显示欠了多少；其余 tab 显数量
                     let badge: string | null;
                     if (t.id === 'review') {

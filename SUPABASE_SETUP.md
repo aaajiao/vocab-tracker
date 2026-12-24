@@ -47,7 +47,7 @@ Without it you can sign in, but words and sentences never load or sync. For loca
 
 #### Data API permissions and RLS
 
-All tables enable RLS and revoke `anon` access. `words` and `saved_sentences` retain authenticated CRUD grants with owner policies. `review_states` grants authenticated SELECT only. `api_access_tokens`, `learning_preferences`, `practice_sessions`, `review_events`, `word_write_requests`, and `sentence_write_requests` are available only through the authenticated learning API, whose service-side role verifies the owner. `service_role` bypasses RLS and must never be exposed to a browser or Codex client.
+All tables enable RLS and revoke `anon` access. `words` and `saved_sentences` retain authenticated CRUD grants with owner policies. `review_states` grants authenticated SELECT only. `api_access_tokens`, `learning_preferences`, `practice_sessions`, `review_events`, `word_write_requests`, `sentence_write_requests`, and `sentence_review_events` are available only through the authenticated learning API, whose service-side role verifies the owner. `service_role` bypasses RLS and must never be exposed to a browser or Codex client.
 
 Grants allow access to a table; policies limit rows and operations. `saved_sentences` has reading, inserting and deleting policies; `words` also has an update policy. Review mutations go through the event API. A table grant alone does not bypass RLS.
 
@@ -73,7 +73,7 @@ For every future table exposed through the Data API, include explicit grants, RL
 ### Step 4: Verify the Setup
 
 1. Confirm that `words`, `saved_sentences`, and `review_states` exist in **Table Editor** and have RLS enabled.
-2. Run the [permission check below](#permission-check). The three original tables produce nine rows: `anon` has no access; `service_role` has CRUD; `authenticated` has CRUD on words/sentences and SELECT only on review_states. Also confirm the six learning API tables enable RLS and are service-role-only.
+2. Run the [permission check below](#permission-check). The three original tables produce nine rows: `anon` has no access; `service_role` has CRUD; `authenticated` has CRUD on words/sentences and SELECT only on review_states. Also confirm the seven learning API tables enable RLS and are service-role-only.
 3. Sign in to the app, add a word, save a directly entered sentence, and complete a review. Reload the app and confirm the records remain. Check that the review state appears on another signed-in device; local caching can otherwise conceal a missing `review_states` table.
 
 ---
@@ -111,7 +111,7 @@ SUPABASE_SERVICE_ROLE_KEY=仅供服务端使用的密钥
 
 1. 在 Supabase 控制台打开 **SQL Editor** → **New Query**。
 2. 将 [`schema.sql`](./schema.sql) 的完整内容复制到编辑器并执行。
-3. 确认执行成功。原有三张业务表如下，另有六张学习 API 表：`api_access_tokens`、`learning_preferences`、`practice_sessions`、`review_events`，以及写入回执表 `word_write_requests`、`sentence_write_requests`。
+3. 确认执行成功。原有三张业务表如下，另有七张学习 API 表：`api_access_tokens`、`learning_preferences`、`practice_sessions`、`review_events`、`sentence_review_events`，以及写入回执表 `word_write_requests`、`sentence_write_requests`。
 
 | 表 | 内容与关联 |
 |---|---|
@@ -121,7 +121,7 @@ SUPABASE_SERVICE_ROLE_KEY=仅供服务端使用的密钥
 
 #### Data API 权限与 RLS
 
-所有表均启用 RLS 并撤销 `anon` 权限。词汇和收藏句保留登录用户的 CRUD 授权及本人数据策略；复习状态仅允许登录用户读取，通过事件 API 更新。六张学习 API 表仅授权服务端 `service_role`，由 API 验证账号归属。服务角色密钥禁止放入网页、Codex 令牌或任何 `VITE_` 环境变量。
+所有表均启用 RLS 并撤销 `anon` 权限。词汇和收藏句保留登录用户的 CRUD 授权及本人数据策略；复习状态仅允许登录用户读取，通过事件 API 更新。七张学习 API 表仅授权服务端 `service_role`，由 API 验证账号归属。服务角色密钥禁止放入网页、Codex 令牌或任何 `VITE_` 环境变量。
 
 授权决定能否访问表，策略决定可访问的行与操作。收藏句配置读、增、删策略；词汇还有更新策略；复习状态通过事件 API 修改。获得表权限不代表可以绕过 RLS。
 
@@ -147,7 +147,7 @@ Supabase 从 **2026-05-30** 开始逐步对新项目采用新建表需显式授�
 ### 步骤四：验证设置
 
 1. 在 **Table Editor** 中确认 `words`、`saved_sentences`、`review_states` 均已创建，并已启用 RLS。
-2. 运行下方[权限检查](#permission-check)。原有三张表返回9行：anon无权限；service_role有CRUD；authenticated对词汇/句子有CRUD授权，对review_states仅有SELECT。另外确认六张学习 API 表开启RLS、仅授权service_role。
+2. 运行下方[权限检查](#permission-check)。原有三张表返回9行：anon无权限；service_role有CRUD；authenticated对词汇/句子有CRUD授权，对review_states仅有SELECT。另外确认七张学习 API 表开启RLS、仅授权service_role。
 3. 登录应用，添加单词、保存直接输入的句子，并完成一次复习。刷新后确认记录仍在，再用另一台已登录设备确认复习状态同步。仅检查本地缓存可能掩盖缺少 `review_states` 表的问题。
 
 ---
