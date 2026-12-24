@@ -75,7 +75,7 @@ beforeAll(async () => {
     `);
     // 先执行旧 schema，再执行真实增量迁移，覆盖升级路径。
     const canonical = readFileSync(new URL('../../schema.sql', import.meta.url), 'utf8');
-    const migration = readFileSync(new URL('../../supabase/migrations/20260923162938_codex_learning_api.sql', import.meta.url), 'utf8');
+    const migration = readFileSync(new URL('../../supabase/migrations/20260923164639_codex_learning_api.sql', import.meta.url), 'utf8');
     expect(canonical).toContain(migration);
     await db.exec(canonical.slice(0, canonical.indexOf('-- 4. Codex 学习 API')));
     await db.exec(migration);
@@ -328,7 +328,7 @@ describe('真实 PostgreSQL 学习 API 迁移', () => {
     it('阶段 4 迁移阻止旧客户端整行覆盖或删除排期，保留按用户读取与删词级联', async () => {
         await record(event());
         await db.exec('RESET ROLE');
-        const protection=readFileSync(new URL('../../supabase/migrations/20260923164150_review_events_only.sql',import.meta.url),'utf8');
+        const protection=readFileSync(new URL('../../supabase/migrations/20260923170652_review_events_only.sql',import.meta.url),'utf8');
         await db.exec(protection);
         await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[OWNER]);
         await db.exec('SET ROLE service_role');
