@@ -108,6 +108,15 @@ function App() {
         onPendingChange: refreshPendingCount
     });
 
+    // 网页 AI 的 API Key：复习、朗读和录入都要用
+    const [apiKey, setApiKey] = useState<string>(() => {
+        const savedKey = localStorage.getItem(STORAGE_KEYS.API_KEY);
+        const wasDeleted = localStorage.getItem(STORAGE_KEYS.API_KEY_DELETED);
+        if (savedKey) return savedKey;
+        if (wasDeleted) return '';
+        return import.meta.env.VITE_OPENAI_API_KEY || '';
+    });
+
     // 复习功能（SRS）：传入单词和收藏的句子，复习状态与它们对账
     const {
         loading: reviewLoading,
@@ -115,7 +124,7 @@ function App() {
         today: reviewToday,
         session: reviewSession,
         currentQuestion: reviewQuestion,
-        startSession, startExtraSession, endSession, gradeQuestion,
+        startSession, startExtraSession, endSession, gradeQuestion, rejectSentence,
         refreshFromServer: refreshReviewFromServer, legacyPendingCount, failedEventCount,
     } = useReview({
         userId: user?.id,
@@ -124,6 +133,7 @@ function App() {
         pendingWordIds,
         wordsLoading,
         isOnline,
+        apiKey,
         onPendingChange: refreshPendingCount,
         onError: message => showToast('error', message)
     });
@@ -149,13 +159,6 @@ function App() {
     const [speakingId, setSpeakingId] = useState<string | null>(null);
     const [cachedKeys, setCachedKeys] = useState<Set<string>>(() => new Set());
     const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
-    const [apiKey, setApiKey] = useState<string>(() => {
-        const savedKey = localStorage.getItem(STORAGE_KEYS.API_KEY);
-        const wasDeleted = localStorage.getItem(STORAGE_KEYS.API_KEY_DELETED);
-        if (savedKey) return savedKey;
-        if (wasDeleted) return '';
-        return import.meta.env.VITE_OPENAI_API_KEY || '';
-    });
     const [showSettings, setShowSettings] = useState(false);
     const [editing, setEditing] = useState<EditTarget | null>(null);
     const [todayFilter, setTodayFilter] = useState(false);
@@ -1447,6 +1450,7 @@ function App() {
                     endSession={endSession}
                     gradeQuestion={gradeQuestion}
                     onEdit={editReviewItem}
+                    onReject={rejectSentence}
                     speakingId={speakingId}
                     setSpeakingId={setSpeakingId}
                     apiKey={apiKey}

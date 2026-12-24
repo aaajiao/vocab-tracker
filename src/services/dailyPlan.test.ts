@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SavedSentence, Word } from '../types';
 import { applyGrade, addDays, type ReviewGrade, type ReviewState } from './srs';
-import { buildDailyPlan, estimateMinutes, itemId, DAILY_SIZE, TRIAGE_BACKLOG_BEFORE, type DailyPlan, type DailyPlanInput } from './dailyPlan';
+import { buildDailyPlan, estimateMinutes, itemId, newSentenceKind, DAILY_SIZE, TRIAGE_BACKLOG_BEFORE, type DailyPlan, type DailyPlanInput } from './dailyPlan';
 
 const TODAY = '2027-03-10';
 const ZONE = 'Europe/Berlin';
@@ -171,6 +171,21 @@ describe('平时的一份', () => {
         const long = sentence('long', { sentence: many(15, () => 'Wort').join(' '), created_at: at('2027-03-01') });
         const result = plan({ sentences: [long, sentence('short-1'), sentence('short-2')], states: ['long', 'short-1', 'short-2'].map((id) => state(id)) });
         expect(ids(result.practice)).toEqual(['short-1', 'short-2', 'long']);
+    });
+});
+
+describe('换成新句子来问', () => {
+    const value = word('haus', { example: 'Das Wort haus steht hier.' });
+    const kindAfter = (kind: 'recall' | 'cloze' | 'triage', reps: number) => newSentenceKind({ key: 'word:haus', kind, word: value }, state('haus', { reps }));
+    it('没答对过的先看词想意思，答对过的填空，连续答对三次后说整句', () => {
+        expect([0, 1, 2, 3, 8].map((reps) => kindAfter('cloze', reps))).toEqual([null, 'gap', 'gap', 'say', 'say']);
+        // 原来的例句里找不到这个词时也能用新句子
+        expect(kindAfter('recall', 1)).toBe('gap');
+    });
+    it('摸底和整句不换', () => {
+        expect(kindAfter('triage', 3)).toBeNull();
+        expect(newSentenceKind({ key: 'sentence:s', kind: 'sentence', sentence: sentence('s') }, state('s', { reps: 3 }))).toBeNull();
+        expect(newSentenceKind({ key: 'word:haus', kind: 'cloze', word: value }, undefined)).toBeNull();
     });
 });
 

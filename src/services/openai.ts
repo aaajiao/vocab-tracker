@@ -1,5 +1,5 @@
 // OpenAI API service functions
-import type { AIContent, RegeneratedExample, CombinedSentence, Word, ExpansionNewWord, DetectResult, SentenceKeyword, GrammarPoint } from '../types';
+import type { AIContent, RegeneratedExample, CombinedSentence, Word, ExpansionNewWord, DetectResult, SentenceKeyword, GrammarPoint, ReviewSentenceDraft } from '../types';
 
 // Expansion response type
 export interface ExpansionResponse {
@@ -147,7 +147,8 @@ function readExpansion(item: Fields): ExpansionNewWord | null {
 // 统一的错误提示文案（简体中文），供 onError 回调分发到 UI
 const AI_GENERIC_ERROR = 'AI 服务暂时不可用，请稍后再试';
 const AI_TIMEOUT_ERROR = 'AI 响应超时，请重试';
-const AI_CONTENT_ERROR = 'AI 返回的内容不完整，请重试';
+/** 服务正常，只是这次给的内容不能用；换一个词可以接着请求。 */
+export const AI_CONTENT_ERROR = 'AI 返回的内容不完整，请重试';
 
 function isTimeout(error: unknown): boolean {
     return (error as { name?: string } | null)?.name === 'TimeoutError';
@@ -208,13 +209,14 @@ async function callOpenAI<T>(
 
         if (data.choices?.[0]?.message?.content) {
             const parsed = parseJSONResponse<unknown>(data.choices[0].message.content);
-            if (parsed === null) { onError?.(AI_GENERIC_ERROR); return null; }
+            if (parsed === null) { onError?.(AI_CONTENT_ERROR); return null; }
             const result = read(fields(parsed));
             if (result === null) onError?.(AI_CONTENT_ERROR);
             return result;
         }
 
-        onError?.(AI_GENERIC_ERROR);
+        // 模型拒绝回答，或字数用完了还没写出内容
+        onError?.(AI_CONTENT_ERROR);
         return null;
     } catch (e) {
         onError?.(isTimeout(e) ? AI_TIMEOUT_ERROR : AI_GENERIC_ERROR);
@@ -437,6 +439,89 @@ Respond in this exact JSON format only:
         data => {
             const expansions = list(data.expansions, readExpansion);
             return expansions.length ? { theme: text(data.theme), expansions } : null;
+        },
+        onError
+    );
+}
+
+// 复习用的新句子：围绕一个要复习的词，尽量用上用户存过的其他词。
+// 一次写三句，由 checkReviewSentences 另外挑错；盲评过真实词库，只写一句时错得更多，也更少用上存过的词。
+export async function writeReviewSentences(word: Word, known: string[], others: string[], apiKey: string, onError?: (message: string) => void): Promise<ReviewSentenceDraft[] | null> {
+    const langName = getLanguageName(word.language);
+
+    return callOpenAI<ReviewSentenceDraft[]>(
+        [
+            { role: "system", content: "You write practice sentences for native Chinese speakers who learn English and German. Always respond with valid JSON only. All Chinese output must be Simplified Chinese." },
+            {
+                role: "user",
+                content: `Write THREE different ${langName} sentences for reviewing a saved word. An editor will pick the best one.
+
+Word to review: "${word.word}" (${word.meaning})
+${known.length ? `The learner already knows ${known.length > 1 ? 'these sentences' : 'this sentence'}. Use the word in the same sense, but in different situations: ${known.map(sentence => `"${sentence}"`).join(' ')}\n` : ''}The learner's other saved words: ${others.join('; ') || '(none)'}
+
+Rules for every sentence:
+- Use the word to review exactly once, in whatever inflected form the sentence needs.
+- Write something a native speaker would really say or write. Use the word in its most typical construction and with its most common partners. Keep a fixed idiom or exclamation in its usual form. If the word links to something said before (nämlich, trotzdem, however), put that in the sentence too.
+- 5 to 12 words, one main clause, at most one short subordinate clause. The rest of the sentence must make clear which word is meant. If the word to review is itself a whole sentence, leave it as it is and put one short sentence before or after it.
+- All other words are basic everyday vocabulary (CEFR A1-A2). Keep the content ordinary and harmless.
+- Look through the learner's other saved words for ones that belong in the same everyday situation as the word to review, and build each sentence around one or two of them, a different one each time. Never bend a sentence to fit a saved word in: if you cannot find a natural match for a sentence, write that sentence without one. Do not use words that give the answer away, such as a synonym or a word from the same family.
+- Check article and gender, case, adjective endings, verb form and position, prepositions and separable prefixes.
+- sentenceCn: 自然、完整的中文翻译，不增不减，读起来像中文母语者说的话。
+- target: the word to review as it stands in the sentence, copied exactly, without article. A separable verb or a phrase may be split: then list every part in order, e.g. ["ruft", "an"].
+- targetCn: the one continuous part of sentenceCn that expresses this word alone, without its subject or object, copied exactly.
+- others: the other saved words you used, each as {"word": spelled as in the list, "text": as it stands in the sentence}; [] if none. Do not list words that are not in the list.
+
+Respond in this exact JSON format only:
+{"sentences":[{"sentence":"","sentenceCn":"","target":[""],"targetCn":"","others":[]}]}`
+            }
+        ],
+        apiKey,
+        "low",
+        data => {
+            const drafts = list(data.sentences, readReviewSentence);
+            return drafts.length ? drafts : null;
+        },
+        onError
+    );
+}
+
+function readReviewSentence(item: Fields): ReviewSentenceDraft | null {
+    const sentence = text(item.sentence), sentenceCn = text(item.sentenceCn);
+    const target = (Array.isArray(item.target) ? item.target : [item.target]).map(text).filter(Boolean);
+    return sentence && sentenceCn && target.length ? {
+        sentence, sentenceCn, target, targetCn: text(item.targetCn),
+        others: list(item.others, other => { const name = text(other.word), used = text(other.text); return name && used ? { word: name, text: used } : null; })
+    } : null;
+}
+
+/** 另外请求一次，只挑错。返回可以直接拿来背的几句（在 drafts 里的位置），最自然的在前；一句都不行时返回空数组。 */
+export async function checkReviewSentences(word: Word, drafts: Pick<ReviewSentenceDraft, 'sentence' | 'sentenceCn'>[], apiKey: string, onError?: (message: string) => void): Promise<number[] | null> {
+    return callOpenAI<number[]>(
+        [
+            { role: "system", content: "You are a strict native-level editor for English and German who also reads Chinese. Always respond with valid JSON only." },
+            {
+                role: "user",
+                content: `A learner will memorise one of these ${getLanguageName(word.language)} sentences to review the word "${word.word}" (${word.meaning}), so it must be flawless.
+
+${drafts.map((draft, index) => `${index + 1}. ${draft.sentence}\n   ${draft.sentenceCn}`).join('\n')}
+
+For each sentence, first think how a native speaker would say this in real life, then compare. Look for:
+- grammar: gender, case, endings, verb form and position, prepositions, missing words, spelling, capitalisation, punctuation.
+- natural: a wrong collocation, an idiom changed from its usual form, a word that needs something the sentence does not give, a situation that makes no sense.
+- meaning: "${word.word}" is not used in the meaning given above.
+- translation: the Chinese says something else, leaves something out, adds something, or does not sound like natural Chinese.
+
+Report real defects that a careful teacher would correct, not matters of taste. In "good" list the numbers of the sentences that are entirely free of defects and that you would print in a textbook as they are, the most natural one first; [] if there is none. Respond in this exact JSON format only:
+{"defects":[{"sentence":1,"detail":""}],"good":[1]}`
+            }
+        ],
+        apiKey,
+        "medium",
+        data => {
+            if (!Array.isArray(data.good)) return null;
+            // 同一句既说有错又说可以用时，按有错算
+            const faulty = new Set(list(data.defects, item => Number(item.sentence) || null));
+            return [...new Set(data.good.map(Number))].filter(number => Number.isInteger(number) && number >= 1 && number <= drafts.length && !faulty.has(number)).map(number => number - 1);
         },
         onError
     );

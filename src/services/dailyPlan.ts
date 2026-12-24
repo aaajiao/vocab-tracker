@@ -2,6 +2,7 @@
 // 排期算法不在这里（见 srs.ts），这里只决定今天从到期内容里拿哪些、拿多少。
 import type { SavedSentence, Word } from '../types';
 import type { ReviewState } from './srs';
+import type { NewSentence } from './newSentences';
 import { findTargets } from './cloze';
 
 /** 平时一份的题数。欠下再多也只拿这么多。 */
@@ -21,11 +22,15 @@ const LANGUAGE_PATTERN = ['de', 'en', 'de', 'en', 'de'] as const;
 /** 整句回忆从短句开始，超过这个词数的排在后面。 */
 const SHORT_SENTENCE_WORDS = 12;
 const INITIAL_EASE = 2.5;
+/** 连续答对这么多次之后，从填空换成看中文说整句。 */
+const SAY_AFTER = 3;
 
-/** triage 摸底；recall 看词想意思；cloze 例句填空；sentence 看中文说原句。 */
-export type QuestionKind = 'triage' | 'recall' | 'cloze' | 'sentence';
+/** triage 摸底；recall 看词想意思；cloze 例句填空；sentence 看中文说原句；gap 新句子填空；say 看中文说新句子。 */
+export type QuestionKind = 'triage' | 'recall' | 'cloze' | 'sentence' | 'gap' | 'say';
 export type ReviewItem =
-    | { key: string; kind: Exclude<QuestionKind, 'sentence'>; word: Word }
+    | { key: string; kind: 'triage' | 'recall' | 'cloze'; word: Word }
+    /** 换成新句子来问，记的仍然是这个词。others 是句子里用到的其他已存单词。 */
+    | { key: string; kind: 'gap' | 'say'; word: Word; fresh: NewSentence; others: Word[] }
     | { key: string; kind: 'sentence'; sentence: SavedSentence };
 
 export interface DailyPlan {
@@ -77,6 +82,12 @@ const byLastReview: Order = (a, b) => (a.state.lastReviewedAt || '').localeCompa
 function wordItem(word: Word, state: ReviewState): ReviewItem {
     const kind = state.reps > 0 && findTargets(word.example, word.word, word.language).length > 0 ? 'cloze' : 'recall';
     return { key: wordKey(word.id), kind, word };
+}
+
+/** 上次答对的词换一句新的来问：先填空，记牢了再看中文说整句。还没答对过或上次没想起来的，先看词想意思。 */
+export function newSentenceKind(item: ReviewItem, state: ReviewState | undefined): 'gap' | 'say' | null {
+    if ((item.kind !== 'cloze' && item.kind !== 'recall') || !state || state.reps === 0) return null;
+    return state.reps >= SAY_AFTER ? 'say' : 'gap';
 }
 
 export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, extra = false }: DailyPlanInput): DailyPlan {

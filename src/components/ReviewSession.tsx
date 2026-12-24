@@ -16,6 +16,7 @@ interface ReviewSessionProps {
     endSession: () => void;
     gradeQuestion: (questionId: string, grade: ReviewGrade) => Promise<boolean>;
     onEdit: (item: ReviewItem) => void;
+    onReject: (sentenceId: string) => void;
     // TTS 三件套
     speakingId: string | null;
     setSpeakingId: (id: string | null) => void;
@@ -37,7 +38,7 @@ function describeToday({ mode, practice, triage, repeats, remaining, minutes, re
 // 复习主视图：开始 · 进行中 · 做完了 · 没有要练的
 function ReviewSession({
     loading, totalTracked, today, session, currentQuestion,
-    startSession, startExtraSession, endSession, gradeQuestion, onEdit,
+    startSession, startExtraSession, endSession, gradeQuestion, onEdit, onReject,
     speakingId, setSpeakingId, apiKey, cachedKeys, setCachedKeys,
     getCategoryClass, getCategoryLabel,
 }: ReviewSessionProps) {
@@ -74,6 +75,7 @@ function ReviewSession({
                     repeat={repeating}
                     onGrade={handleGrade}
                     onEdit={onEdit}
+                    onReject={onReject}
                     speakingId={speakingId}
                     setSpeakingId={setSpeakingId}
                     apiKey={apiKey}

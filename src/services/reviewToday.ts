@@ -3,15 +3,16 @@
 import { STORAGE_KEYS } from '../constants';
 import type { DailyPlan, QuestionKind } from './dailyPlan';
 
-/** attempt 是接下来要问的第几遍，退出再继续也不会重新数。 */
-export interface RepeatEntry { key: string; kind: QuestionKind; attempt: number }
+/** attempt 是接下来要问的第几遍，退出再继续也不会重新数。sentenceId 是用新句子问的那一句。 */
+export interface RepeatEntry { key: string; kind: QuestionKind; attempt: number; sentenceId?: string }
 /** mode 在当天第一次开始时记下。 */
 export interface TodayRecord { userId: string; day: string; done: boolean; mode?: DailyPlan['mode']; repeats: RepeatEntry[] }
 
-const KINDS: readonly string[] = ['recall', 'cloze', 'sentence'] satisfies QuestionKind[];
+const KINDS: readonly string[] = ['recall', 'cloze', 'sentence', 'gap', 'say'] satisfies QuestionKind[];
 function isRepeat(value: unknown): value is RepeatEntry {
     if (typeof value !== 'object' || value === null || !('key' in value) || !('kind' in value) || !('attempt' in value)) return false;
-    return Number.isInteger(value.attempt) && typeof value.key === 'string' && typeof value.kind === 'string' && KINDS.includes(value.kind);
+    return Number.isInteger(value.attempt) && typeof value.key === 'string' && typeof value.kind === 'string' && KINDS.includes(value.kind)
+        && (!('sentenceId' in value) || typeof value.sentenceId === 'string');
 }
 
 export function loadTodayRecord(userId: string, day: string): TodayRecord {
