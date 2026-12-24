@@ -117,7 +117,7 @@ describe('设置里的清理操作', () => {
         expect(button('下载恢复备份')).toBeDefined();
         // 设置开着时后台同步完成，数量跟着更新
         await discardMaterialOperation('user-b', (await getMaterialOperations('user-b'))[0].id);
-        await act(async () => root.render(<SettingsPanel userId="user-b" apiKey="" setApiKey={() => {}} pendingCount={1} />));
+        await act(async () => root.render(<SettingsPanel userId="user-b" apiKey="" setApiKey={() => {}} revision="1/0/0/0" />));
         await vi.waitFor(() => expect(host.textContent).toContain('待同步1 项'));
     });
 });

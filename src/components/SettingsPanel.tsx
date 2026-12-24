@@ -14,7 +14,7 @@ import CodexConnectionPanel from './CodexConnectionPanel';
 type RecoveryOperation = { id: string; kind: 'word' | 'sentence'; action: 'add' | 'delete' | 'update'; status: 'pending' | 'failed'; error?: string; created_at: string };
 const actionClass = 'px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50';
 
-function SettingsPanel({ apiKey, setApiKey, userEmail, userId, pendingCount, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
+function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
     const [audioStats, setAudioStats] = useState<{ count: number; totalSize: number } | null>(null);
     const [wordStats, setWordStats] = useState<{ count: number; pendingCount: number } | null>(null);
     const [sentenceStats, setSentenceStats] = useState<{ count: number; pendingCount: number } | null>(null);
@@ -43,8 +43,8 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, pendingCount, onS
         void refresh();
         window.addEventListener('focus', refresh);
         return () => { mounted.current = false; window.removeEventListener('focus', refresh); };
-        // pendingCount：设置开着时后台同步完成，也要重新读数量
-    }, [refresh, pendingCount]);
+        // revision：设置开着时后台同步完成或词句重新下载，也要重新读数量
+    }, [refresh, revision]);
     const run = useCallback(async (operation: () => Promise<void>) => {
         if (lock.current) return;
         lock.current = true; setBusy(true); setError(''); setMessage('');

@@ -74,26 +74,36 @@ describe('摸底期间的一份', () => {
     it('练习里第一次忘的旧词分不清是不是新词，换设备接着答也不多不少', () => {
         const learned = many(6, (i) => word(`p-${i}`, { timestamp: TRIAGE_BACKLOG_BEFORE - 9_000_000 - i }));
         // 剩 24 个是摸底的最后一天，一份不到 33 题；剩 19 个已经是平时的一份
-        for (const [left, size] of [[100, 33], [24, 27], [19, DAILY_SIZE]]) for (const misses of [0, 1, 2]) for (const stop of [1, 4, 8, size]) {
+        for (const [left, size] of [[100, 33], [24, 27], [19, DAILY_SIZE]]) for (const misses of [0, 1, 2, 3]) for (const stop of [1, 2, 4, 8, size]) {
             const old = backlog(left), words = [...old.words, ...learned];
             const start = [...old.states, ...learned.map(({ id }) => solid(id, '2027-03-09'))];
             const first = plan({ words, states: start }), states = new Map(start.map((entry) => [entry.wordId, entry]));
+            let clock = Date.parse(at(TODAY));
             const answer = (items: ReturnType<typeof all>, grade: (index: number) => ReviewGrade) => items.forEach((item, index) =>
-                states.set(itemId(item), applyGrade(states.get(itemId(item))!, grade(index), TODAY, at(TODAY))));
+                states.set(itemId(item), applyGrade(states.get(itemId(item))!, grade(index), TODAY, new Date(clock += 9000).toISOString())));
             const done = all(first).slice(0, stop);
             expect(all(first)).toHaveLength(size);
             answer(done, (index) => index < misses ? 'forgot' : 'known');
             // 本机记得模式和要再来一遍的题；另一台设备什么都不记得
             const here = { mode: first.mode, practised: new Set(done.slice(0, misses).map(({ key }) => key)) };
             expect(all(plan({ words, states: [...states.values()], ...here }))).toHaveLength(size - stop);
-            // 平时的一份刚开头就换设备，且正好在转换的那一两天，才可能认错；答过四道练习以后不会
-            if (left === 19 && stop < 8 && misses) continue;
             const elsewhere = plan({ words, states: [...states.values()] });
             expect(all(elsewhere)).toHaveLength(size - stop);
             answer(all(elsewhere), () => 'known');
             expect(all(plan({ words, states: [...states.values()] }))).toEqual([]);
             expect(all(plan({ words, states: [...states.values()], ...here }))).toEqual([]);
         }
+    });
+
+    it('过了零点才答的旧词、在 Codex 里多练的词，都不挤掉今天该有的题', () => {
+        const learned = many(16, (i) => word(`p-${i}`, { timestamp: TRIAGE_BACKLOG_BEFORE - 9_000_000 - i })), old = backlog(100);
+        const words = [...old.words, ...learned], start = [...old.states, ...learned.map(({ id }) => solid(id, '2027-03-09'))];
+        const answered = (picked: string[]) => plan({ words, states: start.map((entry) => picked.includes(entry.wordId) ? applyGrade(entry, 'known', TODAY, at(TODAY)) : entry) });
+        // 昨晚开始的一份，后 20 个旧词是今天答的
+        const late = answered(old.words.slice(0, 20).map(({ id }) => id));
+        expect([late.practice.length, late.triage.length]).toEqual([3, 10]);
+        const codex = answered(learned.slice(0, 10).map(({ id }) => id));
+        expect([codex.practice.length, codex.triage.length]).toEqual([0, 30]);
     });
 
     it('上线后存的词再多也不会重新进入摸底', () => {

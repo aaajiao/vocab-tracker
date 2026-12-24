@@ -278,8 +278,8 @@ describe('改正输入里的笔误', () => {
         answer(word({ word: 'Schirm', partOfSpeech: 'noun' })); expect((await getAIContent('雨伞', 'de', 'k'))?.corrected).toBe('Schirm');
     });
     it('中文里夹着外文词的也是中文；译了一半的不用', async () => {
-        for (const text of ['我想买一件T恤。', '今天的PPT还没做完。', '我用iPhone拍照', 'T恤', 'K歌', '3D打印', 'Haus 房子']) expect(isChinese(text)).toBe(true);
-        for (const text of ['Haus', 'What does 你好 mean?', 'Ich mag 你好.', '', '123']) expect(isChinese(text)).toBe(false);
+        for (const text of ['我想买一件T恤。', '今天的PPT还没做完。', '我用iPhone拍照', 'T恤', 'K歌', '3D打印', 'Haus 房子', 'Google Maps 导航', 'Apple Watch 表带', 'PDF 转 Word', 'USB Type-C 线', 'spill the beans 泄密']) expect(isChinese(text)).toBe(true);
+        for (const text of ['Haus', 'What does 你好 mean?', 'Ich mag 你好.', 'The word 你好 means hello', '', '123']) expect(isChinese(text)).toBe(false);
         const fetch = answer({ inputType: 'sentence', language: 'en', corrected: 'I want to buy a T-shirt.', translation: '我想买一件T恤。', keywords: [], grammar: [] });
         expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toMatchObject({ corrected: 'I want to buy a T-shirt.' });
         const prompt = JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
@@ -288,6 +288,13 @@ describe('改正输入里的笔误', () => {
             answer({ inputType: 'sentence', language: 'en', corrected, translation: '我想买一件T恤。', keywords: [], grammar: [] });
             expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toBeNull();
         }
+    });
+
+    it('译出来的德语名词不带冠词，自己写的照旧', async () => {
+        const noun = word({ word: 'der Leuchtturm', partOfSpeech: 'noun', nounWithArticle: 'der Leuchtturm', translation: '灯塔' });
+        answer(noun); expect(await getAIContent('灯塔', 'de', 'k')).toMatchObject({ corrected: 'Leuchtturm', translation: 'der Leuchtturm; 灯塔' });
+        answer(noun); expect((await getAIContent('der Leuchtturm', 'de', 'k'))?.corrected).toBeUndefined();
+        answer(word({ word: 'die Nase voll haben', partOfSpeech: 'phrase' })); expect((await getAIContent('受够了', 'de', 'k'))?.corrected).toBe('die Nase voll haben');
     });
 
     it('英语单词不套用德语的大小写规则', async () => {

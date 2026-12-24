@@ -73,11 +73,12 @@ function App() {
                 // Refresh data from server after sync
                 refreshFromServer();
                 refreshSentencesFromServer();
-                refreshReviewFromServer();
             }
+            // 被拒绝的作答也要重新读一次，复习页才会显示怎么处理
+            if (synced > 0 || refusedReviews > 0) refreshReviewFromServer();
             // 云端明确拒绝的不会再自动重试，要用户处理：词句在设置里，作答在复习页。其余是临时失败，稍后自动重试。
             if (deadLettered > 0) {
-                showToast('error', `${deadLettered} 项没有同步成功，请到设置里处理`);
+                showToast('error', `${deadLettered} 项没有同步成功，请到设置里处理${refusedReviews > 0 ? `；另有 ${refusedReviews} 条作答，请到「复习」里处理` : ''}`);
             } else if (refusedReviews > 0) {
                 showToast('error', `${refusedReviews} 条作答没有同步成功，请到「复习」里处理`);
             } else if (failed > 0) {
@@ -218,8 +219,10 @@ function App() {
     const chosenLanguageRef = useRef<'en' | 'de' | null>(null);
     // AI 请求序号：每次发起 ++，回填前校验仍是最新，避免双请求竞态（后返回者覆盖）
     const aiSeqRef = useRef(0);
-    // 正在判断是单词还是句子的那次请求的序号；与 aiSeqRef 相同说明还没判断完
-    const detectingRef = useRef(-1);
+    // AI 填进释义栏的内容；与现在的释义不同，说明是用户自己写的
+    const filledMeaningRef = useRef('');
+    // 还没判断出是单词还是句子的原文（刚输入、正在判断或判断失败）；判断出来或用户自己选了，就清空
+    const undecidedRef = useRef<string | null>(null);
     // 保存最新的 newWord，供异步回调中读取（规避闭包捕获的过期值）
     const newWordRef = useRef(newWord);
     newWordRef.current = newWord;
@@ -284,6 +287,11 @@ function App() {
 
         aiTimeoutRef.current = setTimeout(async () => {
             const requestText = newWord.word.trim();
+            // 直接在表单里写的中文整句（写完了句末标点）：当句子译，不当成单词存
+            if (undecidedRef.current === requestText && isChinese(requestText) && /[。！？…]\P{L}*$/u.test(requestText)) {
+                await detectInput(requestText, newWord.language, 'word');
+                return;
+            }
             if (requestText.length >= 1) {
                 const seq = ++aiSeqRef.current;
                 setAiLoading(true);
@@ -300,6 +308,7 @@ function App() {
                 // 仅当输入框文本仍等于发起时文本才回填，避免后返回者覆盖成错配条目
                 if (content && newWordRef.current.word.trim() === requestText) {
                     applyCorrection(requestText, content.corrected);
+                    filledMeaningRef.current = content.translation;
                     setNewWord(prev => ({
                         ...prev,
                         meaning: content.translation || prev.meaning,
@@ -398,7 +407,7 @@ function App() {
     // 由 AI 判断输入是单词还是句子，并一次填好对应的表单
     const detectInput = async (text: string, language: 'en' | 'de', guessed: 'word' | 'sentence') => {
         const seq = ++aiSeqRef.current;
-        detectingRef.current = seq;
+        undecidedRef.current = text;
         filledKeyRef.current = `${language}:${text}`;
         if (guessed === 'sentence') setSentenceAiLoading(true); else setAiLoading(true);
 
@@ -411,9 +420,8 @@ function App() {
 
         // 竞态防护：非最新请求直接丢弃，loading 由更新的请求负责收尾
         if (seq !== aiSeqRef.current) return;
-        detectingRef.current = -1;
         // 解析失败后，补上或更换 API Key 时可以自动重试
-        if (!result) filledKeyRef.current = null;
+        if (result) undecidedRef.current = null; else filledKeyRef.current = null;
         // 判为单词但用户已另选语言：这份结果不适用，按所选语言重新翻译
         if (result?.inputType === 'word' && chosenLanguageRef.current && chosenLanguageRef.current !== result.language) {
             filledKeyRef.current = `${chosenLanguageRef.current}:${text}`;
@@ -429,6 +437,7 @@ function App() {
                 setInputMode('word');
                 setSentenceDraft(null);
                 filledKeyRef.current = `${result.language}:${newWordRef.current.word}`;
+                filledMeaningRef.current = result.translation;
                 setNewWord(prev => ({
                     ...prev,
                     language: result.language,
@@ -454,6 +463,7 @@ function App() {
     // 手动切换单词/句子模式：用当前文本重跑对应 AI 调用
     const handleSwitchInputMode = async (mode: 'word' | 'sentence', force = false) => {
         if (mode === inputMode && !force) return;
+        undecidedRef.current = null;
         const seq = ++aiSeqRef.current;
         setAiLoading(false); setSentenceAiLoading(false);
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
@@ -479,6 +489,7 @@ function App() {
             if (seq !== aiSeqRef.current) return;
             if (content && newWordRef.current.word.trim() === text) {
                 applyCorrection(text, content.corrected);
+                filledMeaningRef.current = content.translation;
                 setNewWord(prev => ({
                     ...prev,
                     meaning: content.translation || prev.meaning,
@@ -527,21 +538,22 @@ function App() {
             }
             return;
         }
-        // 会按新语言重新翻译时，清掉旧语言的释义：没译成就不能保存，不会把旧释义配给新语言
+        // 会按新语言重新翻译时，清掉 AI 按旧语言给的释义：没译成就不能保存，不会把旧释义配给新语言。自己写的留着
         const retranslate = Boolean(apiKey && typedText);
-        const detecting = detectingRef.current === aiSeqRef.current;
+        const outdated = retranslate && newWord.meaning === filledMeaningRef.current;
         aiSeqRef.current++;
         setAiLoading(retranslate);
-        setNewWord(prev => ({ ...prev, language, ...(retranslate ? { meaning: '' } : {}), example: '', exampleCn: '', category: '', etymology: '' }));
+        setNewWord(prev => ({ ...prev, language, ...(outdated ? { meaning: '' } : {}), example: '', exampleCn: '', category: '', etymology: '' }));
         setCorrection(null);
-        // 中文没有空格，还没判断完时表单总是先显示成单词：按新语言重新判断，不能直接当单词存
-        if (retranslate && detecting && isChinese(typedText)) void detectInput(typedText, language, 'word');
+        // 中文没有空格，判断出来之前表单总是先显示成单词：按新语言重新判断，不能直接当单词存
+        if (retranslate && undecidedRef.current === typedText && isChinese(typedText)) void detectInput(typedText, language, 'word');
     };
 
     // 修改原文即使旧分析失效，保存与朗读始终使用当前可见的原句。
     const handleInputTextChange = useCallback((text: string) => {
         aiSeqRef.current++;
         chosenLanguageRef.current = null;
+        undecidedRef.current = text.trim();
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
         setAiLoading(false); setSentenceAiLoading(false);
         setNewWord(previous => ({ ...previous, word: text, meaning: '', example: '', exampleCn: '', category: '', etymology: '' }));
@@ -863,8 +875,13 @@ function App() {
             date: new Date().toLocaleDateString('sv-SE')
         }));
         let kept = 0;
-        const saved = await addWords(selectedWords, { onKept: () => { kept++; } });
-        if (!saved) return;
+        const done = new Set<string>();
+        const saved = await addWords(selectedWords, { onKept: () => { kept++; }, onSaved: ({ word }) => done.add(word) });
+        if (!saved) {
+            // 只保存了一部分：存好的取消勾选，再点一次只处理剩下的
+            setExpansionData(prev => prev && { ...prev, items: prev.items.map(item => done.has(item.word.trim()) ? { ...item, selected: false } : item) });
+            return;
+        }
         showToast(isOnline ? 'success' : 'info', `${isOnline ? '已保存所选词汇' : '所选词汇已保存到本机，联网后同步'}${kept ? `，其中 ${kept} 个生词本里已经有了，保留原来的内容` : ''}`);
 
         setShowExpansion(false);
@@ -1028,7 +1045,7 @@ function App() {
 
             {editing && user && <EditDialog target={editing} words={words} sentences={savedSentences} apiKey={apiKey} isOnline={isOnline} onSave={saveEdits} onClose={() => setEditing(null)} />}
             {showSettings && user && <SettingsDialog onClose={() => setShowSettings(false)}>
-                <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} pendingCount={pendingCount} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); const [wordsLoaded, sentencesLoaded] = await Promise.all([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); return wordsLoaded === true && sentencesLoaded === true; }} />
+                <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} revision={`${pendingCount}/${failedCount}/${words.length}/${savedSentences.length}`} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); const [wordsLoaded, sentencesLoaded] = await Promise.all([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); return wordsLoaded === true && sentencesLoaded === true; }} />
             </SettingsDialog>}
 
             {!inReview && <>

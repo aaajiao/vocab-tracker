@@ -2,7 +2,7 @@ import { useState, useCallback, useMemo, useRef } from 'react';
 import type { Word } from '../types';
 import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
 import { addPendingWord, markWordDeleted, wordBody } from '../services/wordsCache';
-import { getMaterialOperations, readMaterials, cancelUnsentMaterial, enqueueMaterial, isHeld, materialConfirmed, confirmedRecordId, releaseMaterial } from '../services/materialStore';
+import { getMaterialOperations, readMaterials, cancelUnsentMaterial, enqueueMaterial, isHeld, materialConfirmed, materialOperation, confirmedRecordId, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, wordFromApi } from '../services/materialQueue';
 import { useMaterialCollection } from './useMaterialCollection';
 import { useToday } from './useToday';
@@ -11,9 +11,10 @@ import { UNDO_HOLD } from '../constants';
 interface UseWordsProps { userId: string | undefined; isOnline?: boolean; onLoadComplete?: () => void; showToast?: (type: 'success' | 'error' | 'info', message: string) => void; onPendingChange?: () => void }
 type NewWord = Omit<Word, 'id' | 'timestamp'>;
 /** silent：不显示成功提示，由调用方统一说明。onKept：生词本里已经有这个词、保留了原来的内容时调用。 */
-interface SaveOptions { silent?: boolean; onKept?: () => void }
+interface SaveOptions { silent?: boolean; onKept?: () => void; onSaved?: (word: NewWord) => void }
 const sameWord = (a: Pick<Word, 'word' | 'language'>, b: Pick<Word, 'word' | 'language'>) => a.word.trim().toLowerCase() === b.word.trim().toLowerCase() && a.language === b.language;
-const sameContent = (a: NewWord, b: NewWord) => sameWord(a, b) && a.meaning === b.meaning && a.example === b.example && a.exampleCn === b.exampleCn && (a.etymology || '') === (b.etymology || '');
+/** 连大小写也一样。只改了大小写的是在改写法，不能当成原来那一条。 */
+const sameContent = (a: NewWord, b: NewWord) => sameWord(a, b) && a.word.trim() === b.word.trim() && a.meaning === b.meaning && a.example === b.example && a.exampleCn === b.exampleCn && (a.etymology || '') === (b.etymology || '');
 const notRestored = (word: Pick<Word, 'word'>) => `生词本里已经有「${word.word}」了，删掉的那一条没有恢复。`;
 export function useWords({ userId, isOnline = true, onLoadComplete, showToast, onPendingChange }: UseWordsProps) {
     const { values: words, valuesRef, pendingIds: pendingWordIds, loading, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<Word>({ userId, isOnline, kind: 'word', decode: wordFromApi, onLoadComplete, onError: message => showToast?.('error', message) });
@@ -68,6 +69,8 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             const result = await syncMaterialOperations(userId); if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
             const saved = await confirmedRecordId(userId, id);
+            // 撤销时连不上网：已经放回本机并排队，撤销就算完成了
+            if (!saved && options.restoreId && (await materialOperation(userId, id))?.status === 'pending') { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
             if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，已保留草稿和待同步请求，可重试。'); return false; }
             intents.current.delete(fingerprint);
             // 另一台设备已经加过同一个词：云端保留原来那一条，不能说成这次的内容已保存。
@@ -84,7 +87,7 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
         if (!userId || !isCurrent() || !items.length) return false;
         let complete = true;
         // 每项都先持久化；部分成功后重试仍通过规范词去重和稳定请求 ID 保留已确认结果。
-        for (const item of items) { if (!isCurrent()) return false; if (!await save(item, { ...options, silent: true })) complete = false; }
+        for (const item of items) { if (!isCurrent()) return false; if (await save(item, { ...options, silent: true })) options.onSaved?.(item); else complete = false; }
         return complete;
     }, [userId, isCurrent, save]);
     const deleteWord = useCallback(async (id: string): Promise<Word | null> => {

@@ -95,7 +95,6 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     const [timezoneView, setTimezoneView] = useState({ userId, timezone: deviceTimezone() });
     const [failedView, setFailedView] = useState<{ userId?: string; count: number }>({ count: 0 });
     const [recordVersion, setRecordVersion] = useState(0);
-    const [known, setKnown] = useState<{ userId?: string; day: string; count: number }>({ day: '', count: 0 });
     const timezoneRef = useRef({ userId, timezone: deviceTimezone() });
     const userRef = useRef(userId);
     const materials = useRef({ words, sentences, pendingWordIds });
@@ -398,7 +397,6 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
                 const projected = projectReviewStates(statesRef.current, [{ sequence: 0, user_id: userId, event, status: 'pending' }]);
                 statesRef.current = projected;
                 setView({ userId, states: projected });
-                if (item.kind === 'triage' && grade === 'known') setKnown((old) => ({ userId, day: started.day, count: old.userId === userId && old.day === started.day ? old.count + 1 : 1 }));
                 callbacks.current.onPendingChange?.();
             }
             const live = sessionRef.current;
@@ -437,9 +435,9 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         return { mode: plan.mode, practice: plan.practice.length, triage: plan.triage.length, repeats, remaining, done, reviewed: plan.reviewedToday,
             minutes: estimateMinutes(plan.practice.length + repeats, plan.triage.length),
             canPractiseMore: (done || remaining === 0) && planSize(buildDailyPlan({ ...input, extra: true })) > 0,
-            knownAlready: known.userId === userId && known.day === today ? known.count : 0 };
+            knownAlready: plan.knownToday };
         // recordVersion：本机进度写入后重新读取
-    }, [words, sentences, pendingWordIds, states, today, timezone, userId, known, recordVersion]);
+    }, [words, sentences, pendingWordIds, states, today, timezone, userId, recordVersion]);
 
     // 今天和明天要用新句子问的词，提前在后台写好；明天没有网络也能用。
     useEffect(() => {

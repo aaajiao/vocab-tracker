@@ -75,6 +75,24 @@ describe('联网删除与撤销', () => {
         await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
         expect(words.words.map(word => word.word).sort()).toEqual(['Baum', 'Haus']);
     });
+    it('删除已经发出、撤销时连不上网：先放回本机，联网后补发', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(), kept = existingSentence(); cloud.words = [value]; await setCachedWords([value], owner); await setCachedSentences([kept], owner); await render(owner);
+        await act(async () => { await words.deleteWord(value.id); await sentences.unsaveSentence(kept.id); await sendHeldDeletes(owner); });
+        await until(async () => !(await getMaterialOperations(owner)).length);
+        const normal = request.getMockImplementation()!;
+        request.mockImplementation(async () => { throw new LearningApiError('network_error', '连接失败'); });
+        await act(async () => { expect(await words.restoreWord(value)).toBe(true); }); expect(showToast).toHaveBeenLastCalledWith('info', '已恢复到本机，稍后自动同步');
+        await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(true); }); expect(showToast).toHaveBeenLastCalledWith('info', '已恢复到本机，稍后自动同步');
+        expect(words.words.map(word => word.word)).toEqual(['Haus']); expect(sentences.savedSentences).toHaveLength(1);
+        request.mockImplementation(normal); await act(async () => { await syncMaterialOperations(owner); });
+        expect(await getMaterialOperations(owner)).toEqual([]); expect(writes().filter(method => method === 'POST').length).toBeGreaterThan(1);
+    });
+    it('删除后马上按改好的大小写加回：按新写法保存', async () => {
+        const owner = crypto.randomUUID(), value = { ...existingWord(), word: 'haus' }; cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
+        await act(async () => { await words.deleteWord(value.id); });
+        await act(async () => { expect(await words.addWord(newWord)).toBe(true); });
+        expect(writes()).toEqual(['DELETE', 'POST']); expect(words.words.map(word => word.word)).toEqual(['Haus']);
+    });
     it('撤销删除后，云端拒绝过的例句修改还在', async () => {
         const owner = crypto.randomUUID(), value = existingWord(); cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
         const respond = request.getMockImplementation()!;

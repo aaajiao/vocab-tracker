@@ -135,11 +135,11 @@ describe('词句 hook 的账号与持久化边界', () => {
         const calls = request.mock.calls.filter(call => call[1].method); expect(calls.map(call => call[1].method)).toEqual(['DELETE', 'POST']); expect(calls[1][1].body.id).toBe(queue[1].id);
         expect(words.words[0].id).toBe(queue[1].id);
     });
-    it('句子未知删除后的恢复保留全部元数据，恢复请求失败仍返回false并可重试', async () => {
+    it('句子未知删除后的恢复保留全部元数据，恢复请求发不出去时留在本机、重试用同一请求', async () => {
         const owner = crypto.randomUUID(), value = existingSentence(); await setCachedSentences([value], owner); await markSentenceDeleted(value.id, owner);
         const deletion = (await getMaterialOperations(owner))[0]; await claimMaterial(owner, deletion.id); await render(owner);
         let fail = true; request.mockImplementation(async (_path, options) => { if (!options.method) return { data: [], meta: {} }; if (options.method === 'POST' && fail) throw new LearningApiError('network_error', '断网'); return { data: options.body || {} }; });
-        let ok = true; await act(async () => { ok = await sentences.restoreSentence(value); }); expect(ok).toBe(false);
+        let ok = false; await act(async () => { ok = await sentences.restoreSentence(value); }); expect(ok).toBe(true);
         const restore = (await getMaterialOperations(owner))[0]; expect(restore.restore_of).toBe(value.id); expect(restore.id).not.toBe(value.id);
         fail = false; await act(async () => { ok = await sentences.restoreSentence(value); }); expect(ok).toBe(true);
         const calls = request.mock.calls.filter(call => call[1].method === 'POST'); expect(calls[0][1].body).toEqual(calls[1][1].body);
