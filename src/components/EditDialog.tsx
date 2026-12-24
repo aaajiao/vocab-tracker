@@ -164,7 +164,7 @@ export default function EditDialog({ target, words, sentences, apiKey, isOnline,
                 ...(word.example.trim() ? {} : { example: content.example, exampleCn: content.exampleCn }) });
             return;
         }
-        const result = await detectAndAnalyze(input, apiKey, setMessage);
+        const result = await detectAndAnalyze(input, apiKey, setMessage, language);
         if (!result) return;
         if (result.inputType !== 'sentence') { setMessage('AI 没有把它当成一句话，请直接修改。'); return; }
         suggest(result.corrected);

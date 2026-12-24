@@ -2,10 +2,11 @@ import { useState, useCallback, useRef } from 'react';
 import type { SavedSentence, SentenceInput } from '../types';
 import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
 import { addPendingSentence, markSentenceDeleted, sentenceBody, withSentenceDefaults } from '../services/sentencesCache';
-import { cancelUnsentMaterial, enqueueMaterial, getMaterialOperations, isHeld, materialConfirmed, readMaterials, releaseMaterial } from '../services/materialStore';
+import { cancelUnsentMaterial, enqueueMaterial, getMaterialOperations, isHeld, materialConfirmed, materialOperation, confirmedRecordId, readMaterials, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, sentenceFromApi } from '../services/materialQueue';
 import { useMaterialCollection } from './useMaterialCollection';
 import { UNDO_HOLD } from '../constants';
+const NOT_RESTORED = '收藏里已经有这句话了，删掉的那一条没有恢复。';
 interface Props { userId: string | undefined; isOnline?: boolean; showToast?: (type: 'success' | 'error' | 'info', message: string) => void; onPendingChange?: () => void }
 export function useSentences({ userId, isOnline = true, showToast, onPendingChange }: Props) {
     const { values: savedSentences, valuesRef, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<SavedSentence>({ userId, isOnline, kind: 'sentence', decode: sentenceFromApi, onError: message => showToast?.('error', message) });
@@ -54,8 +55,13 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             await retryMaterialOperation(userId, sentence.id);
             const result = await syncMaterialOperations(userId); if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
-            if (!await materialConfirmed(userId, sentence.id)) { showToast?.('error', result.errors[0] || '尚未确认保存，草稿和原请求已保留，可重试。'); return false; }
-            intents.current.delete(fingerprint); showToast?.('success', message); return true;
+            const saved = await confirmedRecordId(userId, sentence.id);
+            if (!saved && restored && (await materialOperation(userId, sentence.id))?.status === 'pending' && !(deletion && (await materialOperation(userId, deletion.id))?.status === 'failed')) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
+            if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，草稿和原请求已保留，可重试。'); return false; }
+            intents.current.delete(fingerprint);
+            // 另一台设备已经收藏过同一句：云端保留原来那一条。
+            if (saved === sentence.id) showToast?.('success', message); else showToast?.('info', restored ? NOT_RESTORED : '这句话已经收藏，保留原来的内容');
+            return true;
         } catch { if (isCurrent()) showToast?.('error', '保存未完成，草稿已保留，请重试或检查本机存储。'); return false; }
         finally { setSaving(old => old.owner === userId ? { owner: userId, id: null } : old); }
     }, [userId, isCurrent, isOnline, loadLocal, showToast, onPendingChange]);
@@ -78,10 +84,14 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             if (await cancelUnsentMaterial(userId, 'sentence', sentence.id, 'delete')) { await loadLocal(); onPendingChange?.(); }
             const operations = (await getMaterialOperations(userId)).filter(op => op.kind === 'sentence');
             // 已经恢复，或撤销前又重新收藏了同一句：不再生成第二份。
-            const existing = (await readMaterials<SavedSentence>(userId, 'sentence')).find(item => item.id === sentence.id || (item.sentence === sentence.sentence && item.language === sentence.language));
-            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === sentence.id)) { if (isCurrent()) showToast?.('success', '已恢复'); return true; }
+            const sentences = await readMaterials<SavedSentence>(userId, 'sentence');
+            const existing = sentences.find(item => item.id === sentence.id) || sentences.find(item => item.sentence === sentence.sentence && item.language === sentence.language);
+            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === sentence.id)) {
+                const back = existing.id === sentence.id || existing.sentence_cn === sentence.sentence_cn;
+                if (isCurrent()) showToast?.(back ? 'success' : 'info', back ? '已恢复' : NOT_RESTORED); return true;
+            }
             return save({ sentence: sentence.sentence, sentenceCn: sentence.sentence_cn, language: sentence.language, scene: sentence.scene,
-                sourceType: sentence.source_type, sourceWords: sentence.source_words, keywords: sentence.keywords, grammar: sentence.grammar }, '已恢复', sentence);
+                sourceType: sentence.source_type, sourceWords: sentence.source_words, keywords: sentence.keywords, grammar: sentence.grammar }, '已恢复，复习进度重新开始', sentence);
         } catch { if (isCurrent()) showToast?.('error', '恢复未完成，请重试。'); return false; }
     }, [userId, isCurrent, loadLocal, onPendingChange, save, showToast]);
     const isSentenceSaved = useCallback((sentence: string) => savedSentences.some(item => item.sentence === sentence), [savedSentences]);

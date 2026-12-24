@@ -17,6 +17,7 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
     const undoTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
     const mounted = useRef(true); const controller = useRef<AbortController | null>(null);
     const localGeneration = useRef(0);
+    const latestRefresh = useRef<Promise<boolean | undefined> | null>(null);
     const readyOwner = useRef<string | undefined>(undefined);
     const callbacks = useRef({ onError, onLoadComplete }); callbacks.current = { onError, onLoadComplete };
     const values = view.owner === userId ? view.values : [];
@@ -33,32 +34,43 @@ export function useMaterialCollection<T extends MaterialValue>({ userId, isOnlin
             readyOwner.current = userId; valuesRef.current = next; setView({ owner: userId, values: next, pendingIds }); setLoading(false);
         }
     }, [userId, kind, isCurrent]);
-    const refreshFromServer = useCallback(async () => {
-        if (!userId) return;
+    /** 读取一次。被更新的一次刷新取代时为 undefined。 */
+    const load = useCallback(async (): Promise<boolean | undefined> => {
+        if (!userId) return undefined;
+        let saved = false;
         controller.current?.abort(); const active = new AbortController(); controller.current = active;
         const valid = () => isCurrent() && !active.signal.aborted;
         if (valid() && readyOwner.current !== userId) setLoading(true);
         try {
-            await loadLocal(); if (!valid() || !isOnline) return;
+            await loadLocal(); if (!valid()) return undefined;
+            if (!isOnline) return false;
             // 下载期间若本机又有保存或删除，这份快照可能已过期，不能写入；重新下载，而不是悄悄放弃整次刷新。
             for (let attempt = 0; attempt < REFRESH_ATTEMPTS; attempt++) {
                 const revision = await materialRevision(userId, kind); const rows: T[] = []; let offset = 0;
                 for (;;) {
                     const page = await learningRequest<Record<string, unknown>[]>(`/${kind === 'word' ? 'words' : 'sentences'}?limit=100&offset=${offset}`, { userId, signal: active.signal });
-                    if (!valid()) return;
+                    if (!valid()) return undefined;
                     rows.push(...page.data.map(decode));
                     if (!page.meta?.has_more) break;
                     const next = page.meta.next_offset;
                     if (typeof next !== 'number' || !Number.isInteger(next) || next <= offset) throw new Error('分页无效');
                     offset = next;
                 }
-                if (!valid()) return;
-                if (await replaceMaterials(userId, kind, rows, revision) || !valid()) break;
+                if (!valid()) return undefined;
+                saved = await replaceMaterials(userId, kind, rows, revision);
+                if (saved || !valid()) break;
             }
             if (valid()) await loadLocal();
-        } catch (error) { if (valid()) callbacks.current.onError?.(learningErrorMessage(error)); }
+        } catch (error) { if (!valid()) return undefined; callbacks.current.onError?.(learningErrorMessage(error)); return false; }
         finally { if (valid()) { readyOwner.current = userId; setLoading(false); callbacks.current.onLoadComplete?.(); } }
+        return saved;
     }, [userId, kind, isOnline, decode, isCurrent, loadLocal]);
+    /** true 表示已经把云端的最新内容读到本机，false 表示没有读成。被取代时以取代它的那一次为准；退出登录后没有结果，为 undefined。 */
+    const refreshFromServer = useCallback((): Promise<boolean | undefined> => {
+        const request: Promise<boolean | undefined> = load().then(done => done === undefined && latestRefresh.current !== request ? latestRefresh.current ?? undefined : done);
+        latestRefresh.current = request;
+        return request;
+    }, [load]);
     /** 撤销期限过后才发送删除；期间撤销只需取消本机请求，云端记录和复习进度不受影响。 */
     const sendAfterUndo = useCallback((operationId: string, onDeleted: () => void) => {
         if (!userId) return;

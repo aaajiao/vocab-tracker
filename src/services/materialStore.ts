@@ -79,8 +79,12 @@ export async function materialOperation(owner: string, id: string): Promise<Mate
     return request((await db()).transaction('operations').objectStore('operations').index('identity').get([owner, id]));
 }
 export async function materialConfirmed(owner: string, id: string): Promise<boolean> {
-    if (!owner) return false;
-    return Boolean(await request((await db()).transaction('receipts').objectStore('receipts').get(`${owner}:${id}`)));
+    return Boolean(await confirmedRecordId(owner, id));
+}
+/** 请求确认后对应的云端记录编号；没有确认时为 undefined。新增时若云端早已有同样的内容，返回的是原来那一条的编号。 */
+export async function confirmedRecordId(owner: string, id: string): Promise<string | undefined> {
+    if (!owner) return undefined;
+    return (await request<Receipt | undefined>((await db()).transaction('receipts').objectStore('receipts').get(`${owner}:${id}`)))?.result_id;
 }
 export async function readMaterials<T extends MaterialValue>(owner: string, kind: MaterialKind): Promise<T[]> {
     if (!owner) return [];

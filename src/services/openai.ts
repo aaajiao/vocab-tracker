@@ -116,9 +116,38 @@ function readEtymology(data: Fields): string {
     return GARBLED.test(etymology) ? '' : etymology;
 }
 
+/** 含有汉字：中文、中外夹杂，或外语里提到中文的人名地名。 */
+export const hasChinese = (value: string): boolean => /\p{Script=Han}/u.test(value);
+/**
+ * 肯定是中文，要译成外语才能保存。里面可以夹着 PPT、T恤、Google Maps 这类外文词。
+ * 「My name is 李明」「google maps 导航」这类只看字面分不清，不算在内，由 AI 判断。
+ */
+export function isChinese(value: string): boolean {
+    const han = value.match(/\p{Script=Han}/gu)?.length ?? 0;
+    if (!han) return false;
+    const foreign = value.match(/\p{Script=Latin}[\p{Script=Latin}\p{M}\d'’-]*/gu) ?? [];
+    // 缩写和品牌名都带大写；有普通的小写词，又以外文开头或外文词不比汉字少，才可能是一句外语。
+    const plain = foreign.some((word) => !/\p{Lu}/u.test(word));
+    // 「Guten Morgen, 王老师!」：外文后面用逗号带一个称呼
+    const greeting = /^\P{Script=Han}*\p{Script=Latin}\P{Script=Han}*[,，]\s*\p{Script=Han}{1,4}\P{L}*$/u.test(value);
+    return !(greeting || plain && foreign.length > 1 && (/^\P{L}*\p{Script=Latin}/u.test(value) || foreign.length >= han));
+}
+/** 要保存的外语还是中文，或译了一半还夹着汉字。 */
+const untranslated = (result: string, input: string) => isChinese(result || input) || isChinese(input) && hasChinese(result);
+
+// 译成德语的名词有时带冠词、有时不带，同一个词会存成两条。冠词写在释义开头，词本身不带。
+// 冠词后面不止一个词的（das Weiße Haus）去掉冠词后词尾也要变，照原样留着。英语的 die casting 不是冠词。
+function withoutArticle(word: string, data: Fields, input: string, language: 'en' | 'de' | null): string {
+    const noun = /^(proper )?noun/i.test(text(data.partOfSpeech)) || word === text(data.nounWithArticle);
+    return language === 'de' && noun && hasChinese(input) ? word.replace(/^(?:der|die|das) (?=\S+$)/u, '') : word;
+}
+
 function readContent(data: Fields, input: string, language: 'en' | 'de' | null): AIContent | null {
-    const word = readWord(data, language), translation = readMeaning(data, language);
-    if (!translation) return null;
+    const translation = readMeaning(data, language), noun = text(data.nounWithArticle), given = readWord(data, language);
+    // 译成德语时，模型有时把中文照抄进 word，德语只写在带冠词的写法里
+    const word = withoutArticle(language === 'de' && noun && !hasChinese(noun) && untranslated(given, input) ? noun : given, data, input, language);
+    // 输入中文时要的是外语说法；没有给出来就不能用，否则会把中文当成外语词存进去。
+    if (!translation || untranslated(word, input)) return null;
     return {
         ...readCorrection(word, input), translation, example: text(data.example), exampleCn: text(data.exampleCn),
         category: sanitizeCategory(data.category), etymology: readEtymology(data)
@@ -239,6 +268,24 @@ const WORD_RULES = `- word: the input with ONLY its mistakes corrected: spelling
 
 const WORD_SHAPE = '"word":"","partOfSpeech":"noun|proper noun|verb|adjective|adverb|phrase|...","nounWithArticle":"","translation":"","example":"","exampleCn":"","category":"","etymology":""';
 
+// 输入的是中文：用户想知道外语怎么说
+// chosen：语言是用户亲手选定的，外语加中文注释的也要译成这种语言
+const chineseInput = (input: string, target: string, chosen = false) => {
+    if (!hasChinese(input)) return '';
+    const name = getLanguageName(target), other = getLanguageName(target === 'de' ? 'en' : 'de');
+    const kept = chosen ? `but the answer must be ${name}: if that text is ${other}, translate it and use only the ${name} translation, also in "word" or "corrected"` : 'in its own language';
+    const wanted = `the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text without any Chinese characters${target === 'de' ? ', a noun in the form used without an article ("Leuchtturm", "Weißes Haus", "Deutscher")' : ''}; "translation" holds the Chinese.`;
+    const glossed = `English or German text with its Chinese translation beside it ("Haus 房子", "spill the beans 泄密")`;
+    if (!isChinese(input)) return `The input mixes Chinese with English or German. Decide first what it is:
+(1) an English or German sentence that only mentions a Chinese name, place or word ("My name is 李明", "I live in 上海", "What does 你好 mean?"): ordinary foreign text. Keep the Chinese part in it exactly as typed.
+(2) ${glossed}: the input is just that foreign text, ${kept}.
+(3) a Chinese phrase or sentence with foreign names in it ("google maps 导航", "app store 打不开了"): ${wanted}\n`;
+    // 没有外文字母就不会是「外语词加中文注释」，不必多说
+    const note = /\p{Script=Latin}/u.test(input)
+        ? ` Latin letters inside it (APP, PPT, WiFi, T恤, K歌, a brand) belong to the Chinese text: say the whole thing in ${name}. Only if the input is ${glossed}, the input is just that foreign text, ${kept}.` : '';
+    return `The input is Chinese: ${wanted}${note}\n`;
+};
+
 // Get translation and contextual example
 export async function getAIContent(input: string, sourceLang: string, apiKey: string, onError?: (message: string) => void): Promise<AIContent | null> {
     const langName = getLanguageName(sourceLang);
@@ -249,7 +296,7 @@ export async function getAIContent(input: string, sourceLang: string, apiKey: st
             {
                 role: "user",
                 content: `Explain this ${langName} word or phrase to a learner: "${input}"
-
+${chineseInput(input, sourceLang, true)}
 Rules:
 ${WORD_RULES}
 
@@ -265,7 +312,8 @@ Respond in this exact JSON format only, no other text:
 }
 
 // 单次调用完成「分类 + 分析」：判断输入是单词还是句子，并返回对应的结构化结果
-export async function detectAndAnalyze(input: string, apiKey: string, onError?: (message: string) => void): Promise<DetectResult | null> {
+// target：输入中文时译成哪种语言，用界面上当前选中的语言；chosen：这种语言是用户在表单里亲手选的
+export async function detectAndAnalyze(input: string, apiKey: string, onError?: (message: string) => void, target: 'en' | 'de' = 'en', chosen = false): Promise<DetectResult | null> {
     return callOpenAI<DetectResult>(
         [
             {
@@ -281,7 +329,7 @@ STEP 1 — Classify inputType:
 - "sentence": a complete sentence or clause with a subject and predicate, OR text ending with sentence-final punctuation, OR 5+ words.
 
 STEP 2 — Detect language: "en" (English) or "de" (German).
-
+${chineseInput(input, target, chosen)}
 STEP 3 — Produce output based on inputType.
 
 If inputType is "word", respond EXACTLY in this shape:
@@ -311,7 +359,7 @@ Respond with the single matching JSON object only, no other text.`
                 const content = readContent(data, input, language);
                 return content && { inputType: 'word', language, ...content };
             }
-            if (data.inputType !== 'sentence' || !text(data.translation)) return null;
+            if (data.inputType !== 'sentence' || !text(data.translation) || untranslated(text(data.corrected), input)) return null;
             return {
                 inputType: 'sentence', language, sentence: input, ...readCorrection(text(data.corrected), input), translation: text(data.translation),
                 keywords: list(data.keywords, readKeyword), grammar: list(data.grammar, readGrammar),

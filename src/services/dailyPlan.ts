@@ -22,6 +22,8 @@ const LANGUAGE_PATTERN = ['de', 'en', 'de', 'en', 'de'] as const;
 /** 整句回忆从短句开始，超过这个词数的排在后面。 */
 const SHORT_SENTENCE_WORDS = 12;
 const INITIAL_EASE = 2.5;
+/** 第一次答「认识」的间隔，见 srs.ts；「模糊」是 1 天。 */
+const FIRST_KNOWN_DAYS = 3;
 /** 连续答对这么多次之后，从填空换成看中文说整句。 */
 const SAY_AFTER = 3;
 
@@ -41,6 +43,8 @@ export interface DailyPlan {
     triage: ReviewItem[];
     /** 今天已经答过的词和句子数，网页和 Codex 都算。 */
     reviewedToday: number;
+    /** 其中第一次答就认识的词数。 */
+    knownToday: number;
 }
 export interface DailyPlanInput {
     words: Word[];
@@ -52,6 +56,8 @@ export interface DailyPlanInput {
     pendingWordIds?: Set<string>;
     /** 今天第一次开始时定下的模式，中途不再改变。 */
     mode?: DailyPlan['mode'];
+    /** 今天在本机练习时答过、还要再来一遍的题。第一次忘记的旧词，状态和刚学的新词一样，靠它区分。 */
+    practised?: Set<string>;
     /** 做完之后再来一份：不扣除今天做过的数量；没有到期内容时提前拿后面的。 */
     extra?: boolean;
 }
@@ -90,12 +96,15 @@ export function newSentenceKind(item: ReviewItem, state: ReviewState | undefined
     return state.reps >= SAY_AFTER ? 'say' : 'gap';
 }
 
-export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, extra = false }: DailyPlanInput): DailyPlan {
+export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, practised, extra = false }: DailyPlanInput): DailyPlan {
     const dayOf = dayFormatter(timezone);
     const stateById = new Map(states.map((state) => [state.wordId, state]));
     const reviewedToday = (state: ReviewState) => state.lastReviewedAt !== null && dayOf(state.lastReviewedAt) === today;
     const done = { sentences: 0, words: 0, fresh: 0 };
-    let backlog = 0;
+    let backlog = 0, unsureBacklog = 0;
+    // 今天第一次答又没想起来的词，各道练习题的作答时间，第一个答上来的旧词的时间。
+    const unsure: { at: number; old: boolean }[] = [], practisedAt: number[] = [];
+    let firstKnown = Infinity, knownToday = 0;
     // 今天已经看过或排进来的原句。从句子里添加的词以这句话为例句，答案一翻开，同一句里的其他题就等于看过了，所以一天只出一个。
     const texts = new Set<string>();
     const noteText = (item: Word | SavedSentence) => { const text = textOf(item); if (text) texts.add(text); };
@@ -105,10 +114,21 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     for (const word of words) {
         const state = stateById.get(word.id);
         if (!state || word.id.startsWith('temp_') || pendingWordIds?.has(word.id)) continue;
-        const firstReviewedToday = reviewedToday(state) && state.reps + state.lapses === 1;
-        // 按今天开始时的数量判断是否还在摸底。只凭状态分不清今天是第一次答还是第一次忘，所以开始之后以记下的模式为准。
-        if ((state.lastReviewedAt === null || firstReviewedToday) && word.timestamp < TRIAGE_BACKLOG_BEFORE && dayOf(word.timestamp) < today) backlog++;
-        if (reviewedToday(state)) { noteText(word); if (firstReviewedToday) done.fresh++; else done.words++; continue; }
+        const firstReviewedToday = reviewedToday(state) && state.reps + state.lapses === 1 && !practised?.has(wordKey(word.id));
+        // 按今天开始时的数量判断是否还在摸底。答了没想起来的，只凭状态分不清是第一次答还是练过的词第一次忘，另外记数。
+        const old = (state.lastReviewedAt === null || firstReviewedToday) && word.timestamp < TRIAGE_BACKLOG_BEFORE && dayOf(word.timestamp) < today;
+        if (old) backlog++;
+        if (firstReviewedToday) {
+            const at = Date.parse(state.lastReviewedAt!);
+            if (state.reps === 0) { unsure.push({ at, old }); if (old) unsureBacklog++; }
+            else firstKnown = Math.min(firstKnown, at);
+            if (state.intervalDays === FIRST_KNOWN_DAYS) knownToday++;
+        }
+        if (reviewedToday(state)) {
+            noteText(word);
+            if (firstReviewedToday) done.fresh++; else { done.words++; practisedAt.push(Date.parse(state.lastReviewedAt!)); }
+            continue;
+        }
         const candidate: Candidate = { item: wordItem(word, state), language: word.language, state, createdAt: word.timestamp || 0 };
         if (state.lastReviewedAt === null) {
             // 当天存的词隔天再问。
@@ -122,7 +142,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         const state = stateById.get(sentence.id);
         // 题面就是中文，没有译文的句子无法提问。
         if (!state || !sentence.sentence_cn.trim()) continue;
-        if (reviewedToday(state)) { noteText(sentence); done.sentences++; continue; }
+        if (reviewedToday(state)) { noteText(sentence); done.sentences++; practisedAt.push(Date.parse(state.lastReviewedAt!)); continue; }
         const candidate: Candidate = { item: { key: sentenceKey(sentence.id), kind: 'sentence', sentence }, language: sentence.language, state, createdAt: Date.parse(sentence.created_at) || 0 };
         if (state.lastReviewedAt === null) { if (dayOf(sentence.created_at) < today) newSentences.push(candidate); }
         else (state.due > today ? ahead : dueSentences).push(candidate);
@@ -155,14 +175,30 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         return items;
     };
 
-    const mode = startedMode ?? (backlog >= TRIAGE_MIN_BACKLOG ? 'triage' : 'steady');
+    // 一份总是先练习、再过旧词：在第一个答上来的旧词之前没想起来的，是练习题。换设备接着答时只能这样分辨。
+    const practiceDone = done.sentences + done.words;
+    const leading = unsure.filter(({ at }) => at < firstKnown).sort((a, b) => a.at - b.at);
+    // 过到旧词时练习还没做满，之后又做了练习、或还有到期的词：前面是昨晚那一份过了零点接着答的，不算今天的练习。
+    const practisedFirst = practisedAt.filter((at) => at < firstKnown).length;
+    const carriedOver = firstKnown < Infinity && practisedFirst + leading.length < TRIAGE_PRACTICE
+        && (practiceDone > practisedFirst || missed.length + shaky.length + solid.length > 0);
+    const missedPractice = carriedOver ? [] : leading.slice(0, Math.max(0, TRIAGE_PRACTICE - practiceDone));
+    // 本机没有记下模式（换了设备）又分不清时，看已经做了几道练习：摸底只有三道，超过就是平时的一份。
+    // 旧词只剩 20 个上下的那一两天，连着忘了几道再换设备，仍可能认错，只影响那天的题数。
+    const triageDay = backlog - unsureBacklog >= TRIAGE_MIN_BACKLOG || (backlog - missedPractice.filter(({ old }) => old).length >= TRIAGE_MIN_BACKLOG
+        && practiceDone + unsure.filter(({ at }) => practisedAt.some((practised) => at < practised)).length <= TRIAGE_PRACTICE);
+    const mode = startedMode ?? (triageDay ? 'triage' : 'steady');
     const past = extra ? { sentences: 0, words: 0, fresh: 0 } : done;
     let sentenceSlots: number, freshSlots: number, wordSlots: number;
     if (mode === 'triage') {
-        const left = Math.max(0, TRIAGE_PRACTICE - past.sentences - past.words);
-        sentenceSlots = Math.min(left, Math.max(0, TRIAGE_SENTENCES - past.sentences));
-        wordSlots = left - sentenceSlots;
-        freshSlots = Math.max(0, TRIAGE_FRESH - past.fresh);
+        const missedToday = extra ? 0 : missedPractice.length;
+        // 在 Codex 里多练的不占旧词的名额。
+        const answered = Math.min(past.sentences + past.words + missedToday, TRIAGE_PRACTICE);
+        const left = Math.max(0, TRIAGE_PRACTICE + TRIAGE_FRESH - answered - (past.fresh - missedToday));
+        const practiceSlots = Math.min(left, TRIAGE_PRACTICE - answered);
+        sentenceSlots = Math.min(practiceSlots, Math.max(0, TRIAGE_SENTENCES - past.sentences));
+        wordSlots = practiceSlots - sentenceSlots;
+        freshSlots = left - practiceSlots;
     } else {
         const left = Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh);
         sentenceSlots = Math.min(left, Math.max(0, DAILY_SENTENCES - past.sentences));
@@ -199,14 +235,15 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         (index) => (index === 0 && solidSlot ? take(solid) : undefined) || nextLearning() || take(solid));
     const missing = wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length;
     pickedSentences.push(...takeMany(missing, (index) => nextSentence(sentenceSlots + index)));
-    // 平时练习内容不够时用新词补足；摸底期间本来就以旧词为主，不再加码。
-    if (mode === 'steady') triage.push(...takeMany(wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length, () => take(fresh)));
+    // 练习内容不够时用没问过的词补足，一份的总数不变。
+    triage.push(...takeMany(wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length,
+        (index) => take(fresh, mode === 'triage' ? triageLanguage(freshSlots + index) : undefined)));
 
     // 句子夹在单词中间，不连着出。
     const practice = pickedWords;
     pickedSentences.forEach((item, index) => practice.splice(Math.min(practice.length, 1 + index * 3), 0, item));
     if (extra && practice.length + triage.length === 0) practice.push(...takeMany(DAILY_SIZE, () => take(ahead)));
-    return { mode, practice, triage, reviewedToday: reviewed };
+    return { mode, practice, triage, reviewedToday: reviewed, knownToday };
 }
 
 /** 练习题约半分钟一道，摸底约 8 秒一个。 */

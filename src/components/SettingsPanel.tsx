@@ -6,17 +6,20 @@ import { getWordsCacheStats, clearWordsCache } from '../services/wordsCache';
 import { getSentencesCacheStats, clearSentencesCache } from '../services/sentencesCache';
 import { clearNewSentences } from '../services/newSentences';
 import { getMaterialSyncStatus, getMaterialOperations, exportMaterialRecovery, retryFailedMaterialOperations, discardMaterialOperation, discardLegacyMaterialData } from '../services/materialQueue';
+import { getPendingReviewEventCount } from '../services/reviewEventQueue';
+import { learningRequest } from '../services/learningApi';
 import { STORAGE_KEYS } from '../constants';
 import CodexConnectionPanel from './CodexConnectionPanel';
 
 type RecoveryOperation = { id: string; kind: 'word' | 'sentence'; action: 'add' | 'delete' | 'update'; status: 'pending' | 'failed'; error?: string; created_at: string };
 const actionClass = 'px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50';
 
-function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
+function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
     const [audioStats, setAudioStats] = useState<{ count: number; totalSize: number } | null>(null);
     const [wordStats, setWordStats] = useState<{ count: number; pendingCount: number } | null>(null);
     const [sentenceStats, setSentenceStats] = useState<{ count: number; pendingCount: number } | null>(null);
     const [syncStatus, setSyncStatus] = useState<{ pending: number; failed: number; legacy: number } | null>(null);
+    const [pendingReviews, setPendingReviews] = useState(0);
     const [operations, setOperations] = useState<RecoveryOperation[]>([]);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -25,13 +28,14 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, 
     const mounted = useRef(false);
     const lock = useRef(false);
     const refresh = useCallback(async () => {
-        const results = await Promise.allSettled([getCacheStats(), getWordsCacheStats(userId), getSentencesCacheStats(userId), getMaterialSyncStatus(userId), getMaterialOperations(userId)]);
+        const results = await Promise.allSettled([getCacheStats(), getWordsCacheStats(userId), getSentencesCacheStats(userId), getMaterialSyncStatus(userId), getMaterialOperations(userId), getPendingReviewEventCount(userId)]);
         if (!mounted.current) return;
         if (results[0].status === 'fulfilled') setAudioStats(results[0].value);
         if (results[1].status === 'fulfilled') setWordStats(results[1].value);
         if (results[2].status === 'fulfilled') setSentenceStats(results[2].value);
         if (results[3].status === 'fulfilled') setSyncStatus(results[3].value);
         if (results[4].status === 'fulfilled') setOperations(results[4].value);
+        if (results[5].status === 'fulfilled') setPendingReviews(results[5].value);
         if (results.some((result) => result.status === 'rejected')) setError('部分本机数据暂时无法读取，请稍后重试。');
     }, [userId]);
     useEffect(() => {
@@ -39,7 +43,8 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, 
         void refresh();
         window.addEventListener('focus', refresh);
         return () => { mounted.current = false; window.removeEventListener('focus', refresh); };
-    }, [refresh]);
+        // revision：设置开着时后台同步完成或词句重新下载，也要重新读数量
+    }, [refresh, revision]);
     const run = useCallback(async (operation: () => Promise<void>) => {
         if (lock.current) return;
         lock.current = true; setBusy(true); setError(''); setMessage('');
@@ -65,10 +70,15 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, 
     const clearData = () => run(async () => {
         if (!navigator.onLine) { setMessage('离线时不能清理：清理后需要联网重新下载，才能继续查看。'); return; }
         if (!confirm('清理当前账号已经同步的本机缓存？云端数据和所有待同步操作都会保留。')) return;
+        // 设备显示有网，云端也可能连不上。先确认能重新下载，再清理。
+        try { await learningRequest('/words?limit=1', { userId, signal: AbortSignal.timeout(10_000) }); }
+        catch { if (mounted.current) setError('现在连不上云端，没有清理。请稍后再试。'); return; }
         await Promise.all([clearWordsCache(userId), clearSentencesCache(userId), clearNewSentences(userId)]);
         // 清理后立即重新下载，避免词表看起来像被清空
-        await onSyncRequested?.();
-        if (mounted.current) setMessage('已清理当前账号的已同步缓存，并从云端重新读取。');
+        const reloaded = await onSyncRequested?.();
+        if (!mounted.current) return;
+        if (!reloaded) setError('缓存已经清理，但没能从云端重新读取完整。云端的内容没有变，请稍后刷新页面。');
+        else setMessage('已清理当前账号的已同步缓存，并从云端重新读取。');
     });
     const size = audioStats ? audioStats.totalSize < 1024 * 1024 ? `${(audioStats.totalSize / 1024).toFixed(1)} KB` : `${(audioStats.totalSize / (1024 * 1024)).toFixed(1)} MB` : '';
 
@@ -91,7 +101,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, 
             <dl className="space-y-2 text-sm text-slate-600 dark:text-slate-400">
                 <div className="flex justify-between"><dt>词汇缓存</dt><dd>{wordStats?.count ?? '…'} 个</dd></div>
                 <div className="flex justify-between"><dt>句子缓存</dt><dd>{sentenceStats?.count ?? '…'} 条</dd></div>
-                <div className="flex justify-between"><dt>待同步</dt><dd>{syncStatus?.pending ?? '…'} 项</dd></div>
+                <div className="flex justify-between"><dt>待同步</dt><dd>{syncStatus ? syncStatus.pending + pendingReviews : '…'} 项</dd></div>
                 {!!syncStatus?.failed && <div className="flex justify-between text-amber-700 dark:text-amber-400"><dt>需要处理</dt><dd>{syncStatus.failed} 项</dd></div>}
             </dl>
             {!!syncStatus?.failed && <div className="space-y-2">
@@ -107,7 +117,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, 
                 {exported && <button type="button" disabled={busy} className="underline" onClick={() => { if (confirm('确认已经保存备份，并清除无法确认账号的旧版本机数据？当前账号的云端数据和新队列会保留。')) void run(async () => { await discardLegacyMaterialData(); }); }}>清理已备份的旧数据</button>}
             </div>}
             <div className="flex flex-wrap gap-2">
-                {!!(syncStatus?.failed || syncStatus?.pending || syncStatus?.legacy) && <button type="button" disabled={busy} className={actionClass} onClick={() => void exportRecovery()}>下载恢复备份</button>}
+                {!!(syncStatus?.failed || syncStatus?.pending || syncStatus?.legacy || pendingReviews) && <button type="button" disabled={busy} className={actionClass} onClick={() => void exportRecovery()}>下载恢复备份</button>}
                 <button type="button" disabled={busy || !((wordStats?.count || 0) + (sentenceStats?.count || 0))} className={actionClass} onClick={() => void clearData()}>清理已同步缓存</button>
             </div>
         </section>

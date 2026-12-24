@@ -40,7 +40,7 @@ description: "Practice with the user's connected Vocab Tracker words and saved s
 用户说“把这个词/句子加入生词本”等明确添加请求时直接处理，不追加语言、分类或保存确认。根据当前内容判断英语/德语、词或句子；可以补中文释义、简短例句或中译。分类无须追问，单词默认留空。只有指代确实不清楚且上下文无法辨认时，才简短确认要添加的内容。
 
 - 单词用 `add-word`，保留原词字形和德语名词大小写；需要 `vocabulary:write`。新增结果的 `meta.created` 为 true 才说已新增，`meta.duplicate` 为 true 时说明它已在生词本中，使用返回的已有 ID，不把它算成又新增一条。
-- 句子用 `save-sentence`，包含原句、中文译文、语言和有依据的 `source_words`（没有就空数组）；需要 `sentences:write`。不为了添加句子先强行创建单词。
+- 句子用 `save-sentence`，包含原句、中文译文、语言和有依据的 `source_words`（没有就空数组）；需要 `sentences:write`。`meta.duplicate` 为 true 时说明这句早已收藏，保留的是原来的译文和来源，不说成这次新加入。不为了添加句子先强行创建单词。
 - 只在服务端确认成功后说“已加入”；失败则说明未确认或等待同步，并保留原请求 ID。如果 `status` 已显示缺少 `vocabulary:write`，不要调用 add-word 或创建待写入请求；简短提示用户在网站现有 Codex 连接上开启“允许保存新词”，保留当前令牌。已知缺少句子权限时同样先说明、不尝试写入。权限在调用期间失效的 403 才按失败恢复处理。不因添加成功就自动给新词评分，评分仍要求真实作答。
 
 用户要求本次不保存时不自动追加素材；明确的后续“把这个加入生词本”只授权保存所指条目，不恢复整场练习被禁止的 session/event/finish 或其他待写入记录。开启新增权限也不恢复这些记录。

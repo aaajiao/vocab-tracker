@@ -73,6 +73,7 @@ brew install supabase/tap/supabase
 5. 升级网页词句可靠性修复时，先应用 `supabase/migrations/20260923181745_browser_material_reliability.sql`，再部署网页与 API。新增句子收据并保留分析字段、来源和创建时间。删除和例句编辑接口仅供网页登录使用，不扩大个人连接的新增权限。
 6. 应用 `supabase/migrations/20261224082905_rls_initplan_and_index_cleanup.sql`，让权限策略每条语句只计算一次登录用户，并删除没有实际收益的句子语言索引。访问规则不变，与新旧网页都兼容，不需要配合部署。
 7. 应用 `supabase/migrations/20261224125801_sentence_review_events.sql`，新增整句作答记录表，仅服务端可读和追加。与旧网页兼容；表建好之前新网页只练单词，整句不出题。回滚时重新部署旧版本即可，保留这张表和其中的记录。
+8. 应用 `supabase/migrations/20261224202736_review_once_a_day.sql`，网页对同一个词的作答每个学习日只有先传到的一次计入排期，同一天在另一台设备上再答只留在历史里。Codex 练习的规则不变，已有数据不动，与新旧网页都兼容，不需要配合部署。
 
 新项目直接执行最终 `schema.sql`。回滚到旧版网页前，必须评估其直接写复习状态的权限要求，不能静默撤掉事件保护。
 

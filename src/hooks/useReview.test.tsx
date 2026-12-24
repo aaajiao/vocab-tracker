@@ -419,10 +419,10 @@ describe('useReview', () => {
             });
             await act(async () => root.render(<Probe online list={list} />)); await settle(() => paths().includes('/review'));
             await act(async () => current.startSession());
-            expect(current.session!.questions).toHaveLength(30);
+            expect(current.session!.questions).toHaveLength(33);
             const shown = asked()!;
             await act(async () => download.resolve());
-            await settle(() => current.session!.questions.length !== 30);
+            await settle(() => current.session!.questions.length !== 33);
             // 正在看的这一题不换，恰好也在今天到期的词里，合计 10 题
             const ids = current.session!.questions.map(({ item }) => itemId(item));
             expect(ids[0]).toBe(shown);

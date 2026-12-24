@@ -94,7 +94,7 @@ describe('编辑框', () => {
         await open({ kind: 'sentence', sentence }); await type('原句', 'Die Wand hat einen Riss.'); await click('删掉语法点 编的');
         await type('重点词 2', ''); expect(dialog().textContent).toContain('重点词和它的意思都要填'); expect(button('保存').disabled).toBe(true);
         await type('重点词 2 的意思', ''); await click('保存');
-        expect(save.mock.lastCall![0][0].body).toEqual({ sentence: 'Die Wand hat einen Riss.', keywords: [{ word: 'Riss', meaning: '裂缝' }], source_words: ['Riss'], grammar: [] });
+        expect(save.mock.lastCall![0][0].body).toEqual({ sentence: 'Die Wand hat einen Riss.', sentence_cn: sentence.sentence_cn, keywords: [{ word: 'Riss', meaning: '裂缝' }], source_words: ['Riss'], grammar: [] });
         expect(save.mock.lastCall![0]).toHaveLength(3);
     });
     it('重新解析句子：单词例句只更新译文，自己输入的句子连重点词和语法点一起更新', async () => {

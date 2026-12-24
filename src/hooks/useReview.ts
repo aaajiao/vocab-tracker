@@ -11,6 +11,13 @@ import { learningRequest, learningErrorMessage, LearningApiError, type ApiReview
 import { useNewSentences } from './useNewSentences';
 import { useToday } from './useToday';
 
+/** 今天已经开始过的话，本机记下的模式和练过的题。 */
+function startedPlan(userId: string | undefined, day: string): { mode?: DailyPlan['mode']; practised?: Set<string> } {
+    if (!userId) return {};
+    const { mode, repeats } = loadTodayRecord(userId, day);
+    return { mode, practised: new Set(repeats.map(({ key }) => key)) };
+}
+
 function deviceTimezone(): string { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
 
 /** 一道题。attempt 从 1 开始，大于 1 的是当次末尾的重复，只在本机进行。 */
@@ -38,7 +45,7 @@ export interface ReviewToday {
     done: boolean;
     /** 今天的做完或没有到期内容时，是否还能多练一份。 */
     canPractiseMore: boolean;
-    /** 摸底时答“认识”的个数，只在本次打开期间统计。 */
+    /** 今天第一次答就“认识”的词数，按复习记录算，刷新或换设备后一样。 */
     knownAlready: number;
 }
 interface UseReviewProps {
@@ -88,7 +95,6 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     const [timezoneView, setTimezoneView] = useState({ userId, timezone: deviceTimezone() });
     const [failedView, setFailedView] = useState<{ userId?: string; count: number }>({ count: 0 });
     const [recordVersion, setRecordVersion] = useState(0);
-    const [known, setKnown] = useState<{ userId?: string; day: string; count: number }>({ day: '', count: 0 });
     const timezoneRef = useRef({ userId, timezone: deviceTimezone() });
     const userRef = useRef(userId);
     const materials = useRef({ words, sentences, pendingWordIds });
@@ -272,8 +278,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     /** 按当前内存中的数据出题，不等下一次渲染。 */
     const currentPlan = useCallback((extra = false) => {
         const zone = timezoneRef.current.timezone, day = dayFormatter(zone)(new Date());
-        const mode = userRef.current ? loadTodayRecord(userRef.current, day).mode : undefined;
-        return buildDailyPlan({ ...materials.current, states: statesRef.current, today: day, timezone: zone, mode, extra });
+        return buildDailyPlan({ ...materials.current, states: statesRef.current, today: day, timezone: zone, ...startedPlan(userRef.current, day), extra });
     }, []);
     const updateRecord = useCallback((day: string, change: Partial<Pick<TodayRecord, 'done' | 'mode' | 'repeats'>>) => {
         const owner = userRef.current;
@@ -392,7 +397,6 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
                 const projected = projectReviewStates(statesRef.current, [{ sequence: 0, user_id: userId, event, status: 'pending' }]);
                 statesRef.current = projected;
                 setView({ userId, states: projected });
-                if (item.kind === 'triage' && grade === 'known') setKnown((old) => ({ userId, day: started.day, count: old.userId === userId && old.day === started.day ? old.count + 1 : 1 }));
                 callbacks.current.onPendingChange?.();
             }
             const live = sessionRef.current;
@@ -422,7 +426,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     }, [states, words, sentences]);
     const todayView = useMemo((): ReviewToday => {
         const record = userId ? loadTodayRecord(userId, today) : null;
-        const input = { words, sentences, pendingWordIds, states, today, timezone, mode: record?.mode };
+        const input = { words, sentences, pendingWordIds, states, today, timezone, ...startedPlan(userId, today) };
         const plan = buildDailyPlan(input);
         const keys = new Set([...words.map((word) => wordKey(word.id)), ...sentences.map((sentence) => sentenceKey(sentence.id))]);
         const repeats = record?.repeats.filter((entry) => keys.has(entry.key)).length || 0;
@@ -431,9 +435,9 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         return { mode: plan.mode, practice: plan.practice.length, triage: plan.triage.length, repeats, remaining, done, reviewed: plan.reviewedToday,
             minutes: estimateMinutes(plan.practice.length + repeats, plan.triage.length),
             canPractiseMore: (done || remaining === 0) && planSize(buildDailyPlan({ ...input, extra: true })) > 0,
-            knownAlready: known.userId === userId && known.day === today ? known.count : 0 };
+            knownAlready: plan.knownToday };
         // recordVersion：本机进度写入后重新读取
-    }, [words, sentences, pendingWordIds, states, today, timezone, userId, known, recordVersion]);
+    }, [words, sentences, pendingWordIds, states, today, timezone, userId, recordVersion]);
 
     // 今天和明天要用新句子问的词，提前在后台写好；明天没有网络也能用。
     useEffect(() => {
@@ -441,7 +445,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         // 只是在刷新：正在写的接着写，刷新完再按新的计划来
         if (loading || wordsLoading) return;
         const input = { words, sentences, pendingWordIds, states, timezone };
-        const plans = [buildDailyPlan({ ...input, today, mode: loadTodayRecord(userId, today).mode }), buildDailyPlan({ ...input, today: addDays(today, 1) })];
+        const plans = [buildDailyPlan({ ...input, today, ...startedPlan(userId, today) }), buildDailyPlan({ ...input, today: addDays(today, 1) })];
         const items = plans.flatMap((plan) => [...plan.practice, ...plan.triage]);
         const stateById = new Map(states.map((state) => [state.wordId, state]));
         const targets = new Map<string, Word>();

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { parseJSONResponse, getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory, writeReviewSentences, checkReviewSentences } from './openai';
+import { parseJSONResponse, getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory, writeReviewSentences, checkReviewSentences, isChinese } from './openai';
 import type { Word } from '../types';
 
 describe('parseJSONResponse', () => {
@@ -261,6 +261,61 @@ describe('改正输入里的笔误', () => {
         answer(word({ language: 'en', word: input, partOfSpeech: 'noun', example }));
         expect((await detectAndAnalyze(input, 'k'))?.corrected).toBe(corrected);
         expect((await getAIContent(input, 'en', 'k'))?.corrected).toBe(corrected);
+    });
+
+    it('输入中文时译成当前语言；没有译出来就不用，不会把中文当外语存', async () => {
+        const sentence = (fields: object) => ({ inputType: 'sentence', language: 'de', translation: '我想买一把新伞。', keywords: [], grammar: [], register: 'daily', ...fields });
+        const fetch = answer(sentence({ corrected: 'Ich möchte einen neuen Schirm kaufen.' }));
+        expect(await detectAndAnalyze('我想买一把新伞。', 'k', undefined, 'de')).toMatchObject({ language: 'de', corrected: 'Ich möchte einen neuen Schirm kaufen.' });
+        const prompt = () => JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
+        expect(prompt()).toContain('how to say it in German');
+        await detectAndAnalyze('Ich mag 你好.', 'k'); expect(prompt()).not.toContain('The input is Chinese');
+        for (const corrected of ['', '我想买一把新伞。', '我想买把新伞。']) {
+            answer(sentence({ corrected })); const onError = vi.fn();
+            expect(await detectAndAnalyze('我想买一把新伞。', 'k', onError)).toBeNull(); expect(onError).toHaveBeenCalled();
+        }
+        answer(word({ word: '雨伞' })); expect(await detectAndAnalyze('雨伞', 'k')).toBeNull(); expect(await getAIContent('雨伞', 'de', 'k')).toBeNull();
+        answer(word({ word: 'Schirm', partOfSpeech: 'noun' })); expect((await getAIContent('雨伞', 'de', 'k'))?.corrected).toBe('Schirm');
+    });
+    it('中文里夹着外文词的也是中文；译了一半的不用', async () => {
+        for (const text of ['我想买一件T恤。', '今天的PPT还没做完。', '我用iPhone拍照', 'T恤', 'K歌', '3D打印', 'Haus 房子', 'Google Maps 导航', 'Apple Watch 表带', 'PDF 转 Word', 'USB Type-C 线', '用 google maps 导航']) expect(isChinese(text)).toBe(true);
+        for (const text of ['Haus', 'What does 你好 mean?', 'Ich mag 你好.', '你好 means hello', '', '123']) expect(isChinese(text)).toBe(false);
+        // 只看字面分不清的，不能拦着不让存
+        for (const text of ['My name is 李明', 'I live in 上海浦东新区', 'Was bedeutet 加油？', 'google maps 导航', 'spill the beans 泄密', 'Guten Morgen, 王老师!', 'Danke, 小王!']) expect(isChinese(text)).toBe(false);
+        const fetch = answer({ inputType: 'sentence', language: 'en', corrected: 'I want to buy a T-shirt.', translation: '我想买一件T恤。', keywords: [], grammar: [] });
+        expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toMatchObject({ corrected: 'I want to buy a T-shirt.' });
+        const prompt = JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
+        expect(prompt).toContain('how to say it in English'); expect(prompt).toContain('belong to the Chinese text');
+        for (const corrected of ['', '我想买一件T恤。', 'I want to buy a T恤.']) {
+            answer({ inputType: 'sentence', language: 'en', corrected, translation: '我想买一件T恤。', keywords: [], grammar: [] });
+            expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toBeNull();
+        }
+    });
+
+    it('分不清是外语还是中文的，由 AI 判断：外语里提到中文的照原样留着', async () => {
+        const sentence = (corrected: string) => ({ inputType: 'sentence', language: 'en', corrected, translation: '我叫李明。', keywords: [], grammar: [] });
+        const fetch = answer(sentence('My name is 李明'));
+        expect(await detectAndAnalyze('My name is 李明', 'k')).toMatchObject({ sentence: 'My name is 李明', translation: '我叫李明。' });
+        const prompt = JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
+        expect(prompt).toContain('Decide first what it is'); expect(prompt).not.toContain('The input is Chinese');
+        answer(word({ language: 'en', word: 'Google Maps navigation' })); expect(await detectAndAnalyze('google maps 导航', 'k')).toMatchObject({ corrected: 'Google Maps navigation' });
+        // 没有译，只改了大小写
+        answer(word({ language: 'en', word: 'Google Maps 导航' })); expect(await detectAndAnalyze('google maps 导航', 'k')).toBeNull();
+    });
+
+    it('译出来的德语名词不带冠词，自己写的照旧', async () => {
+        const noun = word({ word: 'der Leuchtturm', partOfSpeech: 'noun', nounWithArticle: 'der Leuchtturm', translation: '灯塔' });
+        answer(noun); expect(await getAIContent('灯塔', 'de', 'k')).toMatchObject({ corrected: 'Leuchtturm', translation: 'der Leuchtturm; 灯塔' });
+        answer(noun); expect((await getAIContent('der Leuchtturm', 'de', 'k'))?.corrected).toBeUndefined();
+        // 中文照抄进了 word，德语只写在带冠词的写法里
+        answer(word({ word: '剪刀', partOfSpeech: 'noun', nounWithArticle: 'die Schere' })); expect((await getAIContent('剪刀', 'de', 'k'))?.corrected).toBe('Schere');
+        answer(word({ word: '剪刀', partOfSpeech: 'noun', nounWithArticle: 'die 剪刀' })); expect(await getAIContent('剪刀', 'de', 'k')).toBeNull();
+        answer(word({ word: '男孩', partOfSpeech: 'noun', nounWithArticle: 'der Junge' })); expect((await getAIContent('男孩', 'de', 'k'))?.corrected).toBe('Junge');
+        // 英语里的 die 不是冠词
+        answer(word({ language: 'en', word: 'die casting', partOfSpeech: 'noun' })); expect(await detectAndAnalyze('压铸', 'k')).toMatchObject({ corrected: 'die casting' });
+        // 去掉冠词后词尾也要变的，留着冠词
+        for (const kept of ['das Weiße Haus', 'die Erste Hilfe']) { answer(word({ word: kept, partOfSpeech: 'noun' })); expect((await getAIContent('某个词', 'de', 'k'))?.corrected).toBe(kept); }
+        answer(word({ word: 'die Nase voll haben', partOfSpeech: 'phrase' })); expect((await getAIContent('受够了', 'de', 'k'))?.corrected).toBe('die Nase voll haben');
     });
 
     it('英语单词不套用德语的大小写规则', async () => {

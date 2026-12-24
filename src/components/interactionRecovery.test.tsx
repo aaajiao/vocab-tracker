@@ -6,8 +6,12 @@ import UndoToast from './UndoToast';
 import SettingsPanel from './SettingsPanel';
 import type { Word } from '../types';
 import { STORAGE_KEYS } from '../constants';
-import { addPendingWord } from '../services/wordsCache';
+import { addPendingWord, getAllCachedWords, setCachedWords } from '../services/wordsCache';
+import { enqueueReviewEvent } from '../services/reviewEventQueue';
+import { discardMaterialOperation, getMaterialOperations } from '../services/materialQueue';
 
+const request = vi.hoisted(() => vi.fn());
+vi.mock('../services/learningApi', async original => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
 vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('./CodexConnectionPanel', () => ({ default: () => null }));
 
@@ -71,7 +75,7 @@ describe('设置里的清理操作', () => {
 
     it('清空密钥输入框等同于删除，清理缓存后立即重新读取', async () => {
         vi.stubGlobal('confirm', () => true);
-        const synced = vi.fn(async () => {}); const setApiKey = vi.fn();
+        const synced = vi.fn(async (): Promise<boolean> => true); const setApiKey = vi.fn();
         await addPendingWord({ ...word, id: '11111111-1111-4111-8111-111111111111' }, 'user-a');
         localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-old');
         await act(async () => root.render(<SettingsPanel userId="user-a" apiKey="sk-old" setApiKey={setApiKey} onSyncRequested={synced} />));
@@ -89,7 +93,31 @@ describe('设置里的清理操作', () => {
         expect(synced).not.toHaveBeenCalled();
         online.mockReturnValue(true);
         await vi.waitFor(() => expect(button('清理已同步缓存').disabled).toBe(false));
+        // 设备显示有网但连不上云端：什么都不清，也不说已经清理
+        await setCachedWords([word], 'user-a');
+        request.mockRejectedValueOnce(new Error('offline'));
         await act(async () => button('清理已同步缓存').click());
-        await vi.waitFor(() => expect(synced).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(host.textContent).toContain('没有清理'));
+        expect(synced).not.toHaveBeenCalled(); expect(await getAllCachedWords('user-a')).toEqual(expect.arrayContaining([word]));
+        const ready = () => vi.waitFor(() => expect(button('清理已同步缓存').disabled).toBe(false));
+        request.mockResolvedValue({ data: [] }); await ready();
+        await act(async () => button('清理已同步缓存').click());
+        await vi.waitFor(() => expect(host.textContent).toContain('并从云端重新读取'));
+        expect(synced).toHaveBeenCalledOnce();
+        await setCachedWords([word], 'user-a'); await act(async () => { window.dispatchEvent(new Event('focus')); }); await ready(); synced.mockResolvedValueOnce(false);
+        await act(async () => button('清理已同步缓存').click());
+        await vi.waitFor(() => expect(host.textContent).toContain('没能从云端重新读取完整'));
+        expect(host.textContent).not.toContain('已清理当前账号');
+    });
+    it('待同步的数量包含还没发出的复习作答', async () => {
+        await enqueueReviewEvent('user-b', { id: crypto.randomUUID(), word_id: 'word-a', grade: 'known', source: 'web', practiced_at: '2026-09-23T10:00:00.000Z', timezone: 'UTC' });
+        await addPendingWord({ ...word, id: crypto.randomUUID() }, 'user-b');
+        await act(async () => root.render(<SettingsPanel userId="user-b" apiKey="" setApiKey={() => {}} />));
+        await vi.waitFor(() => expect(host.textContent).toContain('待同步2 项'));
+        expect(button('下载恢复备份')).toBeDefined();
+        // 设置开着时后台同步完成，数量跟着更新
+        await discardMaterialOperation('user-b', (await getMaterialOperations('user-b'))[0].id);
+        await act(async () => root.render(<SettingsPanel userId="user-b" apiKey="" setApiKey={() => {}} revision="1/0/0/0" />));
+        await vi.waitFor(() => expect(host.textContent).toContain('待同步1 项'));
     });
 });

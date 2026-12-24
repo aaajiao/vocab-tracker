@@ -61,13 +61,59 @@ describe('摸底期间的一份', () => {
         expect(plan({ words: old.words, states: answered, today: addDays(TODAY, 1) }).mode).toBe('steady');
     });
 
-    it('30 个旧词过完当天就不再出，练习部分单独计数', () => {
+    it('没有可练习的内容时用旧词补足，答完当天就不再出', () => {
         const old = backlog(100);
-        const states = old.states.map((entry, i) => i < 30 ? applyGrade(entry, i % 2 ? 'known' : 'forgot', TODAY, at(TODAY)) : entry);
+        expect(plan(old)).toMatchObject({ practice: [], triage: { length: 33 } });
+        const states = old.states.map((entry, i) => i < 33 ? applyGrade(entry, i % 2 ? 'known' : 'forgot', TODAY, at(TODAY)) : entry);
         expect(all(plan({ words: old.words, states }))).toEqual([]);
         const extra = plan({ words: old.words, states, extra: true });
-        expect(extra.triage).toHaveLength(30);
-        expect(ids(extra.triage).some((id) => Number(id.slice(4)) < 30)).toBe(false);
+        expect(extra.triage).toHaveLength(33);
+        expect(ids(extra.triage).some((id) => Number(id.slice(4)) < 33)).toBe(false);
+    });
+
+    it('练习里第一次忘的旧词分不清是不是新词，换设备接着答也不多不少', () => {
+        const learned = many(6, (i) => word(`p-${i}`, { timestamp: TRIAGE_BACKLOG_BEFORE - 9_000_000 - i }));
+        // 剩 24 个是摸底的最后一天，一份不到 33 题；剩 19 个已经是平时的一份
+        for (const [left, size] of [[100, 33], [24, 27], [19, DAILY_SIZE]]) for (const misses of [0, 1, 2, 3]) for (const stop of [1, 2, 4, 8, size]) {
+            const old = backlog(left), words = [...old.words, ...learned];
+            const start = [...old.states, ...learned.map(({ id }) => solid(id, '2027-03-09'))];
+            const first = plan({ words, states: start }), states = new Map(start.map((entry) => [entry.wordId, entry]));
+            let clock = Date.parse(at(TODAY));
+            const answer = (items: ReturnType<typeof all>, grade: (index: number) => ReviewGrade) => items.forEach((item, index) =>
+                states.set(itemId(item), applyGrade(states.get(itemId(item))!, grade(index), TODAY, new Date(clock += 9000).toISOString())));
+            const done = all(first).slice(0, stop);
+            expect(all(first)).toHaveLength(size);
+            answer(done, (index) => index < misses ? 'forgot' : 'known');
+            // 本机记得模式和要再来一遍的题；另一台设备什么都不记得
+            const here = { mode: first.mode, practised: new Set(done.slice(0, misses).map(({ key }) => key)) };
+            expect(all(plan({ words, states: [...states.values()], ...here }))).toHaveLength(size - stop);
+            const elsewhere = plan({ words, states: [...states.values()] });
+            expect(all(elsewhere)).toHaveLength(size - stop);
+            answer(all(elsewhere), () => 'known');
+            expect(all(plan({ words, states: [...states.values()] }))).toEqual([]);
+            expect(all(plan({ words, states: [...states.values()], ...here }))).toEqual([]);
+        }
+    });
+
+    it('过了零点才答的旧词、在 Codex 里多练的词，都不挤掉今天该有的题', () => {
+        const learned = many(16, (i) => word(`p-${i}`, { timestamp: TRIAGE_BACKLOG_BEFORE - 9_000_000 - i })), old = backlog(100);
+        const words = [...old.words, ...learned], start = [...old.states, ...learned.map(({ id }) => solid(id, '2027-03-09'))];
+        const answered = (picked: string[]) => plan({ words, states: start.map((entry) => picked.includes(entry.wordId) ? applyGrade(entry, 'known', TODAY, at(TODAY)) : entry) });
+        // 昨晚开始的一份，后 20 个旧词是今天答的
+        const late = answered(old.words.slice(0, 20).map(({ id }) => id));
+        expect([late.practice.length, late.triage.length]).toEqual([3, 10]);
+        // 其中有没想起来的，也不当成今天的练习
+        const start2 = new Map(start.map((entry) => [entry.wordId, entry]));
+        old.words.slice(0, 20).forEach(({ id }, i) => start2.set(id, applyGrade(start2.get(id)!, i < 2 ? 'forgot' : 'known', TODAY, new Date(Date.parse(at(TODAY)) + i * 9000).toISOString())));
+        const tired = plan({ words, states: [...start2.values()] });
+        expect([tired.practice.length, tired.triage.length]).toEqual([3, 10]);
+        // 做掉一道练习再打开：剩两道，不会突然一道都不剩
+        const next = tired.practice[0], id = next.kind === 'sentence' ? next.sentence.id : next.word.id;
+        start2.set(id, applyGrade(start2.get(id)!, 'known', TODAY, new Date(Date.parse(at(TODAY)) + 3_600_000).toISOString()));
+        const again = plan({ words, states: [...start2.values()] });
+        expect([again.practice.length, again.triage.length]).toEqual([2, 10]);
+        const codex = answered(learned.slice(0, 10).map(({ id }) => id));
+        expect([codex.practice.length, codex.triage.length]).toEqual([0, 30]);
     });
 
     it('上线后存的词再多也不会重新进入摸底', () => {
@@ -208,7 +254,8 @@ describe('长期表现', () => {
         const days = simulate(9, words, [], words.map(({ id }) => state(id)), () => 'known');
         for (const day of days) {
             const german = day.triage.filter((item) => item.kind !== 'sentence' && item.word.language === 'de').length;
-            expect(day.triage).toHaveLength(30);
+            // 第一天还没有练过的词，多出来的 3 个补练习的位置
+            expect(day.practice.length + day.triage.length).toBe(33);
             expect(german).toBeGreaterThanOrEqual(11);
             expect(german).toBeLessThanOrEqual(13);
         }

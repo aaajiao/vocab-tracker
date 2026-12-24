@@ -2,6 +2,7 @@ import { useState, memo } from 'react';
 import type { SentenceAnalysis, SentenceKeyword } from '../types';
 import { Icons } from './Icons';
 import { CATEGORY_CONFIG } from '../constants';
+import { isChinese } from '../services/openai';
 
 interface SentenceCardProps {
     draft: SentenceAnalysis;          // 句子分析结果（含临时占位）
@@ -62,7 +63,7 @@ function SentenceCard({
             {/* 离线 / AI 失败提示 */}
             {needsConnection && !loading && (
                 <div className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border border-amber-200/60 dark:border-amber-800/40 rounded-lg px-3 py-2">
-                    原文已更新，可手动填写翻译。{onAnalyze ? <button type="button" disabled={saving} onClick={onAnalyze} className="underline ml-1">重新解析</button> : '联网并启用网页 AI 后也可自动解析。'}
+                    {isChinese(draft.sentence) ? '原文还是中文，译成外语后才能保存。' : '原文已更新，可手动填写翻译。'}{onAnalyze ? <button type="button" disabled={saving} onClick={onAnalyze} className="underline ml-1">重新解析</button> : isChinese(draft.sentence) ? '联网并启用网页 AI 后可自动翻译。' : '联网并启用网页 AI 后也可自动解析。'}
                 </div>
             )}
 

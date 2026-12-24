@@ -159,7 +159,10 @@ export interface SentenceInput {
 }
 
 export interface SettingsPanelProps {
-    onSyncRequested?: () => Promise<void>;
+    /** 待同步、需要处理和词句的数量，有变化就重新读取本机数据。 */
+    revision?: string;
+    /** 立即同步并重新读取；只有把云端内容读完整才返回 true。 */
+    onSyncRequested?: () => Promise<boolean>;
     onAudioCacheCleared?: () => void;
     userId: string;
     apiKey: string;
