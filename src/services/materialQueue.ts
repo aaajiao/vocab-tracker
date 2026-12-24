@@ -1,6 +1,6 @@
 import type { Word, SavedSentence } from '../types';
 import { learningRequest, LearningApiError, learningErrorMessage } from './learningApi';
-import { getReviewEvents, removeReviewEventsForWord } from './reviewEventQueue';
+import { getReviewEvents, removeReviewEventsForItem } from './reviewEventQueue';
 import { remove as removeReviewState } from './reviewCache';
 import { getMaterialOperations, materialOperation, materialConfirmed, claimMaterial, failMaterial, acknowledgeMaterial, isHeld, releaseHeldMaterials, readLegacyMaterialData, retryFailedMaterialOperations, discardMaterialOperation as discardStoredOperation, discardLegacyMaterialData as discardStoredLegacy, type MaterialOperation } from './materialStore';
 export { getMaterialOperations, retryFailedMaterialOperations };
@@ -20,8 +20,8 @@ export function sentenceFromApi(row: Record<string, unknown>): SavedSentence {
 }
 export interface MaterialSyncResult { synced: number; failed: number; deadLettered: number; errors: string[]; pending: number }
 async function confirm(op: MaterialOperation, value?: Word | SavedSentence) {
-    if (op.kind === 'word' && op.action === 'delete') {
-        await removeReviewState(op.record_id, op.user_id); await removeReviewEventsForWord(op.user_id, op.record_id);
+    if (op.action === 'delete') {
+        await removeReviewState(op.record_id, op.user_id); await removeReviewEventsForItem(op.user_id, op.record_id);
     }
     await acknowledgeMaterial(op, value);
 }

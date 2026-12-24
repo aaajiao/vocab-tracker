@@ -2,10 +2,11 @@ import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { useReview } from './useReview';
-import type { Word } from '../types';
+import type { SavedSentence, Word, ReviewGrade } from '../types';
 import { clear as clearCache, upsert, get as getCachedState, fromReviewRow, getReviewTimezone } from '../services/reviewCache';
 import { clearReviewEventQueue, enqueueReviewEvent, getReviewEvents } from '../services/reviewEventQueue';
 import { LearningApiError, type ApiReviewState } from '../services/learningApi';
+import { itemId } from '../services/dailyPlan';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('../services/learningApi', async (original) => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
@@ -13,17 +14,24 @@ vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
 
 const word: Word = { id: 'word-a', word: 'Haus', meaning: '房子', language: 'de', example: 'Das Haus ist groß.', exampleCn: '房子很大。', category: 'daily', date: '2026-09-23', timestamp: 1 };
 const words = [word];
-function baseline(): ApiReviewState { return { word_id: word.id, due: '2020-01-01', interval_days: 0, ease: 2.5, reps: 0, lapses: 0, last_reviewed_at: null, updated_at: '2020-01-01T00:00:00.000Z' }; }
+/** 每个词有自己的例句：例句相同的词一天只出一个。 */
+const another = (id: string, overrides: Partial<Word> = {}): Word => ({ ...word, id, example: `Das Haus ${id} ist groß.`, ...overrides });
+const sentence: SavedSentence = { id: 'sentence-a', sentence: 'Ich komme gleich.', sentence_cn: '我马上来。', language: 'de', scene: null, source_type: 'input', source_words: [], created_at: '2026-09-01T00:00:00Z' };
+function baseline(overrides: Partial<ApiReviewState> = {}): ApiReviewState { return { word_id: word.id, due: '2020-01-01', interval_days: 0, ease: 2.5, reps: 0, lapses: 0, last_reviewed_at: null, updated_at: '2020-01-01T00:00:00.000Z', ...overrides }; }
+/** 学过但忘了的词：以练习题出现。 */
+const learning = (id: string, overrides: Partial<ApiReviewState> = {}) => baseline({ word_id: id, interval_days: 1, lapses: 1, ease: 2.3, last_reviewed_at: '2020-01-01T10:00:00.000Z', ...overrides });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((complete) => { resolve = complete; }); return { promise, resolve }; }
 
-describe('useReview durable event flow', () => {
+describe('useReview', () => {
     let root: Root;
     let container: HTMLDivElement;
     let current: ReturnType<typeof useReview>;
     const onError = vi.fn();
 
-    function Probe({ userId = 'user-a', online = false }: { userId?: string; online?: boolean }) {
-        current = useReview({ userId, words, isOnline: online, onError });
+    interface ProbeProps { userId?: string; online?: boolean; list?: Word[]; sentences?: SavedSentence[]; pending?: Set<string> }
+    const noSentences: SavedSentence[] = [];
+    function Probe({ userId = 'user-a', online = false, list = words, sentences = noSentences, pending }: ProbeProps) {
+        current = useReview({ userId, words: list, sentences, pendingWordIds: pending, isOnline: online, onError });
         return <span>{current.session?.index ?? 'idle'}</span>;
     }
     async function settle(check: () => boolean = () => !current.loading) {
@@ -33,17 +41,26 @@ describe('useReview durable event flow', () => {
         }
         throw new Error('hook did not settle');
     }
+    const render = async (props: ProbeProps = {}) => { await act(async () => root.render(<Probe {...props} />)); await settle(); };
+    const remount = async (props: ProbeProps = {}) => { await act(async () => root.unmount()); root = createRoot(container); await render(props); };
+    const grade = async (value: ReviewGrade) => { let result = false; await act(async () => { result = await current.gradeQuestion(current.currentQuestion!.id, value); }); return result; };
+    const asked = () => current.currentQuestion && itemId(current.currentQuestion.item);
+    const events = async () => (await getReviewEvents('user-a')).map(({ event }) => [event.word_id, event.grade]);
+    const paths = () => request.mock.calls.map((call) => String(call[0]).split('?')[0]);
 
     beforeEach(async () => {
         vi.clearAllMocks();
         await clearCache();
         await clearReviewEventQueue();
+        const storage = new Map<string, string>();
+        vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) });
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
         container = document.createElement('div');
         document.body.append(container);
         root = createRoot(container);
         await upsert(fromReviewRow(baseline()), 'synced', 'user-a');
         request.mockImplementation(async (path: string) => {
+            if (path.startsWith('/sentence-review')) return { data: [], meta: { has_more: false } };
             if (path.startsWith('/review')) return { data: [{ word: { id: word.id }, state: baseline() }], meta: { has_more: false } };
             return { data: { event: {}, state: { ...baseline(), interval_days: 3, reps: 1, due: '2099-01-01', last_reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString() }, replayed: false } };
         });
@@ -52,140 +69,444 @@ describe('useReview durable event flow', () => {
         await act(async () => root.unmount());
         container.remove();
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
         vi.useRealTimers();
     });
 
-    it('keeps the current card on local transaction failure and reports the failure', async () => {
-        await act(async () => root.render(<Probe />));
-        await settle();
-        await act(async () => current.startSession());
-        vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(() => { throw new DOMException('quota', 'QuotaExceededError'); });
-        await act(async () => current.gradeWord(word.id, 'known'));
-        expect(current.session?.index).toBe(0);
-        expect(current.currentCard?.id).toBe(word.id);
-        expect(current.session?.tally.known).toBe(0);
-        expect(await getReviewEvents('user-a')).toEqual([]);
-        expect(onError).toHaveBeenCalledWith(expect.stringContaining('卡片尚未前进'));
+    describe('作答先落盘再前进', () => {
+        it('keeps the current card on local transaction failure and reports the failure', async () => {
+            await render();
+            await act(async () => current.startSession());
+            vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+            expect(await grade('known')).toBe(false);
+            expect(current.session?.index).toBe(0);
+            expect(asked()).toBe(word.id);
+            expect(current.today).toMatchObject({ reviewed: 0, knownAlready: 0 });
+            expect(await getReviewEvents('user-a')).toEqual([]);
+            expect(onError).toHaveBeenCalledWith(expect.stringContaining('卡片尚未前进'));
+            // 同一张卡可以再答一次
+            expect(await grade('known')).toBe(true);
+        });
+
+        it('persists once before advancing and keeps predictions out of canonical storage', async () => {
+            await render();
+            await act(async () => current.startSession());
+            const id = current.currentQuestion!.id;
+            await act(async () => { await Promise.all([current.gradeQuestion(id, 'known'), current.gradeQuestion(id, 'known')]); });
+            expect(await getReviewEvents('user-a')).toHaveLength(1);
+            expect((await getCachedState(word.id, 'user-a'))?.reps).toBe(0);
+            expect(current.session).toBeNull();
+            expect(current.today).toMatchObject({ reviewed: 1, remaining: 0, done: true, knownAlready: 1 });
+            expect(request).not.toHaveBeenCalled();
+        });
+
+        it('读取本机记录期间又答了一题，不会把它变回没答过', async () => {
+            const second = another('word-b'), list = [word, second];
+            await upsert(fromReviewRow(baseline({ word_id: second.id })), 'synced', 'user-a');
+            await render({ list });
+            await act(async () => current.startSession());
+            await act(async () => {
+                const refreshing = current.refreshFromServer();
+                await Promise.all([current.gradeQuestion(current.currentQuestion!.id, 'known'), refreshing]);
+            });
+            await settle();
+            expect(current.today).toMatchObject({ reviewed: 1, remaining: 1 });
+        });
     });
 
-    it('persists once before advancing and keeps predictions out of canonical storage', async () => {
-        await act(async () => root.render(<Probe />));
-        await settle();
-        await act(async () => current.startSession());
-        await act(async () => Promise.all([current.gradeWord(word.id, 'known'), current.gradeWord(word.id, 'known')]));
-        expect(current.session?.index).toBe(1);
-        expect(current.session?.tally.known).toBe(1);
-        expect(await getReviewEvents('user-a')).toHaveLength(1);
-        expect((await getCachedState(word.id, 'user-a'))?.reps).toBe(0);
-        expect(current.previewFor(word.id)?.known).toBe(8);
-        expect(request).not.toHaveBeenCalled();
+    describe('账号与同步', () => {
+        it('never shows the previous account’s cached state after switching accounts', async () => {
+            await render({ userId: 'user-a' });
+            expect(current.totalTracked).toBe(1);
+            await act(async () => current.startSession());
+            await act(async () => root.render(<Probe userId="user-b" />));
+            expect(current.totalTracked).toBe(0);
+            expect(current.session).toBeNull();
+            await settle();
+            expect(current.totalTracked).toBe(0);
+            expect(await getCachedState(word.id, 'user-a')).toBeDefined();
+        });
+
+        it('does not fetch a possibly updated cloud baseline while an acknowledgement is uncertain', async () => {
+            await enqueueReviewEvent('user-a', { id: 'attempt-a', word_id: word.id, grade: 'known', source: 'web', practiced_at: new Date().toISOString(), timezone: 'Europe/Berlin' });
+            request.mockImplementation(async (path: string) => { if (path === '/events') throw new LearningApiError('network_error', '连接失败'); return { data: [], meta: { has_more: false } }; });
+            await render({ online: true });
+            expect(paths()).toEqual(['/events', '/sentence-review']);
+            expect(current.today.reviewed).toBe(1);
+            expect(await getReviewEvents('user-a')).toHaveLength(1);
+        });
+
+        it('ignores a slower old-account cloud response', async () => {
+            const oldResponse = deferred<unknown>();
+            request.mockImplementation((_path: string, options: { userId: string }) => options.userId === 'user-a' ? oldResponse.promise : Promise.resolve({ data: [], meta: { has_more: false } }));
+            await act(async () => root.render(<Probe online userId="user-a" />));
+            await settle(() => request.mock.calls.length > 0);
+            await render({ online: true, userId: 'user-b' });
+            await act(async () => oldResponse.resolve({ data: [{ word: { id: word.id }, state: baseline() }], meta: { has_more: false } }));
+            expect(current.totalTracked).toBe(0);
+            expect(await getCachedState(word.id, 'user-b')).toBeUndefined();
+        });
+
+        it('uses the saved learning timezone for day boundaries and offline events', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-09-23T00:30:00.000Z'));
+            // 洛杉矶还是 9 月 22 日，23:45Z 的作答算今天
+            request.mockImplementation(async (path: string) => path.startsWith('/review')
+                ? { data: [{ word: { id: word.id }, state: baseline({ due: '2026-09-23', reps: 1, last_reviewed_at: '2026-09-22T23:45:00.000Z', updated_at: '2026-09-23T00:00:00.000Z' }) }], meta: { has_more: false, timezone: 'America/Los_Angeles' } }
+                : { data: [], meta: { has_more: false } });
+            await render({ online: true });
+            expect(current.today).toMatchObject({ reviewed: 1, remaining: 0, done: true });
+            expect(await getReviewTimezone('user-a')).toBe('America/Los_Angeles');
+            expect(await getReviewTimezone('user-b')).toBeUndefined();
+            expect(request.mock.calls[0][0]).not.toContain('timezone=');
+            // 当地第二天凌晨仍是 23 日
+            vi.setSystemTime(new Date('2026-09-24T06:30:00.000Z'));
+            await render({ online: false });
+            await act(async () => current.startSession());
+            await grade('known');
+            const entries = await getReviewEvents('user-a');
+            expect(entries[0].event.timezone).toBe('America/Los_Angeles');
+            expect(entries[0].event.practiced_at).toBe('2026-09-24T06:30:00.000Z');
+        });
+
+        it('每答一题只发送作答，不重新下载全部记录；答完再完整刷新一次', async () => {
+            const list = [word, another('word-b')];
+            await upsert(fromReviewRow(baseline({ word_id: 'word-b' })), 'synced', 'user-a');
+            await render({ online: true, list });
+            await act(async () => current.startSession());
+            request.mockClear();
+            await grade('known'); await settle(() => paths().length > 0); await settle();
+            expect(paths()).toEqual(['/events']);
+            await grade('known'); await settle(() => paths().includes('/review')); await settle();
+            expect(paths().sort()).toEqual(['/events', '/events', '/review', '/sentence-review']);
+        });
+
+        it('作答还在发送时到达的云端记录，只跳过这一个词，其余照常更新', async () => {
+            const list = [word, another('word-b'), another('word-c')];
+            for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+            const elsewhere = learning('', { last_reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+            const download = deferred<void>(), sending = deferred<void>();
+            const normal = request.getMockImplementation()!;
+            request.mockImplementation(async (path: string, ...rest: unknown[]) => {
+                if (path.startsWith('/review')) { await download.promise; return { data: list.map(({ id }) => ({ word: { id }, state: { ...elsewhere, word_id: id } })), meta: { has_more: false } }; }
+                if (path === '/events') { await sending.promise; throw new LearningApiError('network_error', '连接失败'); }
+                return normal(path, ...rest);
+            });
+            // 另一台设备今天已经全部做完，这台还没取到就开始了
+            await act(async () => root.render(<Probe online list={list} />)); await settle(() => paths().includes('/review'));
+            await act(async () => current.startSession());
+            const first = asked()!;
+            await grade('known'); await settle(() => paths().includes('/events'));
+            await act(async () => download.resolve());
+            await settle(() => current.session!.questions.length === 2);
+            // 只剩已经显示在屏幕上的那一题，答了也不重复计入
+            await act(async () => sending.resolve());
+            await grade('known');
+            expect(current.session).toBeNull();
+            expect(await events()).toEqual([[first, 'known']]);
+        });
+
+        it('记录还没取到就开始了，取到后按新记录重新排后面的题', async () => {
+            // 本机以为都没答过；其实另一台设备昨天已经摸底完，今天到期的是另外 20 个
+            const old = Array.from({ length: 33 }, (_, i) => another(`old-${i}`)), due = Array.from({ length: 20 }, (_, i) => another(`due-${i}`)), list = [...old, ...due];
+            for (const { id } of list) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
+            const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+            const rows = [...old.map(({ id }) => baseline({ word_id: id, reps: 1, interval_days: 3, due: '2099-01-01', last_reviewed_at: ago(1), updated_at: ago(1) })), ...due.map(({ id }) => learning(id, { updated_at: ago(1) }))];
+            const download = deferred<void>(), normal = request.getMockImplementation()!;
+            request.mockImplementation(async (path: string, ...rest: unknown[]) => {
+                if (path === '/events') throw new LearningApiError('network_error', '连接失败');
+                if (!path.startsWith('/review')) return normal(path, ...rest);
+                await download.promise;
+                return { data: rows.map((state) => ({ word: { id: state.word_id }, state })), meta: { has_more: false } };
+            });
+            await act(async () => root.render(<Probe online list={list} />)); await settle(() => paths().includes('/review'));
+            await act(async () => current.startSession());
+            expect(current.session!.questions).toHaveLength(30);
+            const shown = asked()!;
+            await act(async () => download.resolve());
+            await settle(() => current.session!.questions.length !== 30);
+            // 正在看的这一题不换，恰好也在今天到期的词里，合计 10 题
+            const ids = current.session!.questions.map(({ item }) => itemId(item));
+            expect(ids[0]).toBe(shown);
+            expect(ids.every((id) => id.startsWith('due-'))).toBe(true);
+            expect(new Set(ids).size).toBe(10);
+            expect(ids).toHaveLength(10);
+            expect(current.today).toMatchObject({ mode: 'steady', done: false });
+            while (current.session) await grade('known');
+            expect(current.today.done).toBe(true);
+        });
+
+        it('连续几题遇到同一个网络错误只提示一次', async () => {
+            const list = [word, another('word-b'), another('word-c')];
+            for (const { id } of list) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
+            await render({ online: false, list });
+            request.mockRejectedValue(new LearningApiError('network_error', '连接失败'));
+            await act(async () => current.startSession());
+            await act(async () => root.render(<Probe online list={list} />)); await settle();
+            onError.mockClear();
+            await grade('known'); await settle(); await grade('known'); await settle();
+            expect(onError).toHaveBeenCalledExactlyOnceWith('连接失败');
+            expect(await getReviewEvents('user-a')).toHaveLength(2);
+        });
+
+        it('survives StrictMode effect replay without creating review events', async () => {
+            await act(async () => root.render(<StrictMode><Probe online /></StrictMode>));
+            await settle();
+            expect(current.totalTracked).toBe(1);
+            expect(await getReviewEvents('user-a')).toEqual([]);
+            expect(paths().every((path) => path === '/review' || path === '/sentence-review')).toBe(true);
+        });
     });
 
-    it('never shows the previous account’s cached state after switching accounts', async () => {
-        await act(async () => root.render(<Probe userId="user-a" />));
-        await settle();
-        expect(current.totalTracked).toBe(1);
-        await act(async () => current.startSession());
-        await act(async () => root.render(<Probe userId="user-b" />));
-        expect(current.totalTracked).toBe(0);
-        expect(current.session).toBeNull();
-        await settle();
-        expect(current.totalTracked).toBe(0);
-        expect(await getCachedState(word.id, 'user-a')).toBeDefined();
+    describe('当次重现', () => {
+        const list = [word, another('word-b', { word: 'Baum' })];
+        beforeEach(async () => {
+            await clearCache();
+            for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+        });
+
+        it('没想起来的在末尾再来，只有第一次进入长期排期', async () => {
+            await render({ list });
+            await act(async () => current.startSession());
+            const first = asked();
+            await grade('forgot');
+            expect(asked()).not.toBe(first);
+            await grade('fuzzy');
+            // 只剩重复题
+            expect(asked()).toBe(first);
+            expect(current.currentQuestion?.attempt).toBe(2);
+            expect(current.today).toMatchObject({ remaining: 1, repeats: 1, done: false });
+            await grade('forgot');
+            expect(current.currentQuestion?.attempt).toBe(3);
+            await grade('known');
+            expect(current.session).toBeNull();
+            expect(current.today).toMatchObject({ reviewed: 2, remaining: 0, done: true });
+            expect(await events()).toEqual([[first, 'forgot'], [list.find(({ id }) => id !== first)!.id, 'fuzzy']]);
+        });
+
+        it('一直没记住也只问四次', async () => {
+            await render({ list: [word] });
+            await act(async () => current.startSession());
+            for (let attempt = 1; attempt <= 4; attempt++) { expect(current.currentQuestion?.attempt).toBe(attempt); await grade('forgot'); }
+            expect(current.session).toBeNull();
+            expect(current.today.done).toBe(true);
+            expect(await events()).toEqual([[word.id, 'forgot']]);
+        });
+
+        it('退出再继续不会重新数次数，合计仍是四次', async () => {
+            await render({ list: [word] });
+            await act(async () => current.startSession());
+            for (let i = 0; i < 3; i++) await grade('forgot');
+            await act(async () => current.endSession());
+            await remount({ list: [word] });
+            await act(async () => current.startSession());
+            expect(current.currentQuestion?.attempt).toBe(4);
+            await grade('forgot');
+            expect(current.session).toBeNull();
+            expect(current.today.done).toBe(true);
+        });
+
+        it('要再看的词又回到今天的题里时只问一遍', async () => {
+            localStorage.setItem('vocab-review-today', JSON.stringify({ userId: 'user-a', day: new Date().toLocaleDateString('sv-SE'), done: false, repeats: [{ key: `word:${word.id}`, kind: 'recall', attempt: 2 }] }));
+            await render({ list });
+            await act(async () => current.startSession());
+            expect(current.session!.questions.map(({ id }) => id).sort()).toEqual(['word:word-a#1', 'word:word-b#1']);
+        });
+
+        it('以前会的词今天忘了，也不会多出题或换成摸底', async () => {
+            const old = Array.from({ length: 19 }, (_, i) => another(`old-${i}`)), firm = Array.from({ length: 12 }, (_, i) => another(`firm-${i}`));
+            for (const { id } of old) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
+            for (const { id } of firm) await upsert(fromReviewRow(baseline({ word_id: id, reps: 1, interval_days: 3, last_reviewed_at: '2020-01-01T10:00:00.000Z' })), 'synced', 'user-a');
+            await render({ list: [...old, ...firm] });
+            expect(current.today).toMatchObject({ mode: 'steady', remaining: 10 });
+            await act(async () => current.startSession());
+            expect(asked()).toMatch(/^firm/);
+            await grade('forgot');
+            await act(async () => current.endSession());
+            // 9 题加 1 个要再看的
+            expect(current.today).toMatchObject({ mode: 'steady', remaining: 10, repeats: 1 });
+            await act(async () => current.startSession());
+            while (current.session) await grade('known');
+            expect(current.today).toMatchObject({ reviewed: 10, done: true });
+        });
+
+        it('摸底当天答完 33 题就是做完', async () => {
+            const old = Array.from({ length: 60 }, (_, i) => another(`old-${i}`)), firm = Array.from({ length: 5 }, (_, i) => another(`firm-${i}`));
+            for (const { id } of old) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
+            for (const { id } of firm) await upsert(fromReviewRow(baseline({ word_id: id, reps: 1, interval_days: 3, ease: 2.35, last_reviewed_at: '2020-01-01T10:00:00.000Z' })), 'synced', 'user-a');
+            await render({ list: [...old, ...firm] });
+            await act(async () => current.startSession());
+            expect(current.session!.questions).toHaveLength(33);
+            await grade('forgot');
+            while (current.session) await grade('known');
+            expect(current.today).toMatchObject({ reviewed: 33, done: true });
+            expect(await events()).toHaveLength(33);
+        });
+
+        it('摸底答不认识不在当次重复', async () => {
+            await upsert({ ...fromReviewRow(baseline()), updatedAt: '2030-01-01T00:00:00.000Z' }, 'synced', 'user-a');
+            await render({ list: [word] });
+            await act(async () => current.startSession());
+            expect(current.currentQuestion?.item.kind).toBe('triage');
+            await grade('forgot');
+            expect(current.session).toBeNull();
+            expect(current.today).toMatchObject({ done: true, knownAlready: 0 });
+        });
+
+        it('中途退出后重新打开，没补完的题还在', async () => {
+            await render({ list });
+            await act(async () => current.startSession());
+            const first = asked()!;
+            await grade('forgot');
+            await act(async () => current.endSession());
+            expect(current.session).toBeNull();
+            await remount({ list });
+            expect(current.today).toMatchObject({ reviewed: 1, practice: 1, repeats: 1, remaining: 2, done: false });
+            await act(async () => current.startSession());
+            expect(current.session!.questions.map(({ item, attempt }) => [itemId(item) === first, attempt])).toEqual([[false, 1], [true, 2]]);
+            await grade('known'); await grade('known');
+            expect(current.today.done).toBe(true);
+            expect(await events()).toHaveLength(2);
+            await remount({ list });
+            expect(current.today).toMatchObject({ remaining: 0, done: true });
+        });
+
+        it('多练的一份不影响今天已经完成', async () => {
+            const more = Array.from({ length: 25 }, (_, i) => another(`more-${i}`));
+            for (const { id } of more) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+            await render({ list: more });
+            await act(async () => current.startSession());
+            expect(current.session!.questions).toHaveLength(10);
+            while (current.session) await grade('known');
+            expect(current.today).toMatchObject({ reviewed: 10, done: true, canPractiseMore: true });
+            await act(async () => current.startExtraSession());
+            expect(current.session).toMatchObject({ extra: true });
+            expect(current.session!.questions).toHaveLength(10);
+            await grade('forgot');
+            await act(async () => current.endSession());
+            expect(current.today).toMatchObject({ reviewed: 11, repeats: 0, done: true });
+        });
     });
 
-    it('does not fetch a possibly updated cloud baseline while an acknowledgement is uncertain', async () => {
-        await enqueueReviewEvent('user-a', { id: 'attempt-a', word_id: word.id, grade: 'known', source: 'web', practiced_at: new Date().toISOString(), timezone: 'Europe/Berlin' });
-        request.mockRejectedValueOnce(new LearningApiError('network_error', '连接失败'));
-        await act(async () => root.render(<Probe online />));
-        await settle();
-        expect(request).toHaveBeenCalledOnce();
-        expect(request.mock.calls[0][0]).toBe('/events');
-        expect(current.previewFor(word.id)?.known).toBe(8);
-        expect(await getReviewEvents('user-a')).toHaveLength(1);
-    });
+    describe('整句复习', () => {
+        const sentences = [sentence];
+        it('存过的整句进入复习，作答注明是句子', async () => {
+            await upsert(fromReviewRow(baseline({ word_id: sentence.id })), 'synced', 'user-a');
+            await render({ list: [], sentences });
+            await act(async () => current.startSession());
+            expect(current.currentQuestion?.item).toMatchObject({ kind: 'sentence', sentence });
+            await grade('forgot');
+            expect(current.currentQuestion).toMatchObject({ attempt: 2 });
+            await grade('known');
+            expect((await getReviewEvents('user-a')).map(({ event }) => event)).toEqual([expect.objectContaining({ word_id: sentence.id, kind: 'sentence', grade: 'forgot' })]);
+        });
 
-    it('ignores a slower old-account cloud response', async () => {
-        const oldResponse = deferred<unknown>();
-        request.mockImplementation((path: string, options: { userId: string }) => options.userId === 'user-a' ? oldResponse.promise : Promise.resolve({ data: [], meta: { has_more: false } }));
-        await act(async () => root.render(<Probe online userId="user-a" />));
-        await settle(() => request.mock.calls.length > 0);
-        await act(async () => root.render(<Probe online userId="user-b" />));
-        await settle();
-        await act(async () => oldResponse.resolve({ data: [{ word: { id: word.id }, state: baseline() }], meta: { has_more: false } }));
-        expect(current.totalTracked).toBe(0);
-        expect(await getCachedState(word.id, 'user-b')).toBeUndefined();
-    });
+        it('句子记录取不到时单词照常复习，不打扰用户', async () => {
+            const normal = request.getMockImplementation()!;
+            request.mockImplementation(async (path: string, options: unknown) => { if (path.startsWith('/sentence-review')) throw new LearningApiError('unavailable', '暂时不可用', 503); return normal(path, options); });
+            await render({ online: true, sentences });
+            expect(onError).not.toHaveBeenCalled();
+            expect(current.today).toMatchObject({ triage: 1, practice: 0, remaining: 1 });
+        });
 
-    it('uses the saved learning timezone for day boundaries and offline events', async () => {
-        vi.useFakeTimers({ toFake: ['Date'] });
-        vi.setSystemTime(new Date('2026-09-23T00:30:00.000Z'));
-        request.mockResolvedValue({ data: [{ word: { id: word.id }, state: { ...baseline(), due: '2026-09-23', last_reviewed_at: '2026-09-22T23:45:00.000Z', updated_at: '2026-09-23T00:00:00.000Z' } }], meta: { has_more: false, timezone: 'America/Los_Angeles' } });
-        await act(async () => root.render(<Probe online />));
-        await settle();
-        expect(current.dueCount).toBe(0);
-        expect(current.aheadCount).toBe(1);
-        expect(current.reviewedTodayCount).toBe(1);
-        expect(await getReviewTimezone('user-a')).toBe('America/Los_Angeles');
-        expect(await getReviewTimezone('user-b')).toBeUndefined();
-        expect(request.mock.calls[0][0]).not.toContain('timezone=');
-        await act(async () => root.render(<Probe online={false} />));
-        await settle();
-        await act(async () => current.startAheadSession());
-        await act(async () => current.gradeWord(word.id, 'known'));
-        const entries = await getReviewEvents('user-a');
-        expect(entries[0].event.timezone).toBe('America/Los_Angeles');
-        expect(entries[0].event.practiced_at).toBe('2026-09-23T00:30:00.000Z');
+        it('翻页取回全部句子记录', async () => {
+            const second = { ...sentence, id: 'sentence-b', sentence: 'Bis später.' };
+            request.mockImplementation(async (path: string) => {
+                if (path.startsWith('/review')) return { data: [], meta: { has_more: false } };
+                return path.includes('offset=0') ? { data: [baseline({ word_id: sentence.id })], meta: { has_more: true, next_offset: 100 } } : { data: [baseline({ word_id: second.id })], meta: { has_more: false } };
+            });
+            const both = [sentence, second];
+            await clearCache();
+            await render({ online: true, list: [], sentences: both });
+            expect(current.today).toMatchObject({ practice: 2, remaining: 2 });
+        });
     });
 
     describe('复习途中词库变化', () => {
-        const second: Word = { ...word, id: 'word-b', word: 'Baum' };
-        function Live({ list, pending, online = false }: { list: Word[]; pending?: Set<string>; online?: boolean }) {
-            current = useReview({ userId: 'user-a', words: list, pendingWordIds: pending, isOnline: online, onError });
-            return null;
-        }
-        const reviewReads = () => request.mock.calls.filter((call) => call[0].startsWith('/review')).length;
+        const second: Word = another('word-b', { word: 'Baum' });
+        const reviewReads = () => paths().filter((path) => path === '/review').length;
 
         it('删除的词离开本次复习，改过的例句以最新内容显示，词表短暂为空时不结束', async () => {
-            await upsert({ ...fromReviewRow(baseline()), wordId: second.id }, 'synced', 'user-a');
-            await act(async () => root.render(<Live list={[word, second]} />)); await settle();
+            await upsert(fromReviewRow(baseline({ word_id: second.id })), 'synced', 'user-a');
+            await render({ list: [word, second] });
             await act(async () => current.startSession());
-            const [first, other] = current.session!.cards;
-            await act(async () => root.render(<Live list={[]} />));
-            expect(current.session!.cards).toHaveLength(2);
-            await act(async () => root.render(<Live list={[{ ...first, example: '新例句' }]} />));
-            expect(current.session!.cards.map((card) => card.id)).toEqual([first.id]);
-            expect(current.currentCard!.example).toBe('新例句'); expect(other).toBeTruthy();
-            await act(async () => { await current.gradeWord(first.id, 'known'); });
-            expect(current.isSessionFinished).toBe(true);
+            const kept = [word, second].find(({ id }) => id === asked())!;
+            await act(async () => root.render(<Probe list={[]} />));
+            expect(current.session!.questions).toHaveLength(2);
+            await act(async () => root.render(<Probe list={[{ ...kept, example: '新例句' }]} />));
+            expect(current.session!.questions).toHaveLength(1);
+            expect(current.currentQuestion!.item).toMatchObject({ word: { id: kept.id, example: '新例句' } });
+            await grade('known');
+            expect(current.session).toBeNull();
         });
 
-        it('新增的词在云端确认后立即纳入复习，确认前不白白刷新', async () => {
-            await act(async () => root.render(<Live online list={[word]} />)); await settle();
+        it('别处刚答过的词不再问，当前这题照常答但不重复计入', async () => {
+            const list = [word, second, another('word-c')];
+            for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+            await render({ list });
+            await act(async () => current.startSession());
+            const [now, next, last] = current.session!.questions.map(({ item }) => itemId(item));
+            // Codex 答过当前这个和下一个
+            for (const id of [now, next]) await upsert(fromReviewRow(learning(id, { last_reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString() })), 'synced', 'user-a');
+            await act(async () => { await current.refreshFromServer(); });
+            expect(current.session!.questions.map(({ item }) => itemId(item))).toEqual([now, last]);
+            await grade('forgot');
+            expect(await events()).toEqual([]);
+            // 没想起来仍会在末尾再来一遍，不会被当成别处答过的去掉
+            expect(current.session!.questions.map(({ item, attempt }) => [itemId(item), attempt])).toEqual([[now, 1], [last, 1], [now, 2]]);
+            await grade('known');
+            expect(asked()).toBe(now);
+            expect(await events()).toEqual([[last, 'known']]);
+        });
+
+        it('新增的词在云端确认后立即纳入，确认前不白白刷新', async () => {
+            await render({ online: true, list: [word] });
             const before = reviewReads();
-            await act(async () => root.render(<Live online list={[word, second]} pending={new Set([second.id])} />)); await settle();
+            await render({ online: true, list: [word, second], pending: new Set([second.id]) });
             expect(reviewReads()).toBe(before);
-            await act(async () => root.render(<Live online list={[word, second]} pending={new Set()} />)); await settle(() => reviewReads() > before);
+            await act(async () => root.render(<Probe online list={[word, second]} pending={new Set()} />)); await settle(() => reviewReads() > before);
         });
 
-        it('离线跨过午夜后更新到期数量', async () => {
+        it('离线跨过午夜后换成新一天的一份', async () => {
             vi.useFakeTimers({ toFake: ['Date'] });
             vi.setSystemTime(new Date('2026-03-10T10:00:00.000Z'));
-            await upsert({ ...fromReviewRow(baseline()), due: '2026-03-11' }, 'synced', 'user-a');
-            const list = [word];
-            await act(async () => root.render(<Live list={list} />)); await settle();
-            expect(current.dueCount).toBe(0);
+            await upsert(fromReviewRow(learning(word.id, { due: '2026-03-11' })), 'synced', 'user-a');
+            await render();
+            expect(current.today).toMatchObject({ remaining: 0, done: false, canPractiseMore: true });
             vi.setSystemTime(new Date('2026-03-11T10:00:00.000Z'));
             await act(async () => { window.dispatchEvent(new Event('focus')); });
-            expect(current.dueCount).toBe(1);
+            expect(current.today).toMatchObject({ remaining: 1, done: false });
         });
-    });
 
-    it('survives StrictMode effect replay without creating review events', async () => {
-        await act(async () => root.render(<StrictMode><Probe online /></StrictMode>));
-        await settle();
-        expect(current.totalTracked).toBe(1);
-        expect(await getReviewEvents('user-a')).toEqual([]);
-        expect(request.mock.calls.every((call) => call[0].startsWith('/review'))).toBe(true);
+        it('隔了一天的旧页面不再问这期间在别处答过的词', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-03-10T10:00:00.000Z'));
+            const list = [word, second, another('word-c')];
+            for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+            await render({ list });
+            await act(async () => current.startSession());
+            const shown = asked();
+            vi.setSystemTime(new Date('2026-03-12T10:00:00.000Z'));
+            for (const { id } of list) await upsert(fromReviewRow(learning(id, { due: '2026-03-14', last_reviewed_at: '2026-03-11T10:00:00.000Z', updated_at: '2026-03-11T10:00:00.000Z' })), 'synced', 'user-a');
+            await act(async () => { await current.refreshFromServer(); });
+            expect(current.session!.questions.map(({ item }) => itemId(item))).toEqual([shown]);
+        });
+
+        it('答到一半过了午夜，进度记在开始那天，新的一天照常出题', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-03-10T21:50:00.000Z'));
+            const list = Array.from({ length: 25 }, (_, i) => another(`w-${i}`));
+            for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+            await render({ list });
+            const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            await act(async () => current.startSession());
+            await grade('forgot');
+            vi.setSystemTime(new Date(Date.parse('2026-03-10T21:50:00.000Z') + 14 * 3_600_000));
+            expect(new Date().toLocaleDateString('sv-SE', { timeZone: zone })).toBe('2026-03-11');
+            while (current.session) await grade('known');
+            expect(await events()).toHaveLength(10);
+            // 午夜后答的 9 个算新一天的
+            expect(current.today).toMatchObject({ reviewed: 9, repeats: 0, remaining: 1 });
+        });
     });
 });

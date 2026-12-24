@@ -89,16 +89,3 @@ export function applyGrade(
         updatedAt: nowIso,
     };
 }
-
-// 三个按钮下的「下次间隔」预览（天数）。复用 applyGrade 保证与实际评级完全一致。
-export function previewIntervals(
-    state: ReviewState,
-    today: string,
-): { forgot: number; fuzzy: number; known: number } {
-    // nowIso 传空串：预览只读取 intervalDays，不关心时间戳字段
-    return {
-        forgot: applyGrade(state, 'forgot', today, '').intervalDays,
-        fuzzy: applyGrade(state, 'fuzzy', today, '').intervalDays,
-        known: applyGrade(state, 'known', today, '').intervalDays,
-    };
-}

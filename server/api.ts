@@ -1,22 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getServiceClient } from './client.js';
 import { authenticate, newToken, requireScope, requireSession, TOKEN_COLUMNS, type Identity } from './auth.js';
-import { ApiError, DEFAULT_PREFERENCES, calendarDate, choice, createdTimestamp, integer, invalid, jsonBody, keys, sentenceAnnotations, str, strings, timezone, tokenScopes, uuid, validateEvent } from './validation.js';
+import { ApiError, DEFAULT_PREFERENCES, calendarDate, choice, createdTimestamp, dbError, integer, invalid, jsonBody, keys, sentenceAnnotations, str, strings, timezone, tokenScopes, uuid, validateEvent, validateSentenceEvent } from './validation.js';
+import { listSentenceReviews, recordSentenceEvent } from './sentenceReview.js';
 
 const WORD_COLUMNS = 'id,word,meaning,language,example,example_cn,category,date,created_at,etymology';
 const SENTENCE_COLUMNS = 'id,sentence,sentence_cn,language,scene,source_type,source_words,keywords,grammar,created_at';
 const SESSION_COLUMNS = 'id,language,mode,topic,word_ids,sentence_ids,target_minutes,status,summary,version,created_at,updated_at,completed_at';
 const EVENT_COLUMNS = 'id,word_id,session_id,grade,source,practiced_at,timezone,answer,feedback,error_tags,hint_count,scheduling_applied,state_after,word_snapshot,created_at';
 
-function dbError(error: { code?: string; message?: string } | null) {
-    if (!error) return;
-    const code = error.code || '';
-    if (code === 'PT400' && error.message?.includes('word_not_in_session')) throw new ApiError(400, 'word_not_in_session', '这个词不在本次练习的材料中；请不带 session_id 单独记录');
-    // 22 类均为数据本身不合法（无效日期、超长、不支持的字符等），重试也不会成功。
-    const status = { PT400: 400, PT404: 404, PT409: 409, '23505': 409, '23503': 404, '23502': 400, '23514': 400 }[code] || (/^22[0-9A-Z]{3}$/.test(code) ? 400 : 0);
-    if (status) throw new ApiError(status, status === 409 ? 'conflict' : status === 404 ? 'not_found' : 'invalid_input', status === 409 ? '记录已变化或此编号已用于其他内容，请重新读取后处理' : status === 404 ? '记录不存在或不属于当前账号' : '提交的数据不符合要求');
-    throw new ApiError(503, 'unavailable', '学习服务暂时不可用，请稍后重试');
-}
 function publicData(data: unknown): unknown {
     if (Array.isArray(data)) return data.map(publicData);
     if (data && typeof data === 'object') return Object.fromEntries(Object.entries(data).filter(([key]) => !['token_hash', 'request_payload', 'initial_payload', 'user_id'].includes(key)).map(([key, value]) => [key, publicData(value)]));
@@ -153,6 +145,12 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
         const data = await rpc(db, 'learning_get_review', userId, { p_language: params.has('language') ? choice(params.get('language'), 'language', ['en', 'de']) : null, p_mode: choice(params.get('mode') ?? undefined, 'mode', ['due', 'ahead', 'all'], 'due'), p_timezone: zone, p_limit: limit, p_offset: offset });
         return result(data.data, { ...data.meta, timezone: zone });
     }
+    if (path === 'sentence-review' && method === 'GET') {
+        // 整句复习目前只供网页使用，外部连接的接口约定不变。
+        requireSession(identity);
+        const { states, hasMore } = await listSentenceReviews(db, userId, limit, offset);
+        return result(states, { has_more: hasMore, next_offset: hasMore ? offset + limit : null });
+    }
     if (path === 'preferences' && method === 'GET') { read(); return result(await preferences(db, userId)); }
     if (path === 'preferences' && method === 'PATCH') {
         write(); const body = await jsonBody(request); keys(body, Object.keys(DEFAULT_PREFERENCES));
@@ -204,7 +202,12 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
         const { data, error } = await query.order('practiced_at', { ascending: false }).order('id').range(offset, offset + limit); dbError(error); return page(data || [], limit, offset);
     }
     if (path === 'events' && method === 'POST') {
-        write(); const body = validateEvent(await jsonBody(request));
+        write(); const payload = await jsonBody(request);
+        if (payload.kind !== undefined) {
+            requireSession(identity);
+            return result(await recordSentenceEvent(db, userId, validateSentenceEvent(payload)));
+        }
+        const body = validateEvent(payload);
         if (identity.kind === 'token' && body.source !== 'codex') invalid('外部连接的练习来源必须为 codex');
         return result(await rpc(db, 'learning_record_event', userId, { p_event: body }));
     }

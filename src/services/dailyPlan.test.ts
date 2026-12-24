@@ -1,0 +1,226 @@
+import { describe, expect, it } from 'vitest';
+import type { SavedSentence, Word } from '../types';
+import { applyGrade, addDays, type ReviewGrade, type ReviewState } from './srs';
+import { buildDailyPlan, estimateMinutes, itemId, DAILY_SIZE, TRIAGE_BACKLOG_BEFORE, type DailyPlan, type DailyPlanInput } from './dailyPlan';
+
+const TODAY = '2027-03-10';
+const ZONE = 'Europe/Berlin';
+const at = (day: string, time = '10:00') => `${day}T${time}:00.000Z`;
+/** 上线以后存的词，不算积压。 */
+const RECENT = Date.parse(at('2027-02-01'));
+
+function word(id: string, overrides: Partial<Word> = {}): Word {
+    return { id, word: 'Haus', meaning: '房子', language: 'de', example: `Das Haus ${id} ist groß.`, exampleCn: '房子很大。', category: '', date: '2027-02-01', timestamp: RECENT, ...overrides };
+}
+function sentence(id: string, overrides: Partial<SavedSentence> = {}): SavedSentence {
+    return { id, sentence: `Ich komme gleich, ${id}.`, sentence_cn: '我马上来。', language: 'de', scene: null, source_type: 'input', source_words: [], created_at: at('2027-02-01'), ...overrides };
+}
+function state(id: string, overrides: Partial<ReviewState> = {}): ReviewState {
+    return { wordId: id, due: '2027-03-01', intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, lastReviewedAt: null, updatedAt: at('2027-03-01'), ...overrides };
+}
+const missed = (id: string, due: string, overrides: Partial<ReviewState> = {}) => state(id, { due, intervalDays: 1, ease: 2.3, lapses: 1, lastReviewedAt: at(addDays(due, -1)), ...overrides });
+const shaky = (id: string, due: string) => state(id, { due, intervalDays: 3, ease: 2.35, reps: 1, lastReviewedAt: at(addDays(due, -3)) });
+const solid = (id: string, due: string) => state(id, { due, intervalDays: 3, reps: 1, lastReviewedAt: at(addDays(due, -3)) });
+const many = <T,>(count: number, make: (index: number) => T) => Array.from({ length: count }, (_, index) => make(index));
+const plan = (input: Partial<DailyPlanInput>) => buildDailyPlan({ words: [], sentences: [], states: [], today: TODAY, timezone: ZONE, ...input });
+const ids = (items: DailyPlan['practice']) => items.map(itemId);
+const all = (result: DailyPlan) => [...result.practice, ...result.triage];
+
+/** 积压的旧词（上线前存的）加上一些学过的词和句子。 */
+function backlog(count: number) {
+    const words = many(count, (i) => word(`old-${i}`, { timestamp: TRIAGE_BACKLOG_BEFORE - (i + 1) * 60_000, language: i % 5 < 3 ? 'de' : 'en' }));
+    return { words, states: words.map(({ id }) => state(id)) };
+}
+
+describe('摸底期间的一份', () => {
+    it('3 道练习加 30 个旧词，不受积压多少影响', () => {
+        for (const count of [60, 440]) {
+            const old = backlog(count);
+            const learned = many(20, (i) => word(`learned-${i}`));
+            const sentences = many(10, (i) => sentence(`s-${i}`));
+            const result = plan({ words: [...old.words, ...learned], sentences, states: [...old.states, ...learned.map(({ id }) => missed(id, '2027-03-09')), ...sentences.map(({ id }) => state(id))] });
+            expect(result.mode).toBe('triage');
+            expect(result.practice.map((item) => item.kind).sort()).toEqual(['recall', 'recall', 'sentence']);
+            expect(result.triage).toHaveLength(30);
+            expect(result.triage.every((item) => item.kind === 'triage')).toBe(true);
+        }
+    });
+
+    it('做到一半再来只出剩下的，当天开始时还在摸底就不会中途换规则', () => {
+        const old = backlog(25);
+        const answered = old.states.map((entry, i) => i < 10 ? applyGrade(entry, 'known', TODAY, at(TODAY)) : entry);
+        const result = plan({ words: old.words, states: answered });
+        expect(result.mode).toBe('triage');
+        expect(result.reviewedToday).toBe(10);
+        expect(result.triage).toHaveLength(15);
+        expect(ids(result.triage).some((id) => Number(id.slice(4)) < 10)).toBe(false);
+        // 今天开始时定下的模式不受中途变化影响
+        expect(plan({ words: old.words.slice(0, 12), states: answered, mode: 'triage' }).mode).toBe('triage');
+        expect(plan({ words: old.words, states: old.states, mode: 'steady' })).toMatchObject({ mode: 'steady', triage: { length: DAILY_SIZE } });
+        // 第二天只剩 15 个，转入平时的一份，每天带几个
+        expect(plan({ words: old.words, states: answered, today: addDays(TODAY, 1) }).mode).toBe('steady');
+    });
+
+    it('30 个旧词过完当天就不再出，练习部分单独计数', () => {
+        const old = backlog(100);
+        const states = old.states.map((entry, i) => i < 30 ? applyGrade(entry, i % 2 ? 'known' : 'forgot', TODAY, at(TODAY)) : entry);
+        expect(all(plan({ words: old.words, states }))).toEqual([]);
+        const extra = plan({ words: old.words, states, extra: true });
+        expect(extra.triage).toHaveLength(30);
+        expect(ids(extra.triage).some((id) => Number(id.slice(4)) < 30)).toBe(false);
+    });
+
+    it('上线后存的词再多也不会重新进入摸底', () => {
+        const words = many(80, (i) => word(`new-${i}`));
+        expect(plan({ words, states: words.map(({ id }) => state(id)) }).mode).toBe('steady');
+    });
+});
+
+describe('平时的一份', () => {
+    const learned = many(12, (i) => word(`miss-${i}`)), firm = many(5, (i) => word(`solid-${i}`)), fresh = many(9, (i) => word(`fresh-${i}`, { timestamp: RECENT + i }));
+    const sentences = many(6, (i) => sentence(`s-${i}`));
+    const states = [...learned.map(({ id }, i) => i % 2 ? missed(id, '2027-03-05') : shaky(id, '2027-03-05')), ...firm.map(({ id }) => solid(id, '2027-03-02')), ...fresh.map(({ id }) => state(id)),
+        ...sentences.map(({ id }, i) => i < 3 ? missed(id, '2027-03-08') : state(id))];
+    const words = [...learned, ...firm, ...fresh];
+
+    it('10 题：3 个新词、2 个整句、1 个记牢的，其余给还在学的', () => {
+        const result = plan({ words, sentences, states });
+        expect(all(result)).toHaveLength(DAILY_SIZE);
+        // 最近存的两个，加上存得最久的一个
+        expect(ids(result.triage)).toEqual(['fresh-8', 'fresh-7', 'fresh-0']);
+        expect(ids(result.practice).filter((id) => id.startsWith('solid'))).toHaveLength(1);
+        expect(ids(result.practice)[0]).toMatch(/^solid/);
+        // 一句到期的，一句没问过的
+        const asked = result.practice.filter((item) => item.kind === 'sentence').map(itemId);
+        expect(asked).toHaveLength(2);
+        expect(asked.filter((id) => Number(id.slice(2)) < 3)).toHaveLength(1);
+        expect(ids(result.practice).filter((id) => id.startsWith('miss'))).toHaveLength(4);
+    });
+
+    it('一边做一边重新出题，合计仍是 10 题且不重复', () => {
+        const seen: string[] = [];
+        let current = states;
+        for (;;) {
+            const next = all(plan({ words, sentences, states: current }))[0];
+            if (!next) break;
+            seen.push(itemId(next));
+            current = current.map((entry) => entry.wordId === itemId(next) ? applyGrade(entry, 'known', TODAY, at(TODAY)) : entry);
+        }
+        expect(seen).toHaveLength(DAILY_SIZE);
+        expect(new Set(seen).size).toBe(DAILY_SIZE);
+    });
+
+    it('同一句原文一天只出一个，其余改天再来，题数照样补足', () => {
+        const line = 'Der Kompromiss war trotzdem gut.';
+        const pair = [word('a', { word: 'der Kompromiss', example: line, language: 'de' }), word('b', { word: 'trotzdem', example: ` ${line} ` })];
+        const saved = [sentence('line', { sentence: line }), sentence('empty')];
+        const base = [...pair.map(({ id }) => missed(id, '2027-03-09')), ...saved.map(({ id }) => state(id))];
+        const group = (items: DailyPlan['practice']) => ids(items).filter((id) => ['a', 'b', 'line'].includes(id));
+        const mixed = plan({ words: [...words, ...pair], sentences: saved, states: [...states, ...base] });
+        expect(all(mixed)).toHaveLength(DAILY_SIZE);
+        expect(group(all(mixed))).toEqual(['line']);
+        // 只剩这几个时也不硬凑；今天已经答过其中一个，另外两个今天都不再出
+        expect(group(all(plan({ words: pair, sentences: saved, states: base })))).toEqual(['line']);
+        const answered = base.map((entry) => entry.wordId === 'a' ? applyGrade(entry, 'known', TODAY, at(TODAY)) : entry);
+        expect(group(all(plan({ words: pair, sentences: saved, states: answered })))).toEqual([]);
+        expect(group(all(plan({ words: pair, sentences: saved, states: answered, extra: true })))).toEqual([]);
+        expect(group(all(plan({ words: pair, sentences: saved, states: answered, today: addDays(TODAY, 1) })))).toHaveLength(1);
+        // 没有例句的词不算同一句
+        const plain = many(3, (i) => word(`plain-${i}`, { example: '' }));
+        const plainStates = plain.map(({ id }) => missed(id, '2027-03-09'));
+        expect(all(plan({ words: plain, states: plainStates }))).toHaveLength(3);
+        expect(all(plan({ words: plain, states: [applyGrade(plainStates[0], 'known', TODAY, at(TODAY)), ...plainStates.slice(1)] }))).toHaveLength(2);
+    });
+
+    it('某一类不够时由其他内容补足，都没有时不硬凑', () => {
+        expect(all(plan({ words: fresh, states }))).toHaveLength(9);
+        expect(all(plan({ words: [...firm, ...fresh], states }))).toHaveLength(10);
+        expect(all(plan({ words: [], sentences, states }))).toHaveLength(6);
+        expect(all(plan({ words: firm.slice(0, 2), states }))).toHaveLength(2);
+        expect(all(plan({}))).toEqual([]);
+    });
+
+    it('当天存的和尚未同步的不出题，没有状态的不当成新词', () => {
+        // 柏林时间 3 月 10 日 00:30
+        const today = word('today', { timestamp: Date.parse(at('2027-03-09', '23:30')) });
+        const yesterday = word('yesterday', { timestamp: Date.parse(at('2027-03-09', '22:30')) });
+        const result = plan({ words: [today, yesterday, word('pending'), word('unknown')], pendingWordIds: new Set(['pending']), states: [state('today'), state('yesterday'), state('pending')],
+            sentences: [sentence('s-today', { created_at: at(TODAY, '08:00') }), sentence('s-unknown'), sentence('s-blank', { sentence_cn: ' ' })] });
+        expect(ids(all(result))).toEqual(['yesterday']);
+        const early = plan({ sentences: [sentence('s-today', { created_at: at(TODAY, '08:00') }), sentence('s-blank', { sentence_cn: ' ' })], states: [state('s-today'), state('s-blank')] });
+        expect(all(early)).toEqual([]);
+    });
+
+    it('没到期的只在主动多练时提前拿出来', () => {
+        const later = many(14, (i) => word(`later-${i}`));
+        const laterStates = later.map(({ id }, i) => solid(id, addDays(TODAY, i + 4)));
+        expect(all(plan({ words: later, states: laterStates }))).toEqual([]);
+        expect(ids(plan({ words: later, states: laterStates, extra: true }).practice)).toEqual(many(10, (i) => `later-${i}`));
+    });
+
+    it('答对过且例句里有这个词才出填空', () => {
+        const kindOf = (value: Word, entry: ReviewState) => plan({ words: [value], states: [entry] }).practice[0].kind;
+        expect(kindOf(word('a'), missed('a', '2027-03-05'))).toBe('recall');
+        expect(kindOf(word('a'), shaky('a', '2027-03-05'))).toBe('cloze');
+        expect(kindOf(word('a', { word: 'das Haus' }), shaky('a', '2027-03-05'))).toBe('cloze');
+        expect(kindOf(word('a', { example: 'Die Häuser sind groß.' }), shaky('a', '2027-03-05'))).toBe('recall');
+        expect(kindOf(word('a', { example: '' }), shaky('a', '2027-03-05'))).toBe('recall');
+    });
+
+    it('长句排在短句后面', () => {
+        const long = sentence('long', { sentence: many(15, () => 'Wort').join(' '), created_at: at('2027-03-01') });
+        const result = plan({ sentences: [long, sentence('short-1'), sentence('short-2')], states: ['long', 'short-1', 'short-2'].map((id) => state(id)) });
+        expect(ids(result.practice)).toEqual(['short-1', 'short-2', 'long']);
+    });
+});
+
+describe('长期表现', () => {
+    /** 每天照着出题并作答，返回每天的题目。 */
+    function simulate(days: number, words: Word[], sentences: SavedSentence[], initial: ReviewState[], answer: (id: string, day: number) => ReviewGrade) {
+        const states = new Map(initial.map((entry) => [entry.wordId, entry]));
+        const history: DailyPlan[] = [];
+        for (let day = 0; day < days; day++) {
+            const today = addDays(TODAY, day);
+            const result = plan({ words, sentences, states: [...states.values()], today });
+            for (const item of all(result)) states.set(itemId(item), applyGrade(states.get(itemId(item))!, answer(itemId(item), day), today, at(today)));
+            history.push(result);
+        }
+        return history;
+    }
+
+    it('忘过的词再多，每一个最终都会排到', () => {
+        const words = many(60, (i) => word(`w-${i}`, { language: i % 7 === 0 ? 'en' : 'de' }));
+        // 一直答不对的词不断回到队列，旧的仍要有机会
+        const history = simulate(90, words, [], words.map(({ id }, i) => missed(id, addDays('2027-01-01', i % 30))), (id) => Number(id.slice(2)) % 3 ? 'known' : 'forgot');
+        const seen = new Set(history.flatMap((day) => ids(all(day))));
+        expect(seen.size).toBe(60);
+    });
+
+    it('昨天没想起来的，今天最先再见', () => {
+        const words = many(30, (i) => word(`w-${i}`));
+        const states = words.map(({ id }, i) => missed(id, i === 17 ? TODAY : '2027-02-20', i === 17 ? { lastReviewedAt: at('2027-03-09') } : {}));
+        expect(ids(plan({ words, states }).practice)[0]).toBe('w-17');
+    });
+
+    it('德语和英语大约 6:4，缺一种时由另一种补上', () => {
+        const words = many(400, (i) => word(`w-${i}`, { language: i % 2 ? 'en' : 'de' }));
+        const history = simulate(20, words, [], words.map(({ id }) => missed(id, '2027-03-01')), () => 'known');
+        const items = history.flatMap(all);
+        const german = items.filter((item) => item.kind !== 'sentence' && item.word.language === 'de').length;
+        expect(items).toHaveLength(200);
+        expect(german / items.length).toBeCloseTo(0.6, 1);
+        const english = words.filter((entry) => entry.language === 'en');
+        expect(all(plan({ words: english, states: english.map(({ id }) => missed(id, '2027-03-01')) }))).toHaveLength(10);
+    });
+
+    it('半年没碰，回来仍是 10 题', () => {
+        const words = many(300, (i) => word(`w-${i}`));
+        expect(all(plan({ words, states: words.map(({ id }) => shaky(id, '2026-09-01')) }))).toHaveLength(10);
+    });
+});
+
+it('时间按练习和摸底分别估算', () => {
+    expect(estimateMinutes(3, 30)).toBe(6);
+    expect(estimateMinutes(7, 3)).toBe(4);
+    expect(estimateMinutes(1, 0)).toBe(1);
+});

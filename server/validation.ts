@@ -1,5 +1,18 @@
+import type { ReviewGrade } from '../src/services/srs.js';
+
 export class ApiError extends Error {
     constructor(public status: number, public code: string, message: string) { super(message); }
+}
+
+/** 数据库错误统一换成受控的状态码和文案，不把内部信息带给调用方。 */
+export function dbError(error: { code?: string; message?: string } | null) {
+    if (!error) return;
+    const code = error.code || '';
+    if (code === 'PT400' && error.message?.includes('word_not_in_session')) throw new ApiError(400, 'word_not_in_session', '这个词不在本次练习的材料中；请不带 session_id 单独记录');
+    // 22 类均为数据本身不合法（无效日期、超长、不支持的字符等），重试也不会成功。
+    const status = { PT400: 400, PT404: 404, PT409: 409, '23505': 409, '23503': 404, '23502': 400, '23514': 400 }[code] || (/^22[0-9A-Z]{3}$/.test(code) ? 400 : 0);
+    if (status) throw new ApiError(status, status === 409 ? 'conflict' : status === 404 ? 'not_found' : 'invalid_input', status === 409 ? '记录已变化或此编号已用于其他内容，请重新读取后处理' : status === 404 ? '记录不存在或不属于当前账号' : '提交的数据不符合要求');
+    throw new ApiError(503, 'unavailable', '学习服务暂时不可用，请稍后重试');
 }
 
 export const SCOPES = ['vocabulary:read', 'vocabulary:write', 'practice:write', 'sentences:write'] as const;
@@ -123,4 +136,13 @@ export function validateEvent(body: Record<string, unknown>): Record<string, unk
         answer: str(body.answer, 'answer', 4000, true), feedback: str(body.feedback, 'feedback', 4000, true),
         error_tags: strings(body.error_tags ?? [], 'error_tags', 12, 80), hint_count: integer(body.hint_count, 'hint_count', 0, 20, 0),
     };
+}
+
+export interface SentenceEvent { id: string; sentence_id: string; grade: ReviewGrade; practiced_at: string; timezone: string }
+/** 整句回忆沿用作答接口：word_id 放句子编号，用 kind 区分。 */
+export function validateSentenceEvent(body: Record<string, unknown>): SentenceEvent {
+    keys(body, ['id', 'word_id', 'kind', 'grade', 'source', 'practiced_at', 'timezone']);
+    choice(body.kind, 'kind', ['sentence']); choice(body.source, 'source', ['web']);
+    return { id: uuid(body.id), sentence_id: uuid(body.word_id, 'word_id'), grade: choice(body.grade, 'grade', ['forgot', 'fuzzy', 'known']),
+        practiced_at: timestamp(body.practiced_at), timezone: timezone(body.timezone) };
 }

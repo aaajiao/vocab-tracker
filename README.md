@@ -16,6 +16,7 @@ A multi-language vocabulary learning app powered by AI. Enter a word and get Chi
 - **Scene Tags** — Sentences auto-tagged with applicable scenes (Daily Conversation, Workplace, etc.)
 - **High-Quality TTS** — Natural pronunciation via OpenAI TTS with visual feedback
 - **Bilingual Support** — English and German vocabulary
+- **Daily Review** — About ten questions a day: recall a word's meaning, fill the gap in its example, or say a saved sentence from its Chinese translation. Answer first, then reveal and grade; missed items come back at the end of the session
 - **Saved Sentences** — Bookmark favorite examples and combined sentences, synced to cloud
 - **Dark Mode** — Manual light/dark toggle with persistence
 - **Virtual Scrolling** — Smooth performance for large vocabulary lists
