@@ -535,8 +535,8 @@ function App() {
         if (inputMode === 'sentence') {
             setNewWord(prev => ({ ...prev, language }));
             setSentenceDraft(prev => (prev ? { ...prev, language } : prev));
-            // 输入的是中文：译文跟着语言走，要按新语言重新译
-            if (apiKey && (translated || isChinese(typedText))) {
+            // 输入的是中文：译文跟着语言走，要按新语言重新译。还在解析、分不清是不是中文的也重来，以最后选的语言为准
+            if (apiKey && (translated || isChinese(typedText) || sentenceAiLoading && hasChinese(typedText))) {
                 newWordRef.current = { ...newWordRef.current, language };
                 void handleSwitchInputMode('sentence', true);
             }

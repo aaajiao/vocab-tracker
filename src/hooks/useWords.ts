@@ -55,8 +55,8 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
                 const additions = new Set(operations.filter(op => op.action === 'add' && !edited.has(op.record_id)).map(op => op.record_id));
                 const existing = (await readMaterials<Word>(userId, 'word')).find(item => !additions.has(item.id) && same(item));
                 if (existing) {
-                    // 上次没等到确认、随后自动同步成功的，就是这次要存的这一条
-                    const mine = existing.id === intended;
+                    // 上次没等到确认、随后自动同步成功的，就是这次要存的这一条；期间改过内容的不算
+                    const mine = existing.id === intended && sameContent(existing, input) && await materialConfirmed(userId, existing.id);
                     intents.current.delete(fingerprint); if (!mine) options.onKept?.();
                     if (isCurrent() && !options.silent) showToast?.(mine ? 'success' : 'info', mine ? '已保存' : '该词已在生词本中');
                     return isCurrent();

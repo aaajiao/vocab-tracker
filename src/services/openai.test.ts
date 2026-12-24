@@ -281,7 +281,7 @@ describe('改正输入里的笔误', () => {
         for (const text of ['我想买一件T恤。', '今天的PPT还没做完。', '我用iPhone拍照', 'T恤', 'K歌', '3D打印', 'Haus 房子', 'Google Maps 导航', 'Apple Watch 表带', 'PDF 转 Word', 'USB Type-C 线', '用 google maps 导航']) expect(isChinese(text)).toBe(true);
         for (const text of ['Haus', 'What does 你好 mean?', 'Ich mag 你好.', '你好 means hello', '', '123']) expect(isChinese(text)).toBe(false);
         // 只看字面分不清的，不能拦着不让存
-        for (const text of ['My name is 李明', 'I live in 上海浦东新区', 'Was bedeutet 加油？', 'google maps 导航', 'spill the beans 泄密']) expect(isChinese(text)).toBe(false);
+        for (const text of ['My name is 李明', 'I live in 上海浦东新区', 'Was bedeutet 加油？', 'google maps 导航', 'spill the beans 泄密', 'Guten Morgen, 王老师!', 'Danke, 小王!']) expect(isChinese(text)).toBe(false);
         const fetch = answer({ inputType: 'sentence', language: 'en', corrected: 'I want to buy a T-shirt.', translation: '我想买一件T恤。', keywords: [], grammar: [] });
         expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toMatchObject({ corrected: 'I want to buy a T-shirt.' });
         const prompt = JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
@@ -310,8 +310,11 @@ describe('改正输入里的笔误', () => {
         // 中文照抄进了 word，德语只写在带冠词的写法里
         answer(word({ word: '剪刀', partOfSpeech: 'noun', nounWithArticle: 'die Schere' })); expect((await getAIContent('剪刀', 'de', 'k'))?.corrected).toBe('Schere');
         answer(word({ word: '剪刀', partOfSpeech: 'noun', nounWithArticle: 'die 剪刀' })); expect(await getAIContent('剪刀', 'de', 'k')).toBeNull();
+        answer(word({ word: '男孩', partOfSpeech: 'noun', nounWithArticle: 'der Junge' })); expect((await getAIContent('男孩', 'de', 'k'))?.corrected).toBe('Junge');
+        // 英语里的 die 不是冠词
+        answer(word({ language: 'en', word: 'die casting', partOfSpeech: 'noun' })); expect(await detectAndAnalyze('压铸', 'k')).toMatchObject({ corrected: 'die casting' });
         // 去掉冠词后词尾也要变的，留着冠词
-        for (const kept of ['das Weiße Haus', 'der Deutsche', 'die Deutschen']) { answer(word({ word: kept, partOfSpeech: 'noun' })); expect((await getAIContent('某个词', 'de', 'k'))?.corrected).toBe(kept); }
+        for (const kept of ['das Weiße Haus', 'die Erste Hilfe']) { answer(word({ word: kept, partOfSpeech: 'noun' })); expect((await getAIContent('某个词', 'de', 'k'))?.corrected).toBe(kept); }
         answer(word({ word: 'die Nase voll haben', partOfSpeech: 'phrase' })); expect((await getAIContent('受够了', 'de', 'k'))?.corrected).toBe('die Nase voll haben');
     });
 

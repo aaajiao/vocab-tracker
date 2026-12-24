@@ -128,22 +128,24 @@ export function isChinese(value: string): boolean {
     const foreign = value.match(/\p{Script=Latin}[\p{Script=Latin}\p{M}\d'’-]*/gu) ?? [];
     // 缩写和品牌名都带大写；有普通的小写词，又以外文开头或外文词不比汉字少，才可能是一句外语。
     const plain = foreign.some((word) => !/\p{Lu}/u.test(word));
-    return !(plain && foreign.length > 1 && (/^\P{L}*\p{Script=Latin}/u.test(value) || foreign.length >= han));
+    // 「Guten Morgen, 王老师!」：外文后面用逗号带一个称呼
+    const greeting = /^\P{Script=Han}*\p{Script=Latin}\P{Script=Han}*[,，]\s*\p{Script=Han}{1,4}\P{L}*$/u.test(value);
+    return !(greeting || plain && foreign.length > 1 && (/^\P{L}*\p{Script=Latin}/u.test(value) || foreign.length >= han));
 }
 /** 要保存的外语还是中文，或译了一半还夹着汉字。 */
 const untranslated = (result: string, input: string) => isChinese(result || input) || isChinese(input) && hasChinese(result);
 
 // 译成德语的名词有时带冠词、有时不带，同一个词会存成两条。冠词写在释义开头，词本身不带。
-// 形容词变来的（der Deutsche、das Weiße Haus）去掉冠词后词尾也要变，照原样留着。
-function withoutArticle(word: string, data: Fields, input: string): string {
+// 冠词后面不止一个词的（das Weiße Haus）去掉冠词后词尾也要变，照原样留着。英语的 die casting 不是冠词。
+function withoutArticle(word: string, data: Fields, input: string, language: 'en' | 'de' | null): string {
     const noun = /^(proper )?noun/i.test(text(data.partOfSpeech)) || word === text(data.nounWithArticle);
-    return noun && hasChinese(input) ? word.replace(/^(?:(?:der|das) (?=\S*[^e\s]$)|die (?=\S+$)(?!\S*en$))/u, '') : word;
+    return language === 'de' && noun && hasChinese(input) ? word.replace(/^(?:der|die|das) (?=\S+$)/u, '') : word;
 }
 
 function readContent(data: Fields, input: string, language: 'en' | 'de' | null): AIContent | null {
     const translation = readMeaning(data, language), noun = text(data.nounWithArticle), given = readWord(data, language);
     // 译成德语时，模型有时把中文照抄进 word，德语只写在带冠词的写法里
-    const word = withoutArticle(noun && !hasChinese(noun) && untranslated(given, input) ? noun : given, data, input);
+    const word = withoutArticle(language === 'de' && noun && !hasChinese(noun) && untranslated(given, input) ? noun : given, data, input, language);
     // 输入中文时要的是外语说法；没有给出来就不能用，否则会把中文当成外语词存进去。
     if (!translation || untranslated(word, input)) return null;
     return {

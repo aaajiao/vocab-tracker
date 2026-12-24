@@ -107,6 +107,11 @@ describe('摸底期间的一份', () => {
         old.words.slice(0, 20).forEach(({ id }, i) => start2.set(id, applyGrade(start2.get(id)!, i < 2 ? 'forgot' : 'known', TODAY, new Date(Date.parse(at(TODAY)) + i * 9000).toISOString())));
         const tired = plan({ words, states: [...start2.values()] });
         expect([tired.practice.length, tired.triage.length]).toEqual([3, 10]);
+        // 做掉一道练习再打开：剩两道，不会突然一道都不剩
+        const next = tired.practice[0], id = next.kind === 'sentence' ? next.sentence.id : next.word.id;
+        start2.set(id, applyGrade(start2.get(id)!, 'known', TODAY, new Date(Date.parse(at(TODAY)) + 3_600_000).toISOString()));
+        const again = plan({ words, states: [...start2.values()] });
+        expect([again.practice.length, again.triage.length]).toEqual([2, 10]);
         const codex = answered(learned.slice(0, 10).map(({ id }) => id));
         expect([codex.practice.length, codex.triage.length]).toEqual([0, 30]);
     });

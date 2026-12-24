@@ -423,6 +423,21 @@ describe('App draft and save recovery', () => {
         }
     });
 
+    it('还在解析时连着换语言，以最后选的为准', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        const sentence = (corrected: string, language: string) => ({ inputType: 'sentence', language, corrected, translation: '我查一下。', keywords: [], grammar: [] });
+        const waiting: Array<(value: unknown) => void> = [];
+        mocks.detectAndAnalyze.mockResolvedValueOnce(sentence('I will look it up.', 'en')).mockImplementation(() => new Promise(done => { waiting.push(done); }));
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'I will look it up. 我查一下。');
+        await act(async () => button('添加').click());
+        await act(async () => formLanguage('🇩🇪 德语').click());
+        await act(async () => formLanguage('🇬🇧 英语').click());
+        await act(async () => { waiting[1](sentence('I will look it up.', 'en')); waiting[0](sentence('Ich schlage es nach.', 'de')); });
+        await act(async () => button('保存到收藏').click());
+        expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'I will look it up.', language: 'en' }), expect.any(String));
+    });
+
     it('没有密钥时写下的中文句子，补上密钥后按句子重新判断', async () => {
         await act(async () => root.render(<App />));
         await input('搜索词汇或输入新内容', '昨天晚上停电了');

@@ -102,9 +102,9 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const reviewedToday = (state: ReviewState) => state.lastReviewedAt !== null && dayOf(state.lastReviewedAt) === today;
     const done = { sentences: 0, words: 0, fresh: 0 };
     let backlog = 0, unsureBacklog = 0;
-    // 今天第一次答又没想起来的词；第一个答上来的旧词、最后一道练习题的时间。
-    const unsure: { at: number; old: boolean }[] = [];
-    let firstKnown = Infinity, lastPractice = -Infinity, knownToday = 0;
+    // 今天第一次答又没想起来的词，各道练习题的作答时间，第一个答上来的旧词的时间。
+    const unsure: { at: number; old: boolean }[] = [], practisedAt: number[] = [];
+    let firstKnown = Infinity, knownToday = 0;
     // 今天已经看过或排进来的原句。从句子里添加的词以这句话为例句，答案一翻开，同一句里的其他题就等于看过了，所以一天只出一个。
     const texts = new Set<string>();
     const noteText = (item: Word | SavedSentence) => { const text = textOf(item); if (text) texts.add(text); };
@@ -126,7 +126,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         }
         if (reviewedToday(state)) {
             noteText(word);
-            if (firstReviewedToday) done.fresh++; else { done.words++; lastPractice = Math.max(lastPractice, Date.parse(state.lastReviewedAt!)); }
+            if (firstReviewedToday) done.fresh++; else { done.words++; practisedAt.push(Date.parse(state.lastReviewedAt!)); }
             continue;
         }
         const candidate: Candidate = { item: wordItem(word, state), language: word.language, state, createdAt: word.timestamp || 0 };
@@ -142,7 +142,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         const state = stateById.get(sentence.id);
         // 题面就是中文，没有译文的句子无法提问。
         if (!state || !sentence.sentence_cn.trim()) continue;
-        if (reviewedToday(state)) { noteText(sentence); done.sentences++; lastPractice = Math.max(lastPractice, Date.parse(state.lastReviewedAt!)); continue; }
+        if (reviewedToday(state)) { noteText(sentence); done.sentences++; practisedAt.push(Date.parse(state.lastReviewedAt!)); continue; }
         const candidate: Candidate = { item: { key: sentenceKey(sentence.id), kind: 'sentence', sentence }, language: sentence.language, state, createdAt: Date.parse(sentence.created_at) || 0 };
         if (state.lastReviewedAt === null) { if (dayOf(sentence.created_at) < today) newSentences.push(candidate); }
         else (state.due > today ? ahead : dueSentences).push(candidate);
@@ -178,13 +178,15 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     // 一份总是先练习、再过旧词：在第一个答上来的旧词之前没想起来的，是练习题。换设备接着答时只能这样分辨。
     const practiceDone = done.sentences + done.words;
     const leading = unsure.filter(({ at }) => at < firstKnown).sort((a, b) => a.at - b.at);
-    // 已经过到旧词了，练习却没做满、又还有到期的词：是昨晚那一份过了零点接着答的，今天的练习还没开始。
-    const carriedOver = firstKnown < Infinity && practiceDone + leading.length < TRIAGE_PRACTICE && missed.length + shaky.length + solid.length > 0;
+    // 过到旧词时练习还没做满，之后又做了练习、或还有到期的词：前面是昨晚那一份过了零点接着答的，不算今天的练习。
+    const practisedFirst = practisedAt.filter((at) => at < firstKnown).length;
+    const carriedOver = firstKnown < Infinity && practisedFirst + leading.length < TRIAGE_PRACTICE
+        && (practiceDone > practisedFirst || missed.length + shaky.length + solid.length > 0);
     const missedPractice = carriedOver ? [] : leading.slice(0, Math.max(0, TRIAGE_PRACTICE - practiceDone));
     // 本机没有记下模式（换了设备）又分不清时，看已经做了几道练习：摸底只有三道，超过就是平时的一份。
     // 旧词只剩 20 个上下的那一两天，连着忘了几道再换设备，仍可能认错，只影响那天的题数。
     const triageDay = backlog - unsureBacklog >= TRIAGE_MIN_BACKLOG || (backlog - missedPractice.filter(({ old }) => old).length >= TRIAGE_MIN_BACKLOG
-        && practiceDone + unsure.filter(({ at }) => at < lastPractice).length <= TRIAGE_PRACTICE);
+        && practiceDone + unsure.filter(({ at }) => practisedAt.some((practised) => at < practised)).length <= TRIAGE_PRACTICE);
     const mode = startedMode ?? (triageDay ? 'triage' : 'steady');
     const past = extra ? { sentences: 0, words: 0, fresh: 0 } : done;
     let sentenceSlots: number, freshSlots: number, wordSlots: number;
