@@ -188,6 +188,17 @@ describe('长期表现', () => {
         return history;
     }
 
+    it('旧词里两种语言按比例一起过完，不会最后几天只剩一种', () => {
+        const words = many(300, (i) => word(`old-${i}`, { timestamp: TRIAGE_BACKLOG_BEFORE - (i + 1) * 60_000, language: i % 10 < 4 ? 'de' : 'en' }));
+        const days = simulate(9, words, [], words.map(({ id }) => state(id)), () => 'known');
+        for (const day of days) {
+            const german = day.triage.filter((item) => item.kind !== 'sentence' && item.word.language === 'de').length;
+            expect(day.triage).toHaveLength(30);
+            expect(german).toBeGreaterThanOrEqual(11);
+            expect(german).toBeLessThanOrEqual(13);
+        }
+    });
+
     it('忘过的词再多，每一个最终都会排到', () => {
         const words = many(60, (i) => word(`w-${i}`, { language: i % 7 === 0 ? 'en' : 'de' }));
         // 一直答不对的词不断回到队列，旧的仍要有机会

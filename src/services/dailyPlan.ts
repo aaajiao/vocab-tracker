@@ -16,7 +16,7 @@ const TRIAGE_FRESH = 30;
 const TRIAGE_MIN_BACKLOG = 20;
 /** 只有这个时间以前存的词算积压。之后存的词由平时每份里的几个新词消化，不会重新进入摸底。 */
 export const TRIAGE_BACKLOG_BEFORE = Date.UTC(2027, 0, 1);
-/** 德语、英语大约 6:4，按固定顺序轮换；某一种不够时由另一种补上。 */
+/** 德语、英语大约 6:4，按固定顺序轮换；某一种不够时由另一种补上。摸底的旧词另按剩余比例取。 */
 const LANGUAGE_PATTERN = ['de', 'en', 'de', 'en', 'de'] as const;
 /** 整句回忆从短句开始，超过这个词数的排在后面。 */
 const SHORT_SENTENCE_WORDS = 12;
@@ -129,8 +129,8 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const dayNumber = Math.round(Date.UTC(year, month - 1, day) / 86_400_000);
     const reviewed = done.sentences + done.words + done.fresh;
     const used = new Set<string>();
-    const take = (pool: Candidate[]): ReviewItem | undefined => {
-        const language = LANGUAGE_PATTERN[(dayNumber + reviewed + used.size) % LANGUAGE_PATTERN.length];
+    const take = (pool: Candidate[], preferred?: 'en' | 'de'): ReviewItem | undefined => {
+        const language = preferred ?? LANGUAGE_PATTERN[(dayNumber + reviewed + used.size) % LANGUAGE_PATTERN.length];
         const left = pool.filter(({ item }) => !used.has(item.key) && !texts.has(textOf(contentOf(item))));
         const picked = left.find((candidate) => candidate.language === language) || left[0];
         if (!picked) return undefined;
@@ -177,7 +177,12 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const pickedSentences = takeMany(sentenceSlots, nextSentence);
     // 新词从最近存的开始；平时每份留最后一个位置给存得最久的，免得它们一直排不上。
     const oldestFresh = fresh.slice().reverse();
-    const triage = takeMany(freshSlots, (index) => take(mode === 'steady' && past.fresh + index === DAILY_FRESH - 1 ? oldestFresh : fresh));
+    // 摸底按剩下的比例取两种语言：固定 6:4 会让德语先过完，最后几天只剩英语。
+    const germanShare = fresh.filter(({ language }) => language === 'de').length / Math.max(1, fresh.length);
+    const triageLanguage = (index: number) => Math.round((index + 1) * germanShare) > Math.round(index * germanShare) ? 'de' : 'en';
+    const triage = takeMany(freshSlots, (index) => mode === 'triage'
+        ? take(fresh, triageLanguage(index))
+        : take(past.fresh + index === DAILY_FRESH - 1 ? oldestFresh : fresh));
     if (mode === 'steady') wordSlots += freshSlots - triage.length;
     const pickedWords = takeMany(wordSlots + sentenceSlots - pickedSentences.length,
         (index) => (index === 0 && solidSlot ? take(solid) : undefined) || nextLearning() || take(solid));

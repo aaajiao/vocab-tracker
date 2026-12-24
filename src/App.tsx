@@ -194,6 +194,7 @@ function App() {
     } | null>(null);
 
     const inputRef = useRef<HTMLInputElement>(null);
+    const tabBarRef = useRef<HTMLDivElement>(null);
     const accountRef = useRef(user?.id);
     accountRef.current = user?.id;
     const generationSeq = useRef(0);
@@ -224,6 +225,16 @@ function App() {
         setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
         setSentenceLoading(false); setExpansionLoading(false); dismissUndo();
     }, [user?.id, dismissUndo]);
+    // 标签栏放不下时会横向滚动：选中的标签（包括保存句子后自动跳到的「收藏」）要完整露出来
+    useEffect(() => {
+        const bar = tabBarRef.current;
+        const tab = bar?.querySelector<HTMLElement>('[aria-current="true"]');
+        if (!bar || !tab) return;
+        const barBox = bar.getBoundingClientRect(), tabBox = tab.getBoundingClientRect();
+        if (tabBox.left < barBox.left) bar.scrollLeft -= barBox.left - tabBox.left + 4;
+        else if (tabBox.right > barBox.right) bar.scrollLeft += tabBox.right - barBox.right + 4;
+    }, [activeTab]);
+
     useEffect(() => { generationSeq.current++; setSentenceLoading(false); setExpansionLoading(false); }, [activeTab]);
 
     useEffect(() => {
@@ -807,12 +818,13 @@ function App() {
     if (loading) return <PageSkeleton />;
 
     // 复习进行中只留题目，按钮才能始终在屏幕底部；每答一题都会同步，联网时的同步提示也先收起。
+    // 电脑上顶部多留一些：桌面版窗口的关闭按钮浮在左上角，离「退出」太近。
     const inReview = activeTab === 'review' && reviewSession !== null;
     const showSyncBanner = isOnline && !(inReview && failedCount === 0);
     const showBanner = !isOnline || (showSyncBanner && (networkSyncing || pendingCount > 0));
 
     return (
-        <div className={inReview ? 'max-w-xl mx-auto px-4 pt-4 min-h-dvh -mb-[env(safe-area-inset-bottom)] flex flex-col' : 'max-w-xl mx-auto p-4 py-8'}>
+        <div className={inReview ? 'max-w-xl mx-auto px-4 pt-4 [@media(hover:hover)]:pt-8 min-h-dvh -mb-[env(safe-area-inset-bottom)] flex flex-col' : 'max-w-xl mx-auto p-4 py-8'}>
             {/* Toast Notifications */}
             <ToastContainer toasts={toasts} onDismiss={dismissToast} belowBanner={showBanner} />
 
@@ -1000,9 +1012,9 @@ function App() {
                 </button>
             </div>
 
-            {/* Tabs：按钮禁止换行，窄屏时整条横向滚动而非挤压换行。复习排在第二，手机上才看得到圆点 */}
-            <div className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-6 overflow-x-auto">
-                {[{ id: 'all' as const, label: '全部' }, { id: 'review' as const, label: '📖 复习' }, { id: 'en' as const, label: '🇬🇧 英语' }, { id: 'de' as const, label: '🇩🇪 德语' }, { id: 'saved' as const, label: '⭐ 收藏' }].map(t => {
+            {/* Tabs：窄窗口里不显示图标，五个标签才放得下；再窄就横向滚动，并把选中的滚进来。复习排在第二，手机上才看得到圆点 */}
+            <div ref={tabBarRef} className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-6 overflow-x-auto">
+                {[{ id: 'all' as const, icon: '', label: '全部' }, { id: 'review' as const, icon: '📖', label: '复习' }, { id: 'en' as const, icon: '🇬🇧', label: '英语' }, { id: 'de' as const, icon: '🇩🇪', label: '德语' }, { id: 'saved' as const, icon: '⭐', label: '收藏' }].map(t => {
                     // 复习 tab 只用一个圆点提示今天的还没做，不显示欠了多少；其余 tab 显数量
                     let badge: string | null;
                     if (t.id === 'review') {
@@ -1017,12 +1029,14 @@ function App() {
                     return (
                         <button
                             key={t.id}
-                            className={`flex-1 px-2 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all ${activeTab === t.id
+                            aria-current={activeTab === t.id ? 'true' : undefined}
+                            className={`flex-1 px-1 sm:px-2 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all ${activeTab === t.id
                                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm'
                                 : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'
                                 }`}
                             onClick={() => { setActiveTab(t.id); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
                         >
+                            {t.icon && <span aria-hidden="true" className="hidden sm:inline">{t.icon} </span>}
                             {t.label}
                             {badge !== null && <span className="ml-1 text-xs opacity-60">{badge}</span>}
                             {t.id === 'review' && !reviewToday.done && reviewToday.remaining > 0 && (
