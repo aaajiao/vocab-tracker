@@ -4,6 +4,7 @@ import { Icons } from './Icons';
 import { getCacheStats, clearAudioCache } from '../services/tts';
 import { getWordsCacheStats, clearWordsCache } from '../services/wordsCache';
 import { getSentencesCacheStats, clearSentencesCache } from '../services/sentencesCache';
+import { clearNewSentences } from '../services/newSentences';
 import { getMaterialSyncStatus, getMaterialOperations, exportMaterialRecovery, retryFailedMaterialOperations, discardMaterialOperation, discardLegacyMaterialData } from '../services/materialQueue';
 import { STORAGE_KEYS } from '../constants';
 import CodexConnectionPanel from './CodexConnectionPanel';
@@ -64,7 +65,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, onSyncRequested, 
     const clearData = () => run(async () => {
         if (!navigator.onLine) { setMessage('离线时不能清理：清理后需要联网重新下载，才能继续查看。'); return; }
         if (!confirm('清理当前账号已经同步的本机缓存？云端数据和所有待同步操作都会保留。')) return;
-        await Promise.all([clearWordsCache(userId), clearSentencesCache(userId)]);
+        await Promise.all([clearWordsCache(userId), clearSentencesCache(userId), clearNewSentences(userId)]);
         // 清理后立即重新下载，避免词表看起来像被清空
         await onSyncRequested?.();
         if (mounted.current) setMessage('已清理当前账号的已同步缓存，并从云端重新读取。');

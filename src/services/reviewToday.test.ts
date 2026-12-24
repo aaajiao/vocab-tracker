@@ -18,6 +18,13 @@ describe('今天这一份的本机进度', () => {
         expect(loadTodayRecord('user-a', '2027-03-11')).toEqual({ ...empty, day: '2027-03-11' });
         expect(loadTodayRecord('user-b', '2027-03-10')).toMatchObject({ userId: 'user-b', done: false, repeats: [] });
     });
+    it('记得重复的题用的是哪一句新句子', () => {
+        const repeats = [{ key: 'word:a', kind: 'gap' as const, attempt: 2, sentenceId: 'satz-a' }];
+        saveTodayRecord({ ...empty, repeats });
+        expect(loadTodayRecord('user-a', '2027-03-10').repeats).toEqual(repeats);
+        storage.set(STORAGE_KEYS.REVIEW_TODAY, JSON.stringify({ ...empty, repeats: [{ ...repeats[0], sentenceId: 1 }] }));
+        expect(loadTodayRecord('user-a', '2027-03-10').repeats).toEqual([]);
+    });
     it('内容损坏或存储不可用时从头开始，不报错', () => {
         storage.set(STORAGE_KEYS.REVIEW_TODAY, '{');
         expect(loadTodayRecord('user-a', '2027-03-10')).toEqual(empty);

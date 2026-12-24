@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { parseJSONResponse, getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './openai';
+import { parseJSONResponse, getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory, writeReviewSentences, checkReviewSentences } from './openai';
 import type { Word } from '../types';
 
 describe('parseJSONResponse', () => {
@@ -434,6 +434,29 @@ describe('模型输出缺字段或格式不符', () => {
     it('只保留完整的扩展词', async () => {
         reply({ expansions: [{ word: 'die Wohnung', meaning: '公寓', sentence: 'S', sentenceCn: '句' }, { word: '', meaning: 'x' }] });
         expect(await generateVocabularyExpansion(word, 'k')).toEqual({ theme: '', expansions: [{ word: 'die Wohnung', meaning: '公寓', sentence: 'S', sentenceCn: '句', relationType: 'related' }] });
+    });
+
+    it('复习句：带上释义、旧句子和其他已存单词，只留完整的几句', async () => {
+        const good = { sentence: 'Das Haus steht an der Ecke.', sentenceCn: '房子在拐角。', target: ['Haus'], targetCn: '房子', others: [{ word: 'die Ecke', text: 'Ecke' }, { word: 'x' }] };
+        const request = reply({ sentences: [good, { ...good, target: [] }, { ...good, sentenceCn: '' }, { ...good, target: 'Haus', others: null }] });
+        expect(await writeReviewSentences(word, ['Das Haus ist groß.'], ['die Ecke', 'leer'], 'k')).toEqual([{ ...good, others: [{ word: 'die Ecke', text: 'Ecke' }] }, { ...good, others: [] }]);
+        const body = JSON.parse(request.mock.calls[0][1]!.body as string), prompt: string = body.messages[1].content;
+        expect(body.reasoning_effort).toBe('low');
+        for (const part of ['"Haus" (房子)', 'German', '"Das Haus ist groß."', 'die Ecke; leer']) expect(prompt).toContain(part);
+        reply({ sentences: [] });
+        expect(await writeReviewSentences(word, [], [], 'k')).toBeNull();
+    });
+
+    it('检查复习句：说有错的、编号不存在的都不算可以用', async () => {
+        const drafts = ['a', 'b', 'c'].map((sentence) => ({ sentence, sentenceCn: sentence }));
+        const request = reply({ defects: [{ sentence: 2, detail: '搭配不对' }], good: [3, 2, 1, 3, 9, 'x'] });
+        expect(await checkReviewSentences(word, drafts, 'k')).toEqual([2, 0]);
+        expect(JSON.parse(request.mock.calls[0][1]!.body as string).reasoning_effort).toBe('medium');
+        reply({ defects: [], good: [] });
+        expect(await checkReviewSentences(word, drafts, 'k')).toEqual([]);
+        // 没有给出结论就当作没检查过，不能放行
+        reply({ defects: [] });
+        expect(await checkReviewSentences(word, drafts, 'k')).toBeNull();
     });
 
     it('连接挂起时按超时提示，不会一直等待', async () => {

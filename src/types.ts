@@ -85,6 +85,15 @@ export interface CombinedSentence {
     sentenceCn: string;
 }
 
+/** 模型写的复习句，还没检查过。target 是要复习的词在句子里的样子，拆开的可分动词分成几段。 */
+export interface ReviewSentenceDraft {
+    sentence: string;
+    sentenceCn: string;
+    target: string[];
+    targetCn: string;
+    others: { word: string; text: string }[];
+}
+
 // Vocabulary expansion types
 export interface ExpansionNewWord {
     word: string;

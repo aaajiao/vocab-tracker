@@ -5,6 +5,7 @@ import ReviewSession from './ReviewSession';
 import type { ReviewQuestion, ReviewToday } from '../hooks/useReview';
 import type { SavedSentence, Word } from '../types';
 import type { ReviewItem } from '../services/dailyPlan';
+import type { NewSentence } from '../services/newSentences';
 
 const { speak, stop } = vi.hoisted(() => ({ speak: vi.fn(), stop: vi.fn() }));
 vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
@@ -12,14 +13,17 @@ vi.mock('../services/tts', () => ({ speakWord: speak, stopSpeaking: stop }));
 
 const word: Word = { id: 'word-a', word: 'das Haus', meaning: '房子', language: 'de', example: 'Das Haus neben dem Haus ist groß.', exampleCn: '那栋房子旁边的房子很大。', category: 'daily', date: '2026-09-23', timestamp: 1, etymology: '来自古高地德语' };
 const sentence: SavedSentence = { id: 'sentence-a', sentence: 'Ich komme gleich.', sentence_cn: '我马上来。', language: 'de', scene: null, source_type: 'input', source_words: [], keywords: [{ word: 'gleich', meaning: '马上' }], created_at: '2026-09-01T00:00:00Z' };
+const other: Word = { ...word, id: 'word-b', word: 'die Ecke', meaning: 'die Ecke, -n; 角落；拐角', example: '', exampleCn: '' };
+const fresh: NewSentence = { id: 'fresh-a', userId: 'user-a', wordId: 'a', basis: '', sentence: 'Das alte Haus an der Ecke steht leer.', sentenceCn: '拐角那栋老房子空着。', target: ['Haus'], targetCn: '房子', others: [{ wordId: 'word-b', text: 'Ecke' }], createdAt: '2027-03-09T10:00:00.000Z', shownAt: null, rejected: false };
 const ask = (kind: ReviewItem['kind'], attempt = 1, id = 'a'): ReviewQuestion => ({ id: `${kind}:${id}#${attempt}`, attempt,
-    item: kind === 'sentence' ? { key: `sentence:${id}`, kind, sentence: { ...sentence, id } } : { key: `word:${id}`, kind, word: { ...word, id } } });
+    item: kind === 'sentence' ? { key: `sentence:${id}`, kind, sentence: { ...sentence, id } }
+        : kind === 'gap' || kind === 'say' ? { key: `word:${id}`, kind, word: { ...word, id }, fresh, others: [other] } : { key: `word:${id}`, kind, word: { ...word, id } } });
 const idle: ReviewToday = { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 };
 
 describe('复习页面', () => {
     let host: HTMLDivElement;
     let root: Root;
-    const edit = vi.fn(), grade = vi.fn(), start = vi.fn(), extra = vi.fn(), end = vi.fn();
+    const edit = vi.fn(), reject = vi.fn(), grade = vi.fn(), start = vi.fn(), extra = vi.fn(), end = vi.fn();
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
@@ -38,12 +42,12 @@ describe('复习页面', () => {
     function Harness({ questions, saved = async () => true }: { questions: ReviewQuestion[]; saved?: () => Promise<boolean> }) {
         const [index, setIndex] = useState(0);
         return <ReviewSession loading={false} totalTracked={2} today={idle} session={{ id: 1, day: '2027-03-10', extra: false, questions, index }} currentQuestion={questions[index] ?? null}
-            startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async (id, value) => { grade(id, value); const ok = await saved(); if (ok) setIndex((old) => old + 1); return ok; }} onEdit={edit}
+            startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async (id, value) => { grade(id, value); const ok = await saved(); if (ok) setIndex((old) => old + 1); return ok; }} onEdit={edit} onReject={reject}
             speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => '日常'} />;
     }
     const session = async (...questions: ReviewQuestion[]) => { await act(async () => root.render(<Harness questions={questions} />)); };
     const page = async (today: Partial<ReviewToday>, totalTracked = 5) => { await act(async () => root.render(<ReviewSession loading={false} totalTracked={totalTracked} today={{ ...idle, ...today }} session={null} currentQuestion={null}
-        startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async () => true} onEdit={edit} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />)); };
+        startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async () => true} onEdit={edit} onReject={reject} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />)); };
 
     describe('先作答再看答案', () => {
         it.each([
@@ -95,6 +99,90 @@ describe('复习页面', () => {
             const changed = ask('cloze');
             await session({ ...changed, item: { ...changed.item, word: { ...word, example: 'Es ist groß.' } } as ReviewItem });
             expect(host.textContent).toContain('这个词是什么意思？');
+        });
+    });
+
+    describe('新句子', () => {
+        const type = async (text: string) => {
+            const field = host.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, text);
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        };
+        const enter = async (init: KeyboardEventInit = {}) => { await act(async () => { host.querySelector('input, textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init })); }); };
+
+        it('填空：题面是新句子，翻开后看到这个词、整句和句子里存过的其他词', async () => {
+            await session(ask('gap'));
+            expect(host.textContent).toContain('空格里是哪个词？');
+            expect(host.textContent).toContain('Das alte ____ an der Ecke steht leer.');
+            expect(host.textContent).toContain('拐角那栋老房子空着。');
+            for (const text of ['Haus', '角落', '古高地德语', '这句不对']) expect(host.textContent).not.toContain(text);
+            expect(labels()).toEqual(['✕ 退出', '看答案']);
+            await wait(); await click('看答案');
+            expect(host.textContent).toContain('Das alte Haus an der Ecke steht leer.');
+            expect(host.textContent).toContain('也是你存过的：die Ecke 角落');
+            // 原来的例句只在这句被否掉时才出现
+            expect(host.textContent).not.toContain('neben dem');
+            await click('朗读整句');
+            expect(speak.mock.calls[0].slice(0, 2)).toEqual([fresh.sentence, 'de']);
+            await wait(); await click('想起来了');
+            expect(grade).toHaveBeenCalledExactlyOnceWith('gap:a#1', 'known');
+        });
+
+        it('说整句：只给中文和可以用上的词，不给德语句子和要考的词', async () => {
+            await session(ask('say'));
+            expect(host.textContent).toContain('用德语怎么说？');
+            expect(host.textContent).toContain('拐角那栋老房子空着。');
+            expect(host.textContent).toContain('可以用上：die Ecke');
+            for (const text of ['Haus', 'steht', '角落']) expect(host.textContent).not.toContain(text);
+            expect(labels().some((text) => text?.startsWith('朗读'))).toBe(false);
+            await wait(); await click('看答案');
+            expect(host.textContent).toContain('只看「das Haus」用对没有');
+        });
+
+        it('写了就能对照，大小写、标点和 ae、ss 的写法不算错，不会自动评分', async () => {
+            await session(ask('gap'), ask('sentence'));
+            await type(' haus '); await wait(); await enter();
+            expect(host.textContent).toContain('你写的：haus✓ 写对了');
+            expect(grade).not.toHaveBeenCalled();
+            await wait(); await click('想起来了');
+            // 换题后重新写
+            expect(host.querySelector('textarea')!.value).toBe('');
+            await type('Ich komme bald'); await wait(); await click('看答案');
+            expect(host.textContent).toContain('你写的：Ich komme bald');
+            expect(host.textContent).not.toContain('写对了');
+        });
+
+        it('用键盘写法代替变音字母也算写对；没写时不显示', async () => {
+            const base = ask('say');
+            if (!('fresh' in base.item)) throw new Error('题型不对');
+            const item = { ...base.item, fresh: { ...fresh, sentence: 'Das Haus ist größer.' } };
+            await session({ ...base, item });
+            await type('das haus ist groesser'); await wait(); await click('看答案');
+            expect(host.textContent).toContain('✓ 写对了');
+            await session({ ...ask('say', 1, 'b'), item });
+            await wait(); await click('看答案');
+            expect(host.textContent).not.toContain('你写的');
+        });
+
+        it('输入法选词的回车不会翻开答案', async () => {
+            await session(ask('gap')); await wait();
+            await enter({ isComposing: true });
+            expect(labels()).toContain('看答案');
+            await enter();
+            expect(labels()).not.toContain('看答案');
+        });
+
+        it('这句不对：不再出现，换成原来的例句，仍然可以打分', async () => {
+            await session(ask('gap'));
+            await wait(); await click('看答案'); await click('这句不对，别再出现');
+            expect(reject).toHaveBeenCalledExactlyOnceWith('fresh-a');
+            expect(host.textContent).not.toContain(fresh.sentence);
+            expect(host.textContent).toContain('这句以后不会再出现');
+            expect(host.textContent).toContain('Das Haus neben dem Haus ist groß.');
+            await wait(); await click('没想起来');
+            expect(grade).toHaveBeenCalledExactlyOnceWith('gap:a#1', 'forgot');
         });
     });
 
