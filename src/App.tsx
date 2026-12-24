@@ -105,24 +105,19 @@ function App() {
         onPendingChange: refreshPendingCount
     });
 
-    // 复习功能（SRS）：从 useWords 传入 words 组合，复习状态与词库对账
+    // 复习功能（SRS）：传入单词和收藏的句子，复习状态与它们对账
     const {
         loading: reviewLoading,
-        dueCount,
-        reviewedTodayCount,
         totalTracked,
-        tomorrowDueCount,
-        aheadCount,
+        today: reviewToday,
         session: reviewSession,
-        currentCard: reviewCurrentCard,
-        isSessionFinished: reviewFinished,
-        summary: reviewSummary,
-        startSession, startAheadSession, nextRound, endSession,
-        gradeWord, previewFor,
+        currentQuestion: reviewQuestion,
+        startSession, startExtraSession, endSession, gradeQuestion,
         refreshFromServer: refreshReviewFromServer, legacyPendingCount, failedEventCount,
     } = useReview({
         userId: user?.id,
         words,
+        sentences: savedSentences,
         pendingWordIds,
         wordsLoading,
         isOnline,
@@ -810,10 +805,13 @@ function App() {
 
     if (loading) return <PageSkeleton />;
 
-    const showBanner = !isOnline || networkSyncing || pendingCount > 0;
+    // 复习进行中只留题目，按钮才能始终在屏幕底部；每答一题都会同步，联网时的同步提示也先收起。
+    const inReview = activeTab === 'review' && reviewSession !== null;
+    const showSyncBanner = isOnline && !(inReview && failedCount === 0);
+    const showBanner = !isOnline || (showSyncBanner && (networkSyncing || pendingCount > 0));
 
     return (
-        <div className="max-w-xl mx-auto p-4 py-8">
+        <div className={inReview ? 'max-w-xl mx-auto px-4 pt-4 min-h-dvh -mb-[env(safe-area-inset-bottom)] flex flex-col' : 'max-w-xl mx-auto p-4 py-8'}>
             {/* Toast Notifications */}
             <ToastContainer toasts={toasts} onDismiss={dismissToast} belowBanner={showBanner} />
 
@@ -831,7 +829,7 @@ function App() {
             )}
 
             {/* Syncing Banner */}
-            {isOnline && networkSyncing && (
+            {showSyncBanner && networkSyncing && (
                 <div className="fixed top-0 left-0 right-0 bg-blue-500 text-white text-center py-2 text-sm font-medium z-50 flex items-center justify-center gap-2">
                     <span className="animate-spin">⟳</span>
                     <span>正在同步...</span>
@@ -839,7 +837,7 @@ function App() {
             )}
 
             {/* Pending Sync Indicator (when online but has pending) */}
-            {isOnline && !networkSyncing && pendingCount > 0 && (
+            {showSyncBanner && !networkSyncing && pendingCount > 0 && (
                 <div role="status" aria-label="同步状态" className={`fixed top-0 left-0 right-0 text-white text-center px-3 py-2 text-sm font-medium z-50 flex flex-wrap items-center justify-center gap-2 ${failedCount > 0 ? 'bg-amber-700 dark:bg-amber-800' : 'bg-slate-700 dark:bg-slate-800'}`}>
                     <span>{failedCount > 0 ? `${failedCount} 项需要处理` : `${pendingCount} 项待同步`}</span>
                     <button
@@ -853,10 +851,10 @@ function App() {
             )}
 
             {/* Add top padding when banner is shown */}
-            {showBanner && <div className="h-10" />}
+            {showBanner && <div className="h-10 shrink-0" />}
 
             {/* Header */}
-            <div className="flex items-center justify-between mb-8">
+            {!inReview && <div className="flex items-center justify-between mb-8">
                 <div className="flex items-center gap-3">
                     <div className="w-10 h-10 bg-gradient-to-br from-amber-500 to-orange-600 rounded-lg flex items-center justify-center text-white shadow-lg shadow-amber-500/30">
                         <Icons.Book />
@@ -886,7 +884,7 @@ function App() {
                     )}
                     <button className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 rounded-lg active:scale-90 transition-all" onClick={() => void handleLogout()} title="退出登录"><Icons.LogOut /></button>
                 </div>
-            </div>
+            </div>}
 
             {/* Password Update Modal */}
             {showPasswordUpdate && (
@@ -948,6 +946,7 @@ function App() {
                 <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); await Promise.allSettled([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); }} />
             </SettingsDialog>}
 
+            {!inReview && <>
             {/* Stats */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
                 <button
@@ -1003,10 +1002,10 @@ function App() {
             {/* Tabs：按钮禁止换行，窄屏时整条横向滚动而非挤压换行 */}
             <div className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-6 overflow-x-auto">
                 {[{ id: 'all' as const, label: '全部' }, { id: 'en' as const, label: '🇬🇧 英语' }, { id: 'de' as const, label: '🇩🇪 德语' }, { id: 'saved' as const, label: '⭐ 收藏' }, { id: 'review' as const, label: '📖 复习' }].map(t => {
-                    // 复习 tab 显到期徽标（>0 才显示，99+ 封顶）；其余 tab 显数量
+                    // 复习 tab 只用一个圆点提示今天的还没做，不显示欠了多少；其余 tab 显数量
                     let badge: string | null;
                     if (t.id === 'review') {
-                        badge = dueCount > 0 ? (dueCount > 99 ? '99+' : String(dueCount)) : null;
+                        badge = null;
                     } else if (t.id === 'all') {
                         badge = String(allStats.total);
                     } else if (t.id === 'saved') {
@@ -1024,11 +1023,9 @@ function App() {
                             onClick={() => { setActiveTab(t.id); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
                         >
                             {t.label}
-                            {badge !== null && (
-                                <span className={`ml-1 text-xs ${t.id === 'review'
-                                    ? 'inline-flex items-center justify-center min-w-[18px] px-1 rounded-full bg-amber-500 text-white font-semibold align-middle'
-                                    : 'opacity-60'
-                                    }`}>{badge}</span>
+                            {badge !== null && <span className="ml-1 text-xs opacity-60">{badge}</span>}
+                            {t.id === 'review' && !reviewToday.done && reviewToday.remaining > 0 && (
+                                <span role="img" aria-label="今天的还没做" className="ml-1.5 inline-block w-2 h-2 rounded-full bg-amber-500 align-middle" />
                             )}
                         </button>
                     );
@@ -1344,10 +1341,12 @@ function App() {
                 </div>
             )}
 
+            </>}
+
             {/* Word List */}
             {activeTab === 'review' ? (
-                <div className="space-y-6">
-                {(legacyPendingCount > 0 || failedEventCount > 0) && <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200 space-y-2">
+                <div className={inReview ? 'flex-1 flex flex-col' : 'space-y-6'}>
+                {!inReview && (legacyPendingCount > 0 || failedEventCount > 0) && <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200 space-y-2">
                     {legacyPendingCount > 0 && <p>保留了 {legacyPendingCount} 条旧版离线复习状态。它们缺少逐次作答记录，请先导出备份，再根据需要重新复习。</p>}
                     {failedEventCount > 0 && <p>有 {failedEventCount} 条练习因记录冲突或输入问题未能同步，已保留在本机，可导出检查。</p>}
                     <button type="button" className="underline px-2 py-1" onClick={async () => {
@@ -1375,21 +1374,14 @@ function App() {
                 </div>}
                 <ReviewSession
                     loading={reviewLoading}
-                    dueCount={dueCount}
-                    reviewedTodayCount={reviewedTodayCount}
                     totalTracked={totalTracked}
-                    tomorrowDueCount={tomorrowDueCount}
-                    aheadCount={aheadCount}
+                    today={reviewToday}
                     session={reviewSession}
-                    currentCard={reviewCurrentCard}
-                    isSessionFinished={reviewFinished}
-                    summary={reviewSummary}
+                    currentQuestion={reviewQuestion}
                     startSession={startSession}
-                    startAheadSession={startAheadSession}
-                    nextRound={nextRound}
+                    startExtraSession={startExtraSession}
                     endSession={endSession}
-                    gradeWord={gradeWord}
-                    previewFor={previewFor}
+                    gradeQuestion={gradeQuestion}
                     speakingId={speakingId}
                     setSpeakingId={setSpeakingId}
                     apiKey={apiKey}
@@ -1398,7 +1390,7 @@ function App() {
                     getCategoryClass={getCategoryClass}
                     getCategoryLabel={getCategoryLabel}
                 />
-                {user && <PracticeHistoryPanel userId={user.id} />}
+                {user && !inReview && <PracticeHistoryPanel userId={user.id} />}
                 </div>
             ) : activeTab === 'saved' ? (
                 <div>
@@ -1487,7 +1479,7 @@ function App() {
                 />
             )}
 
-            <div className="mt-8 text-center text-xs text-slate-400 flex items-center justify-center gap-1 pb-8">
+            {!inReview && <div className="mt-8 text-center text-xs text-slate-400 flex items-center justify-center gap-1 pb-8">
                 {isOnline ? (
                     <>
                         <Icons.Cloud /> {pendingCount > 0 ? '有待同步内容' : '云端生词本'} · 点击单词听发音
@@ -1497,7 +1489,7 @@ function App() {
                         <span>📴</span> 离线模式 · 数据将在恢复网络后同步
                     </>
                 )}
-            </div>
+            </div>}
 
             {/* Unified Undo Toast */}
             <UndoToast

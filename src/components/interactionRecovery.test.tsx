@@ -1,10 +1,8 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import ReviewCard from './ReviewCard';
 import SettingsDialog from './SettingsDialog';
 import UndoToast from './UndoToast';
-import ReviewSession from './ReviewSession';
 import SettingsPanel from './SettingsPanel';
 import type { Word } from '../types';
 import { STORAGE_KEYS } from '../constants';
@@ -23,31 +21,6 @@ describe('interaction recovery and keyboard access', () => {
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
     });
     afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
-
-    it('reenables rating after persistence fails and lets the user retry the same card', async () => {
-        const grade = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-        await act(async () => root.render(<ReviewCard word={word} mode="flip" preview={null} onGrade={grade} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />));
-        const button = Array.from(host.querySelectorAll('button')).find((item) => item.textContent?.includes('✅'))!;
-        await act(async () => button.click());
-        expect(grade).toHaveBeenCalledTimes(1);
-        expect(button.disabled).toBe(false);
-        await act(async () => button.click());
-        expect(grade).toHaveBeenCalledTimes(2);
-    });
-
-    it('uses a native flip button with only the displayed face available to assistive technology', async () => {
-        await act(async () => root.render(<ReviewCard word={word} mode="flip" preview={null} onGrade={async () => true} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />));
-        const flip = host.querySelector<HTMLButtonElement>('button[aria-label="查看答案"]')!;
-        expect(flip).toBeTruthy();
-        expect(flip.querySelector('button')).toBeNull();
-        const back = host.querySelector<HTMLElement>('.review-flip-back')!;
-        expect(back.getAttribute('aria-hidden')).toBe('true');
-        expect(back.inert).toBe(true);
-        await act(async () => flip.click());
-        expect(back.getAttribute('aria-hidden')).toBe('false');
-        expect(back.inert).toBe(false);
-        expect(host.querySelector('button[aria-label="返回问题"]')).toBeTruthy();
-    });
 
     it('keeps the undo action visible after failure and awaits retry success', async () => {
         const onUndo = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -84,7 +57,7 @@ describe('interaction recovery and keyboard access', () => {
     });
 });
 
-describe('复习连点与设置里的清理操作', () => {
+describe('设置里的清理操作', () => {
     let host: HTMLDivElement;
     let root: Root;
     beforeEach(() => {
@@ -95,27 +68,6 @@ describe('复习连点与设置里的清理操作', () => {
     });
     afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
     const button = (text: string) => Array.from(host.querySelectorAll('button')).find((item) => item.textContent?.includes(text))!;
-
-    it('连点评分按钮时，第二下不会算到下一个词', async () => {
-        vi.useFakeTimers();
-        const cards = [word, { ...word, id: 'word-b', word: 'Baum' }];
-        const grade = vi.fn();
-        function Harness() {
-            const [index, setIndex] = useState(0);
-            return <ReviewSession loading={false} dueCount={2} reviewedTodayCount={0} totalTracked={2} tomorrowDueCount={0} aheadCount={0}
-                session={{ cards, index } as never} currentCard={cards[index]} isSessionFinished={false} summary={null}
-                startSession={() => {}} startAheadSession={() => {}} nextRound={() => {}} endSession={() => {}} previewFor={() => null}
-                gradeWord={async (id, value) => { grade(id, value); setIndex(1); return true; }}
-                speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />;
-        }
-        await act(async () => root.render(<Harness />));
-        await act(async () => button('✅').click());
-        await act(async () => button('✅').click());
-        expect(grade).toHaveBeenCalledExactlyOnceWith('word-a', 'known');
-        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
-        await act(async () => button('✅').click());
-        expect(grade).toHaveBeenLastCalledWith('word-b', 'known');
-    });
 
     it('清空密钥输入框等同于删除，清理缓存后立即重新读取', async () => {
         vi.stubGlobal('confirm', () => true);

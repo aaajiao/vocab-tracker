@@ -3,7 +3,6 @@ import {
     addDays,
     initReviewState,
     applyGrade,
-    previewIntervals,
     type ReviewState,
 } from './srs';
 
@@ -145,24 +144,6 @@ describe('srs', () => {
             const next = applyGrade(s, 'known', TODAY, NOW);
             expect(next.intervalDays).toBe(365); // ceil(300 * 2.5 = 750) capped at 365
             expect(next.due).toBe(addDays(TODAY, 365));
-        });
-    });
-
-    describe('previewIntervals', () => {
-        it('returns the interval each grade would produce without mutating', () => {
-            const s = makeState({ intervalDays: 10, ease: 2.5 });
-            const preview = previewIntervals(s, TODAY);
-            expect(preview.forgot).toBe(1);
-            expect(preview.fuzzy).toBe(12); // ceil(10 * 1.2)
-            expect(preview.known).toBe(25); // ceil(10 * 2.5)
-            // 输入未被修改
-            expect(s.intervalDays).toBe(10);
-        });
-
-        it('previews a fresh word: forgot 1 / fuzzy 1 / known 3', () => {
-            const s = initReviewState('w', TODAY, NOW);
-            const preview = previewIntervals(s, TODAY);
-            expect(preview).toEqual({ forgot: 1, fuzzy: 1, known: 3 });
         });
     });
 });

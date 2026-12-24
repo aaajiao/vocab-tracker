@@ -182,13 +182,13 @@ describe('词句 hook 的账号与持久化边界', () => {
         let review!: ReturnType<typeof useReview>;
         function ReviewProbe() { words = useWords({ userId: owner, isOnline: false }); review = useReview({ userId: owner, words: words.words, wordsLoading: words.loading, isOnline: false }); return <span>{words.words.length}</span>; }
         await act(async () => root.render(<ReviewProbe />)); await settle(() => !words.loading && !review.loading && review.totalTracked === 1);
-        await act(async () => review.startSession()); await act(async () => { expect(await review.gradeWord(value.id, 'known')).toBe(true); });
+        await act(async () => review.startSession()); await act(async () => { expect(await review.gradeQuestion(review.currentQuestion!.id, 'known')).toBe(true); });
         const attempt = (await getReviewEvents(owner))[0].event.id;
-        await act(async () => { await words.deleteWord(value.id); review.removeReviewState(value.id); });
+        await act(async () => { await words.deleteWord(value.id); });
         expect((await getReviewEvents(owner))[0].event.id).toBe(attempt); expect((await getReviewState(value.id, owner))?.reps).toBe(3);
         await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
         await settle(() => review.totalTracked === 1);
-        expect((await getReviewEvents(owner))[0].event.id).toBe(attempt); expect(words.words[0].id).toBe(value.id); expect(review.aheadCount).toBe(1);
+        expect((await getReviewEvents(owner))[0].event.id).toBe(attempt); expect(words.words[0].id).toBe(value.id); expect(review.today).toMatchObject({ reviewed: 1, remaining: 0, done: true });
     });
     it('搜索忽略首尾空格和大小写，手机输入法补的空格不会让已有的词消失', async () => {
         const owner = crypto.randomUUID(); await setCachedWords([{ ...existingWord(), meaning: 'IT 术语; 房子' }], owner);

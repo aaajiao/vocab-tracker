@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { discardFailedReviewEvents, enqueueReviewEvent, getReviewEvents, retryFailedReviewEvents, syncReviewEvents, getPendingReviewEventCount, projectReviewStates, clearReviewEventQueue, type ReviewEventInput, type QueuedReviewEvent } from './reviewEventQueue';
+import { discardFailedReviewEvents, enqueueReviewEvent, getUnsettledReviews, getReviewEvents, retryFailedReviewEvents, syncReviewEvents, getPendingReviewEventCount, projectReviewStates, clearReviewEventQueue, type ReviewEventInput, type QueuedReviewEvent } from './reviewEventQueue';
 import * as cache from './reviewCache';
 import { LearningApiError, type ApiReviewState } from './learningApi';
 import { initReviewState } from './srs';
@@ -180,5 +180,39 @@ describe('review event outbox', () => {
         const [one, two] = await Promise.all([syncReviewEvents('user-a'), syncReviewEvents('user-a')]);
         expect(one).toBe(two);
         expect(request).toHaveBeenCalledOnce();
+    });
+
+    describe('整句作答', () => {
+        const spoken = (id: string, overrides: Partial<ReviewEventInput> = {}) => event(id, { word_id: 'sentence-a', kind: 'sentence', ...overrides });
+
+        it('句子接口暂时不可用时，单词照常提交', async () => {
+            await enqueueReviewEvent('user-a', spoken('s-1'));
+            await enqueueReviewEvent('user-a', event('w-1'));
+            request.mockImplementation(async (_path, options) => {
+                if (options.body.kind === 'sentence') throw new LearningApiError('unavailable', '暂时不可用', 503);
+                return accepted();
+            });
+            expect(await syncReviewEvents('user-a')).toMatchObject({ synced: 1, failed: 1, deadLettered: 0, pending: 1 });
+            expect((await cache.get('word-a', 'user-a'))?.reps).toBe(1);
+            expect(await getUnsettledReviews('user-a')).toEqual({ words: false, sentences: true });
+            request.mockResolvedValue(accepted(state({ word_id: 'sentence-a' })));
+            expect(await syncReviewEvents('user-a')).toMatchObject({ synced: 1, pending: 0 });
+            expect((await cache.get('sentence-a', 'user-a'))?.reps).toBe(1);
+        });
+
+        it('用同一个作答接口提交，并注明是句子', async () => {
+            await enqueueReviewEvent('user-a', spoken('s-1'));
+            await syncReviewEvents('user-a');
+            expect(request).toHaveBeenCalledExactlyOnceWith('/events', { method: 'POST', userId: 'user-a', body: spoken('s-1') });
+        });
+
+        it('旧服务不认识句子作答时保留在本机，之后可以重试', async () => {
+            await enqueueReviewEvent('user-a', spoken('s-1'));
+            request.mockRejectedValueOnce(new LearningApiError('invalid_input', '不支持的字段', 400));
+            expect(await syncReviewEvents('user-a')).toMatchObject({ deadLettered: 1, pending: 0 });
+            expect((await getReviewEvents('user-a'))[0]).toMatchObject({ status: 'failed', event: { id: 's-1' } });
+            await retryFailedReviewEvents('user-a');
+            expect((await syncReviewEvents('user-a')).synced).toBe(1);
+        });
     });
 });

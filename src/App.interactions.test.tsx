@@ -2,9 +2,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import type { ReviewSessionData, ReviewToday } from './hooks/useReview';
 import { STORAGE_KEYS } from './constants';
 
-const mocks = vi.hoisted(() => ({ addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
+const mocks = vi.hoisted(() => ({ today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
 const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, getFiltered: () => [], getGrouped: () => ({}) }));
 vi.mock('./supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user, loading: false, showPasswordUpdate: false, setShowPasswordUpdate: stable.noop, logout: stable.refresh }) }));
@@ -13,7 +14,8 @@ vi.mock('./hooks/useToast', () => ({ useToast: () => ({ toasts: [], showToast: m
 vi.mock('./hooks/useWords', () => ({ useWords: () => ({ words: mocks.words, loading: mocks.wordsLoading, syncing: mocks.syncing, addWord: mocks.addWord, addWords: mocks.addWords, deleteWord: stable.refresh, updateWordExample: stable.refresh, restoreWord: stable.refresh, getFilteredWords: stable.getFiltered, getGroupedByDate: stable.getGrouped, stats: { total: mocks.words.length, en: mocks.words.length, de: 0, today: 0 }, refreshFromServer: stable.refresh, pendingWordIds: mocks.pendingWordIds }) }));
 vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: [], savingId: mocks.savingId, saveSentence: mocks.saveSentence, unsaveSentence: stable.refresh, restoreSentence: stable.refresh, isSentenceSaved: () => false, getSavedSentenceId: () => null, refreshFromServer: stable.refresh }) }));
 vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: () => ({ isOnline: mocks.isOnline, pendingCount: mocks.pendingCount, failedCount: mocks.failedCount, isSyncing: false, syncNow: mocks.syncNow, refreshPendingCount: stable.refresh }) }));
-vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, dueCount: 0, reviewedTodayCount: 0, totalTracked: 0, tomorrowDueCount: 0, aheadCount: 0, session: null, currentCard: null, isSessionFinished: false, summary: null, startSession: stable.noop, startAheadSession: stable.noop, nextRound: stable.noop, endSession: stable.noop, gradeWord: stable.refresh, previewFor: () => null, removeReviewState: stable.noop, refreshFromServer: stable.refresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
+vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, totalTracked: 0, today: mocks.today, session: mocks.session, currentQuestion: mocks.session?.questions[0] ?? null, startSession: stable.noop, startExtraSession: stable.noop, endSession: stable.noop, gradeQuestion: stable.refresh, refreshFromServer: stable.refresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
+vi.mock('./components/PracticeHistoryPanel', () => ({ default: () => <p>练习记录</p> }));
 vi.mock('./components/SettingsPanel', () => ({ default: ({ setApiKey }: { setApiKey: (key: string) => void }) => <p>设置内容<button onClick={() => setApiKey('sk-new')}>更换密钥</button></p> }));
 vi.mock('./services/openai', async (original) => ({ ...await original<typeof import('./services/openai')>(), getAIContent: mocks.getAIContent, detectAndAnalyze: mocks.detectAndAnalyze, generateVocabularyExpansion: mocks.generateVocabularyExpansion }));
 
@@ -36,6 +38,7 @@ describe('App draft and save recovery', () => {
         vi.clearAllMocks();
         const storage = new Map<string, string>();
         vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, String(value)), removeItem: (key: string) => storage.delete(key), clear: () => storage.clear() });
+        mocks.session = null; mocks.today = { ...mocks.today, remaining: 0, done: false };
         mocks.isOnline = true; mocks.pendingWordIds = new Set(); mocks.words = []; mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
         mocks.user = { id: 'user-a', email: 'test@example.invalid' };
         mocks.addWord.mockResolvedValue(false); mocks.getAIContent.mockResolvedValue(null);
@@ -319,5 +322,45 @@ describe('App draft and save recovery', () => {
         mocks.words = [{ id: 'queued', word: 'Appointment', language: 'en' }]; mocks.pendingWordIds = new Set(['queued']);
         await act(async () => root.render(<App />));
         expect(button('待同步')).toBeTruthy();
+    });
+
+    describe('复习页面', () => {
+        const session: ReviewSessionData = { id: 1, day: '2027-03-10', extra: false, index: 0, questions: [{ id: 'word:a#1', attempt: 1, item: { key: 'word:a', kind: 'recall',
+            word: { id: 'a', word: 'Haus', meaning: '房子', language: 'de', example: '', exampleCn: '', category: '', date: '2027-01-01', timestamp: 1 } } }] };
+        const dot = () => host.querySelector('[aria-label="今天的还没做"]');
+        const openReview = async () => { await act(async () => root.render(<App />)); await act(async () => button('📖 复习').click()); };
+
+        it('标签只用圆点提醒今天的还没做，不显示欠了多少', async () => {
+            mocks.today = { ...mocks.today, remaining: 33 };
+            await act(async () => root.render(<App />));
+            expect(dot()).toBeTruthy();
+            expect(dot()!.closest('button')!.textContent).toBe('📖 复习');
+            mocks.today = { ...mocks.today, done: true };
+            await openReview();
+            expect(dot()).toBeNull();
+        });
+
+        it('答题时只留题目，结束后其余内容都回来', async () => {
+            mocks.session = session;
+            await openReview();
+            expect(host.textContent).toContain('这个词是什么意思？');
+            for (const hidden of ['总计', '云端同步', '练习记录', '云端生词本']) expect(host.textContent).not.toContain(hidden);
+            expect(host.querySelector('input')).toBeNull();
+            mocks.session = null;
+            await openReview();
+            for (const shown of ['总计', '云端同步', '练习记录', '云端生词本']) expect(host.textContent).toContain(shown);
+        });
+
+        it('答题时收起联网同步提示，离线和需要处理的失败仍然显示', async () => {
+            mocks.session = session; mocks.pendingCount = 1;
+            await openReview();
+            expect(host.textContent).not.toContain('待同步');
+            mocks.failedCount = 1;
+            await act(async () => root.render(<App />));
+            expect(host.textContent).toContain('1 项需要处理');
+            mocks.isOnline = false;
+            await act(async () => root.render(<App />));
+            expect(host.textContent).toContain('离线模式');
+        });
     });
 });

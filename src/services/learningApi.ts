@@ -220,6 +220,7 @@ export const learningApi = {
 };
 
 export interface ApiReviewState {
+    /** 单词编号；来自句子复习接口时是句子编号。 */
     word_id: string;
     due: string;
     interval_days: number;

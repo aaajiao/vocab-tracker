@@ -9,7 +9,10 @@ const STORE = 'events';
 
 export interface ReviewEventInput {
     id: string;
+    /** 练习对象的编号：单词，或 kind 为 sentence 时收藏的句子。 */
     word_id: string;
+    /** 只有整句回忆带这个字段；不认识它的旧服务会明确拒绝，而不会当成单词处理。 */
+    kind?: 'sentence';
     grade: ReviewGrade;
     source: 'web';
     practiced_at: string;
@@ -30,6 +33,8 @@ export interface ReviewSyncResult {
     errors: string[];
     pending: number;
 }
+/** 仍未确认的作答分两类：句子的服务出问题时，不应连带停住单词的排期刷新。 */
+export interface UnsettledReviews { words: boolean; sentences: boolean }
 
 const getDB = createConnection(DB_NAME, 1, database => {
     const store = database.createObjectStore(STORE, { keyPath: 'sequence', autoIncrement: true });
@@ -75,6 +80,10 @@ export async function getReviewEvents(userId: string): Promise<QueuedReviewEvent
 export async function getPendingReviewEventCount(userId: string): Promise<number> {
     return (await getReviewEvents(userId)).filter((entry) => entry.status !== 'failed').length;
 }
+export async function getUnsettledReviews(userId: string): Promise<UnsettledReviews> {
+    const open = (await getReviewEvents(userId)).filter((entry) => entry.status !== 'failed');
+    return { words: open.some((entry) => entry.event.kind !== 'sentence'), sentences: open.some((entry) => entry.event.kind === 'sentence') };
+}
 async function updateEntry(entry: QueuedReviewEvent): Promise<void> {
     const db = await getDB();
     const transaction = db.transaction(STORE, 'readwrite');
@@ -95,8 +104,8 @@ async function removeEntry(entry: QueuedReviewEvent): Promise<void> {
     transaction.objectStore(STORE).delete(entry.sequence);
     await completion;
 }
-export async function removeReviewEventsForWord(userId: string, wordId: string): Promise<void> {
-    for (const entry of await getReviewEvents(userId)) if (entry.event.word_id === wordId) await removeEntry(entry);
+export async function removeReviewEventsForItem(userId: string, itemId: string): Promise<void> {
+    for (const entry of await getReviewEvents(userId)) if (entry.event.word_id === itemId) await removeEntry(entry);
 }
 /** 停止重试的作答保留在本机；由用户决定再次提交还是丢弃。 */
 export async function retryFailedReviewEvents(userId: string): Promise<void> {
@@ -140,7 +149,9 @@ async function runSync(userId: string): Promise<ReviewSyncResult> {
     const result: ReviewSyncResult = { synced: 0, failed: 0, deadLettered: 0, errors: [], pending: 0 };
     const corrected = new Set<string>();
     for (let processed = 0; processed < 1000; processed++) {
-        const entry = (await getReviewEvents(userId)).find((candidate) => candidate.status !== 'failed');
+        const open = (await getReviewEvents(userId)).filter((candidate) => candidate.status !== 'failed');
+        // 两类作答互不影响，单词先发：句子暂时发不出去时，不会挡住后面的单词。
+        const entry = open.find((candidate) => candidate.event.kind !== 'sentence') || open[0];
         if (!entry) break;
         try {
             let acknowledged = entry;

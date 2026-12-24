@@ -4,7 +4,8 @@ export const AI_TYPING_DELAY = 800;         // AI fetch delay after typing in ms
 export const UNDO_DURATION = 5000;          // Undo toast auto-dismiss in ms
 export const UNDO_HOLD = UNDO_DURATION + 1000; // Deletes stay local this long, so undo never needs the server
 export const LOGOUT_FLUSH_MS = 3000;       // Longest wait for just-deleted items to reach the cloud before signing out
-export const GRADE_GUARD = 350;             // Ignore a second tap this soon after grading a review card
+export const GRADE_GUARD = 350;             // Ignore a second tap this soon after the review buttons change
+export const REPEAT_LIMIT = 4;              // Most times one question is asked in a session, first try included
 export const PROGRESS_INTERVAL = 50;        // Progress bar update interval in ms
 
 // ==================== Language Configuration ====================
@@ -44,7 +45,7 @@ export const STORAGE_KEYS = {
     API_KEY: 'vocab-api-key',
     API_KEY_DELETED: 'vocab-api-key-deleted',
     THEME: 'theme',
-    REVIEW_MODE: 'vocab-review-mode'  // 记忆复习模式（翻转 / 挖空）
+    REVIEW_TODAY: 'vocab-review-today'  // 今天这一份复习的本机进度
 } as const;
 
 // ==================== Tab Configuration ====================

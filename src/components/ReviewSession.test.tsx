@@ -1,0 +1,168 @@
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import ReviewSession from './ReviewSession';
+import type { ReviewQuestion, ReviewToday } from '../hooks/useReview';
+import type { SavedSentence, Word } from '../types';
+import type { ReviewItem } from '../services/dailyPlan';
+
+const speak = vi.hoisted(() => vi.fn());
+vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
+vi.mock('../services/tts', () => ({ speakWord: speak }));
+
+const word: Word = { id: 'word-a', word: 'das Haus', meaning: '房子', language: 'de', example: 'Das Haus neben dem Haus ist groß.', exampleCn: '那栋房子旁边的房子很大。', category: 'daily', date: '2026-09-23', timestamp: 1, etymology: '来自古高地德语' };
+const sentence: SavedSentence = { id: 'sentence-a', sentence: 'Ich komme gleich.', sentence_cn: '我马上来。', language: 'de', scene: null, source_type: 'input', source_words: [], keywords: [{ word: 'gleich', meaning: '马上' }], created_at: '2026-09-01T00:00:00Z' };
+const ask = (kind: ReviewItem['kind'], attempt = 1, id = 'a'): ReviewQuestion => ({ id: `${kind}:${id}#${attempt}`, attempt,
+    item: kind === 'sentence' ? { key: `sentence:${id}`, kind, sentence: { ...sentence, id } } : { key: `word:${id}`, kind, word: { ...word, id } } });
+const idle: ReviewToday = { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 };
+
+describe('复习页面', () => {
+    let host: HTMLDivElement;
+    let root: Root;
+    const grade = vi.fn(), start = vi.fn(), extra = vi.fn(), end = vi.fn();
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.useFakeTimers();
+        (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+    });
+    afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
+
+    const labels = () => Array.from(host.querySelectorAll('button')).map((item) => item.getAttribute('aria-label') || item.textContent);
+    /** 按完整文字找按钮（不计开头的图标），“认识”不会误点到“不认识”。 */
+    const button = (text: string) => Array.from(host.querySelectorAll('button')).find((item) => (item.getAttribute('aria-label') || item.textContent)?.replace(/^\P{L}+/u, '') === text)!;
+    const click = async (text: string) => { await act(async () => button(text).click()); };
+    const wait = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(400); }); };
+    const answer = async (text: string) => { await wait(); await click('看答案'); await wait(); await click(text); };
+
+    function Harness({ questions, saved = async () => true }: { questions: ReviewQuestion[]; saved?: () => Promise<boolean> }) {
+        const [index, setIndex] = useState(0);
+        return <ReviewSession loading={false} totalTracked={2} today={idle} session={{ id: 1, day: '2027-03-10', extra: false, questions, index }} currentQuestion={questions[index] ?? null}
+            startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async (id, value) => { grade(id, value); const ok = await saved(); if (ok) setIndex((old) => old + 1); return ok; }}
+            speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => '日常'} />;
+    }
+    const session = async (...questions: ReviewQuestion[]) => { await act(async () => root.render(<Harness questions={questions} />)); };
+    const page = async (today: Partial<ReviewToday>, totalTracked = 5) => { await act(async () => root.render(<ReviewSession loading={false} totalTracked={totalTracked} today={{ ...idle, ...today }} session={null} currentQuestion={null}
+        startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async () => true} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />)); };
+
+    describe('先作答再看答案', () => {
+        it.each([
+            ['triage', '还认识这个词吗？', ['不认识', '认识']],
+            ['recall', '这个词是什么意思？', ['没想起来', '有点模糊', '想起来了']],
+            ['cloze', '空格里是哪个词？', ['没想起来', '有点模糊', '想起来了']],
+            ['sentence', '用德语怎么说？', ['没想起来', '有点模糊', '想起来了']],
+        ] as const)('%s：看答案前没有评分按钮，也看不到答案', async (kind, prompt, grades) => {
+            await session(ask(kind));
+            expect(host.textContent).toContain(prompt);
+            const before = labels();
+            for (const label of grades) expect(before.some((text) => text?.includes(label))).toBe(false);
+            const hidden = { triage: ['房子'], recall: ['房子', 'neben'], cloze: ['Haus', '古高地德语'], sentence: ['Ich komme gleich', 'gleich'] }[kind];
+            for (const text of hidden) expect(host.textContent!.replace('那栋房子旁边的房子很大。', '')).not.toContain(text);
+            await wait(); await click('看答案');
+            expect(labels().slice(-grades.length).map((text) => text?.replace(/^\P{L}+/u, ''))).toEqual(grades);
+            expect(labels()).not.toContain('看答案');
+            expect(host.textContent).toContain(kind === 'sentence' ? 'Ich komme gleich.' : '房子');
+        });
+
+        it('填空和整句的题面不能朗读，读出来就是答案', async () => {
+            for (const kind of ['cloze', 'sentence'] as const) {
+                await session(ask(kind));
+                expect(labels().some((text) => text?.startsWith('朗读'))).toBe(false);
+                await wait(); await click('看答案'); await click(kind === 'sentence' ? '朗读整句' : '朗读单词');
+            }
+            expect(speak.mock.calls.map((call) => call.slice(0, 2))).toEqual([['das Haus', 'de'], ['Ich komme gleich.', 'de']]);
+            await session(ask('recall'));
+            expect(labels()).toContain('朗读单词');
+        });
+
+        it('例句被改成不含这个词时，填空改问意思', async () => {
+            const changed = ask('cloze');
+            await session({ ...changed, item: { ...changed.item, word: { ...word, example: 'Es ist groß.' } } as ReviewItem });
+            expect(host.textContent).toContain('这个词是什么意思？');
+        });
+    });
+
+    describe('连点', () => {
+        it('双击看答案不会直接评分，双击评分不会翻开下一题', async () => {
+            await session(ask('triage', 1, 'a'), ask('triage', 1, 'b'));
+            await wait(); await click('看答案');
+            await click('认识');
+            expect(grade).not.toHaveBeenCalled();
+            await wait(); await click('认识');
+            expect(grade).toHaveBeenCalledExactlyOnceWith('triage:a#1', 'known');
+            await click('看答案');
+            expect(labels()).toContain('看答案');
+            await answer('不认识');
+            expect(grade).toHaveBeenLastCalledWith('triage:b#1', 'forgot');
+        });
+
+        it('作答没存上时留在原题，可以再点一次', async () => {
+            const saved = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+            await act(async () => root.render(<Harness questions={[ask('recall')]} saved={saved} />));
+            await answer('想起来了');
+            expect(button('想起来了').disabled).toBe(false);
+            await click('想起来了');
+            expect(grade).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    describe('进度', () => {
+        it('只数第一次出的题，重复时说明还剩几个，同一个词再问时重新盖住答案', async () => {
+            await session(ask('recall', 1, 'a'), ask('triage', 1, 'b'), ask('recall', 2, 'a'), ask('recall', 3, 'a'));
+            expect(host.textContent).toContain('1 / 2');
+            await answer('没想起来');
+            expect(host.textContent).toContain('2 / 2');
+            await answer('不认识');
+            expect(host.textContent).toContain('再看一遍，还剩 2 个');
+            await answer('还没记住');
+            expect(host.textContent).toContain('再看一遍，还剩 1 个');
+            expect(labels()).toContain('看答案');
+            await answer('记住了');
+            expect(grade.mock.calls.map((call) => call[1])).toEqual(['forgot', 'forgot', 'forgot', 'known']);
+        });
+
+        it('可以中途退出', async () => {
+            await session(ask('recall'));
+            await click('退出');
+            expect(end).toHaveBeenCalledOnce();
+        });
+    });
+
+    describe('开始和结束', () => {
+        it('摸底期说明练几题、过几个旧词，平时只说题数', async () => {
+            await page({ mode: 'triage', practice: 3, triage: 30, remaining: 33, minutes: 6 });
+            expect(host.textContent).toContain('练 3 题，再过一遍 30 个旧词，约 6 分钟');
+            await page({ mode: 'triage', triage: 30, remaining: 30, minutes: 4 });
+            expect(host.textContent).toContain('今天这一份过一遍 30 个旧词，约 4 分钟');
+            await page({ practice: 7, triage: 3, remaining: 10, minutes: 5 });
+            expect(host.textContent).toContain('10 题，约 5 分钟');
+            await click('开始');
+            expect(start).toHaveBeenCalledOnce();
+        });
+
+        it('做了一部分时接着做剩下的', async () => {
+            await page({ mode: 'triage', practice: 0, triage: 12, repeats: 2, remaining: 14, minutes: 3, reviewed: 21 });
+            expect(host.textContent).toContain('还剩 14 题');
+            expect(labels()).toEqual(['继续']);
+        });
+
+        it('做完后只说今天答了多少，还能再来一份', async () => {
+            await page({ done: true, reviewed: 35, knownAlready: 18, canPractiseMore: true });
+            expect(host.textContent).toContain('今天的做完了今天答了 35 个，其中 18 个旧词本来就会');
+            await click('再来一份');
+            expect(extra).toHaveBeenCalledOnce();
+            await page({ done: true, reviewed: 10 });
+            expect(host.textContent).toContain('今天答了 10 个');
+            expect(labels()).toEqual([]);
+        });
+
+        it('没有到期内容时可以提前练，词库为空时说明什么时候会出现', async () => {
+            await page({ canPractiseMore: true });
+            expect(host.textContent).toContain('今天没有要练的');
+            await click('提前练几题');
+            expect(extra).toHaveBeenCalledOnce();
+            await page({}, 0);
+            expect(host.textContent).toContain('明天会出现在这里');
+        });
+    });
+});
