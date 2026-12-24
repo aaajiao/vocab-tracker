@@ -55,7 +55,7 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             await loadLocal(); onPendingChange?.();
             // 云端不肯删的，要用户处理后才会同步，不能说会自动同步
             const refused = async () => Boolean(deletion && (await materialOperation(userId, deletion.id))?.status === 'failed');
-            if (!online.current) {
+            if (!(restored ? online.current : isOnline)) {
                 showToast?.('info', !restored ? '已保存到本机，联网后同步' : await refused() ? '已恢复到本机。之前的删除没有成功，请到设置里处理' : '已恢复到本机，联网后同步');
                 intents.current.delete(fingerprint); return true;
             }
@@ -71,7 +71,7 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             return true;
         } catch { if (isCurrent()) showToast?.('error', '保存未完成，草稿已保留，请重试或检查本机存储。'); return false; }
         finally { setSaving(old => old.owner === userId ? { owner: userId, id: null } : old); }
-    }, [userId, isCurrent, loadLocal, showToast, onPendingChange]);
+    }, [userId, isCurrent, isOnline, loadLocal, showToast, onPendingChange]);
     const saveSentence = useCallback((input: SentenceInput, message?: string) => save(input, message), [save]);
     const unsaveSentence = useCallback(async (id: string): Promise<SavedSentence | null> => {
         if (!userId || !isCurrent()) return null;

@@ -87,6 +87,14 @@ describe('联网删除与撤销', () => {
         request.mockImplementation(normal); await act(async () => { await syncMaterialOperations(owner); });
         expect(await getMaterialOperations(owner)).toEqual([]); expect(writes().filter(method => method === 'POST').length).toBeGreaterThan(1);
     });
+    it('点保存后马上断网：没存到云端就不算保存成功，联网后补发', async () => {
+        const owner = crypto.randomUUID(); await render(owner); const { addWord } = words, normal = request.getMockImplementation()!;
+        await act(async () => root.render(<Probe owner={owner} online={false} />));
+        request.mockImplementation(async () => { throw new LearningApiError('network_error', '连接失败'); });
+        // 批量加词自己写提示，靠返回值判断有没有确认
+        await act(async () => { expect(await addWord(newWord, { silent: true })).toBe(false); }); expect(words.words).toHaveLength(1);
+        request.mockImplementation(normal); await act(async () => { await syncMaterialOperations(owner); }); expect(await getMaterialOperations(owner)).toEqual([]);
+    });
     it('云端不肯删，再点撤销：要先处理，不说会自动同步', async () => {
         const owner = crypto.randomUUID(), value = existingWord(), kept = existingSentence(); await setCachedWords([value], owner); await setCachedSentences([kept], owner); await render(owner, false);
         await until(() => sentences.savedSentences.length === 1);
