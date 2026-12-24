@@ -21,8 +21,8 @@ export interface MaterialOperation {
     restore_of?: string;
     /** 可撤销期限（毫秒时间戳）：到期前不发送，撤销时直接取消，云端记录和复习进度原样保留。 */
     hold_until?: number;
-    /** 被这次删除或新修改取代的、云端已拒绝的旧修改；撤销时放回队列。 */
-    replaced?: MaterialOperation[];
+    /** 跟着另一处修改一起改：那处还在队列里时不发送，那处作废时一并作废。 */
+    part_of?: string;
 }
 // 撤销期只有几秒；剩余时间过长说明设备时钟被往回调过，按已到期处理。
 const MAX_HOLD = 60_000;
@@ -130,20 +130,9 @@ export async function enqueueMaterial(op: Omit<MaterialOperation, 'sequence' | '
     }
     const alias = op.action === 'add' ? undefined : await request<Receipt | undefined>(tx.objectStore('receipts').get(`${op.user_id}:${op.record_id}`));
     const resolved = alias ? { ...op, record_id: alias.result_id, record: { ...op.record, id: alias.result_id } } : op;
-    let earlier = (await request<MaterialOperation[]>(store.index('owner').getAll(op.user_id)))
-        .filter(item => item.kind === resolved.kind && item.record_id === resolved.record_id).sort((a, b) => (b.sequence || 0) - (a.sequence || 0));
-    let replaced: MaterialOperation[] = [], { body } = resolved;
-    if (resolved.action !== 'add') {
-        // 云端已拒绝的旧修改随删除一起作废，否则删除会一直被它挡住。被拒绝的新增由 cancelUnsentMaterial 直接取消。
-        const obsolete = dependentsOf(earlier, earlier.filter(item => item.action === 'update' && item.status === 'failed').map(item => item.id));
-        replaced = earlier.filter(item => obsolete.has(item.id));
-        replaced.forEach(item => store.delete(item.sequence!));
-        earlier = earlier.filter(item => !obsolete.has(item.id));
-        // 再改一次时把没存上的内容并进来，一次发送；earlier 从新到旧，后改的覆盖先改的。
-        if (resolved.action === 'update') body = Object.assign({}, ...replaced.slice().reverse().map(item => item.body), body);
-    }
-    const prior = earlier[0];
-    store.add({ ...resolved, body, ...(replaced.length ? { replaced } : {}), depends_on: resolved.depends_on || prior?.id, status: 'pending', attempted: false, attempts: 0, created_at: new Date().toISOString() });
+    const prior = (await request<MaterialOperation[]>(store.index('owner').getAll(op.user_id)))
+        .filter(item => item.kind === resolved.kind && item.record_id === resolved.record_id).sort((a, b) => (b.sequence || 0) - (a.sequence || 0))[0];
+    store.add({ ...resolved, depends_on: resolved.depends_on || prior?.id, status: 'pending', attempted: false, attempts: 0, created_at: new Date().toISOString() });
     await bump(tx, op.user_id, op.kind); await done;
 }
 /** 与取消操作共享同一个事务锁，已取消的未发送请求绝不会被发送。 */
@@ -167,6 +156,17 @@ export async function acknowledgeMaterial(op: MaterialOperation, value?: Materia
     const operations = tx.objectStore('operations'); const records = tx.objectStore('records');
     const current = await request<MaterialOperation | undefined>(operations.index('identity').get([op.user_id, op.id]));
     if (!current) { await done; return; }
+    if (op.action !== 'add') {
+        // 更早、被云端拒绝的修改不再盖住刚确认的内容。拒绝的原因多半就在刚改掉的字段里，剩下的字段再发一次。
+        const entries = await request<MaterialOperation[]>(operations.index('owner').getAll(op.user_id)); const removed = new Set<string>();
+        for (const earlier of entries) {
+            if (earlier.kind !== op.kind || earlier.record_id !== op.record_id || earlier.action !== 'update' || earlier.status !== 'failed' || earlier.sequence! >= current.sequence!) continue;
+            const rest = Object.entries(earlier.body).filter(([field]) => op.action !== 'delete' && !(field in op.body));
+            if (!rest.length) { operations.delete(earlier.sequence!); removed.add(earlier.id); }
+            else if (rest.length < Object.keys(earlier.body).length) operations.put({ ...earlier, body: Object.fromEntries(rest), status: 'pending', error: undefined });
+        }
+        for (const later of entries) if (later.sequence !== current.sequence && later.depends_on && removed.has(later.depends_on)) operations.put({ ...later, depends_on: undefined });
+    }
     if (op.action === 'delete') records.delete(key(op.user_id, op.kind, op.record_id));
     else if (value) {
         records.delete(key(op.user_id, op.kind, op.record_id));
@@ -194,21 +194,7 @@ export async function cancelUnsentMaterial(owner: string, kind: MaterialKind, re
         if (removed.has(op.id)) store.delete(op.sequence!);
         else if (op.depends_on && removed.has(op.depends_on)) store.put({ ...op, depends_on: undefined });
     }
-    found.replaced?.forEach(op => store.put(op));
     await bump(tx, owner, kind); await done; return true;
-}
-/** 撤回一条被云端拒绝的修改：本机恢复成修改前的样子，之前没存上的修改放回队列。 */
-export async function revertMaterialUpdate(owner: string, id: string): Promise<void> {
-    ownerRequired(owner);
-    const tx = (await db()).transaction(['operations', 'revisions'], 'readwrite'); const done = complete(tx); const store = tx.objectStore('operations');
-    const op = await request<MaterialOperation | undefined>(store.index('identity').get([owner, id]));
-    if (op?.action === 'update' && op.status === 'failed') {
-        store.delete(op.sequence!); op.replaced?.forEach(item => store.put(item));
-        // 保存期间排在它后面的操作不再等它。
-        for (const later of await request<MaterialOperation[]>(store.index('owner').getAll(owner))) if (later.depends_on === id) store.put({ ...later, depends_on: undefined });
-        await bump(tx, owner, op.kind);
-    }
-    await done;
 }
 /** 结束当前账号全部可撤销期限；返回是否有需要立即发送的删除。 */
 export async function releaseHeldMaterials(owner: string): Promise<boolean> {
@@ -238,14 +224,16 @@ export async function discardMaterialOperation(owner: string, id: string): Promi
     const current = await request<MaterialOperation | undefined>(store.index('identity').get([owner, id]));
     if (current) {
         const entries = await request<MaterialOperation[]>(store.index('owner').getAll(owner));
-        // 只连带作废同一条记录的后续操作；重新添加的同名词是另一条记录，解除依赖后继续同步。
-        const discarded = dependentsOf(entries.filter(op => op.kind === current.kind && op.record_id === current.record_id), [current.id]);
+        // 作废新增或删除时，连带作废同一条记录的后续操作；重新添加的同名词是另一条记录，解除依赖后继续同步。
+        // 作废一次修改时只去掉它自己和跟着它一起改的地方，之后的修改和删除照常发送。
+        const discarded = current.action === 'update' ? new Set([current.id]) : dependentsOf(entries.filter(op => op.kind === current.kind && op.record_id === current.record_id), [current.id]);
+        for (const op of entries) if (op.part_of && discarded.has(op.part_of)) discarded.add(op.id);
         if (entries.some(op => op.id !== current.id && discarded.has(op.id) && op.attempted)) { tx.abort(); await done; return; }
         for (const op of entries) {
             if (discarded.has(op.id)) store.delete(op.sequence!);
             else if (op.depends_on && discarded.has(op.depends_on)) store.put({ ...op, depends_on: undefined });
         }
-        await bump(tx, owner, current.kind);
+        for (const kind of new Set(entries.filter(op => discarded.has(op.id)).map(op => op.kind))) await bump(tx, owner, kind);
     }
     await done;
 }

@@ -20,7 +20,8 @@ interface EditDialogProps {
 }
 interface FormProps<T> { draft: T; change: (patch: Partial<T>) => void; disabled: boolean }
 
-const FIELD = 'w-full px-3 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-base outline-none focus:border-slate-400 dark:focus:border-slate-500 text-slate-800 dark:text-slate-100 disabled:opacity-60';
+// 底部留白：键盘跳到或打字时，输入框不会被固定的保存栏盖住。
+const FIELD = 'scroll-mb-40 w-full px-3 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-base outline-none focus:border-slate-400 dark:focus:border-slate-500 text-slate-800 dark:text-slate-100 disabled:opacity-60';
 const LABEL = 'block mb-1 text-xs text-slate-500 dark:text-slate-400';
 
 function Field({ label, value, onChange, maxLength, disabled, lang, rows = 2, placeholder }: {
@@ -113,14 +114,15 @@ export default function EditDialog({ target, words, sentences, apiKey, isOnline,
     const [sentence, setSentence] = useState<SentenceDraft | null>(() => opened.kind === 'sentence' ? sentenceDraft(opened.sentence) : null);
     const [follow, setFollow] = useState<boolean | null>(null);
     const [busy, setBusy] = useState<'save' | 'ai' | null>(null);
-    const [suggestion, setSuggestion] = useState('');
+    const [suggested, setSuggested] = useState('');
+    const [note, setNote] = useState('');
     const [message, setMessage] = useState('');
     const running = useRef(false);
     const textId = useId();
 
     const { language } = opened.kind === 'word' ? opened.word : opened.sentence;
     const text = word ? word.word : sentence!.sentence;
-    const setText = (value: string) => { setMessage(''); if (word) setWord({ ...word, word: value }); else setSentence({ ...sentence!, sentence: value }); };
+    const setText = (value: string) => { setMessage(''); setSuggested(''); if (word) setWord({ ...word, word: value }); else setSentence({ ...sentence!, sentence: value }); };
     const cleaned = useMemo(() => sentence && { ...sentence, keywords: sentence.keywords.filter(item => filled(item.word, item.meaning)), grammar: sentence.grammar.filter(item => filled(item.point, item.explanation)) }, [sentence]);
     const edits = useMemo(() => opened.kind === 'word' ? planWordEdit(opened.word, word!, words, sentences) : planSentenceEdit(opened.sentence, cleaned!, words), [opened, word, cleaned, words, sentences]);
     const others = edits.slice(1);
@@ -141,7 +143,7 @@ export default function EditDialog({ target, words, sentences, apiKey, isOnline,
     };
     const once = async (kind: 'save' | 'ai', work: () => Promise<void>) => {
         if (running.current) return;
-        running.current = true; setBusy(kind); setMessage('');
+        running.current = true; setBusy(kind); setMessage(''); setNote('');
         try { await work(); }
         catch { setMessage('没有完成，内容还在这里，请再试一次。'); }
         finally { running.current = false; setBusy(null); }
@@ -152,24 +154,24 @@ export default function EditDialog({ target, words, sentences, apiKey, isOnline,
     });
     /** 只填进表单，看过再保存。已有的例句不动，它可能是自己记下的句子。 */
     const fill = () => once('ai', async () => {
-        const input = text.trim();
+        const input = text.trim(), suggest = (corrected?: string) => setSuggested(corrected && corrected !== input ? corrected : '');
         if (word) {
             const content = await getAIContent(input, language, apiKey, setMessage);
             if (!content) return;
-            setSuggestion(content.corrected || '');
-            setWord({ ...word, meaning: content.translation || word.meaning, category: content.category, etymology: content.etymology || '',
+            suggest(content.corrected);
+            if (!content.etymology && word.etymology.trim()) setNote('AI 没有可靠的词源，原来的留着没动。');
+            setWord({ ...word, meaning: content.translation || word.meaning, etymology: content.etymology || word.etymology,
                 ...(word.example.trim() ? {} : { example: content.example, exampleCn: content.exampleCn }) });
             return;
         }
         const result = await detectAndAnalyze(input, apiKey, setMessage);
         if (!result) return;
         if (result.inputType !== 'sentence') { setMessage('AI 没有把它当成一句话，请直接修改。'); return; }
-        setSuggestion(result.corrected || '');
+        suggest(result.corrected);
         // 单词例句和组合造句的卡片只有译文，没有重点词和语法点。
         const annotated = opened.kind === 'sentence' && opened.sentence.source_type === 'input';
         setSentence({ ...sentence!, sentenceCn: result.translation, ...(annotated ? { keywords: result.keywords, grammar: result.grammar } : {}) });
     });
-    const suggested = suggestion && suggestion !== text.trim() ? suggestion : '';
 
     return (
         <SettingsDialog title={word ? '编辑单词' : '编辑句子'} onClose={close}>
@@ -186,6 +188,7 @@ export default function EditDialog({ target, words, sentences, apiKey, isOnline,
                     {word
                         ? <input id={textId} lang={language} autoCapitalize="none" autoCorrect="off" className={`${FIELD} font-semibold`} value={text} maxLength={200} disabled={busy !== null} onChange={event => setText(event.target.value)} />
                         : <textarea id={textId} lang={language} rows={2} className={`${FIELD} block resize-none field-sizing-content leading-relaxed font-medium`} value={text} maxLength={4000} disabled={busy !== null} onChange={event => setText(event.target.value)} />}
+                    {note && <p role="status" className="mt-1.5 px-1 text-xs text-slate-500 dark:text-slate-400">{note}</p>}
                     {suggested && (
                         <div role="status" className="mt-1.5 px-1 flex flex-wrap items-center gap-x-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                             <span>AI 觉得应该写成 <span lang={language} className="font-semibold text-slate-800 dark:text-slate-100 wrap-anywhere">{suggested}</span></span>

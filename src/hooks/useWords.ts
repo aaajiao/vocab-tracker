@@ -25,8 +25,10 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
         try {
             const operations = (await getMaterialOperations(userId)).filter(op => op.kind === 'word');
             const same = (word: Word) => sameWord(word, input);
+            // 待同步的新增后来又改过，已经是另一份内容，不当作这次的请求。
+            const edited = new Set(operations.filter(op => op.action === 'update').map(op => op.record_id));
             const deletion = operations.filter(op => op.action === 'delete' && same(op.record as Word)).slice(-1)[0];
-            const queued = operations.find(op => op.action === 'add' && same(op.record as Word)
+            const queued = operations.find(op => op.action === 'add' && !edited.has(op.record_id) && same(op.record as Word)
                 && (!deletion || (op.sequence || 0) > (deletion.sequence || 0)) && (!options.restoreId || op.restore_of === options.restoreId));
             if (deletion && !queued && isHeld(deletion)) {
                 // 刚删除又原样加回：取消尚未发送的删除，保留原词条和复习进度。
@@ -37,14 +39,16 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
                 }
                 await releaseMaterial(userId, deletion.id);
             }
-            const id = queued?.id || (!deletion ? intents.current.get(fingerprint) : undefined) || crypto.randomUUID();
+            const intended = deletion ? undefined : intents.current.get(fingerprint);
+            const reusable = intended && (options.restoreId || (!edited.has(intended) && !await materialConfirmed(userId, intended)));
+            const id = queued?.id || (reusable ? intended : undefined) || crypto.randomUUID();
             intents.current.set(fingerprint, id);
             let word: Word = { ...input, id, timestamp: Date.now() };
             if (queued) {
                 if (JSON.stringify(wordBody(word)) !== JSON.stringify(queued.body)) { if (isCurrent()) showToast?.('error', '此词已有不同的待同步版本，请先处理或丢弃该版本；当前草稿已保留。'); return false; }
                 word = queued.record as Word;
             } else if (!options.restoreId) {
-                const additions = new Set(operations.filter(op => op.action === 'add').map(op => op.record_id));
+                const additions = new Set(operations.filter(op => op.action === 'add' && !edited.has(op.record_id)).map(op => op.record_id));
                 if ((await readMaterials<Word>(userId, 'word')).some(existing => !additions.has(existing.id) && same(existing))) {
                     if (isCurrent() && !options.silent) showToast?.('info', '该词已在生词本中'); return isCurrent();
                 }
@@ -99,9 +103,11 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             return save(input, { restoreId: word.id, dependency: deletion?.id });
         } catch { if (isCurrent()) showToast?.('error', '恢复未完成，请重试。'); return false; }
     }, [userId, isCurrent, loadLocal, onPendingChange, save, showToast]);
-    const updateWordExample = useCallback(async (id: string, example: string, exampleCn: string): Promise<boolean> => {
+    const updateWordExample = useCallback(async (id: string, example: string, exampleCn: string, basis?: Word): Promise<boolean> => {
         if (!userId || !isCurrent()) return false;
         const word = valuesRef.current.find(item => item.id === id); if (!word) return false;
+        // AI 写例句要几秒，期间自己改过这个词，就以自己改的为准。
+        if (basis && (word.word !== basis.word || word.example !== basis.example)) { showToast?.('info', '这个词刚改过，没有换例句。'); return false; }
         const fingerprint = `${userId}:example:${id}:${example}:${exampleCn}`;
         const requestId = intents.current.get(fingerprint) || crypto.randomUUID(); intents.current.set(fingerprint, requestId);
         try {

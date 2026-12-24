@@ -315,7 +315,7 @@ function App() {
         setRegeneratingId(wordId);
         try {
             const newEx = await regenerateExample(word.word, word.meaning, word.language, apiKey, (msg) => { if (accountRef.current === owner) showToast('error', msg); });
-            if (newEx) await updateWordExample(wordId, newEx.example, newEx.exampleCn);
+            if (newEx) await updateWordExample(wordId, newEx.example, newEx.exampleCn, word);
         } finally { setRegeneratingId(null); }
     }, [words, apiKey, updateWordExample, regeneratingId, showToast]);
 
@@ -652,9 +652,9 @@ function App() {
         if (accountRef.current !== owner) return null;
         if (status === 'rejected') return message || '没有改成，请稍后再试。';
         setEditing(null);
-        if (status === 'queued') showToast('info', isOnline ? '已保存到本机，稍后自动同步' : '已保存到本机，联网后同步');
-        else if (missed > 0) showToast('info', `已改好，另有 ${missed} 处没能一起改`);
-        else showToast('success', '已改好');
+        const text = status === 'saved' ? '已改好' : isOnline ? '已保存到本机，稍后自动同步' : '已保存到本机，联网后同步';
+        if (missed > 0) showToast('info', `${text}；另有 ${missed} 处没能一起改`);
+        else showToast(status === 'saved' ? 'success' : 'info', text);
         return null;
     };
 

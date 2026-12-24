@@ -32,11 +32,14 @@ async function process(owner: string): Promise<MaterialSyncResult> {
     const stalled = new Set<string>();
     for (let count = 0; count < 1000; count++) {
         const entries = await getMaterialOperations(owner);
-        const blocked = new Set(entries.filter(op => op.status === 'failed').map(op => `${op.kind}:${op.record_id}`));
+        // 修改只带改过的字段，被拒绝的一次不挡住同一条内容之后的修改和删除；新增或删除没有结果时，后面的都要等。
+        const rejected = new Set(entries.filter(op => op.status === 'failed' && op.action === 'update').map(op => op.id));
+        const blocked = new Set(entries.filter(op => op.status === 'failed' && op.action !== 'update').map(op => `${op.kind}:${op.record_id}`));
+        const waits = (id?: string) => entries.some(prior => prior.id === id);
         const next = entries.find(op => op.status === 'pending' && !isHeld(op) && !stalled.has(op.id) && !blocked.has(`${op.kind}:${op.record_id}`)
-            && (!op.depends_on || !entries.some(prior => prior.id === op.depends_on)));
+            && !waits(op.part_of) && (!waits(op.depends_on) || rejected.has(op.depends_on!)));
         if (!next) break;
-        if (next.depends_on && !await materialConfirmed(owner, next.depends_on)) {
+        if (next.depends_on && !rejected.has(next.depends_on) && !await materialConfirmed(owner, next.depends_on)) {
             const message = '前置请求未确认，已暂停这项操作；请导出或丢弃对应请求。';
             await failMaterial(next, message, true); result.failed++; result.deadLettered++; result.errors.push(message); continue;
         }

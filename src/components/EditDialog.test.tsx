@@ -70,7 +70,18 @@ describe('编辑框', () => {
         expect(ai.word).toHaveBeenCalledWith('Riß', 'de', 'sk', expect.any(Function)); expect(save).not.toHaveBeenCalled();
         expect([field('单词').value, field('释义').value, field('例句').value, field('词源').value]).toEqual(['Riß', '裂缝；裂痕', word.example, '来自 reißen']);
         await click('用这个写法'); expect(field('单词').value).toBe('Riss'); expect(dialog().textContent).not.toContain('AI 觉得');
-        await click('保存'); expect(save.mock.lastCall![0][0].body).toEqual({ word: 'Riss', meaning: '裂缝；裂痕', category: 'professional', etymology: '来自 reißen' });
+        await click('保存'); expect(save.mock.lastCall![0][0].body).toEqual({ word: 'Riss', meaning: '裂缝；裂痕', etymology: '来自 reißen' });
+        // 没有可靠词源时留着原来的并说明；接着自己改写法，之前的建议就不再出现
+        ai.word.mockResolvedValue({ corrected: 'Riß', translation: '裂痕', example: '', exampleCn: '', category: 'daily', etymology: '' }); await click('重新填释义和词源');
+        expect(field('词源').value).toBe('来自 reißen'); expect(dialog().textContent).toContain('没有可靠的词源'); expect(dialog().textContent).toContain('AI 觉得');
+        await type('单词', 'Rissig'); expect(dialog().textContent).not.toContain('AI 觉得');
+    });
+    it('输入法里的 Escape、从输入框拖选到外面松手，都不会关掉编辑框', async () => {
+        await open({ kind: 'word', word }); const backdrop = dialog().parentElement!;
+        const press = async (element: Element, type: string) => { await act(async () => { element.dispatchEvent(new Event(type, { bubbles: true })); }); };
+        const composing = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }); Object.defineProperty(composing, 'isComposing', { value: true });
+        await act(async () => { document.dispatchEvent(composing); }); await press(field('例句'), 'pointerdown'); await press(backdrop, 'click'); expect(close).not.toHaveBeenCalled();
+        await press(backdrop, 'pointerdown'); await press(backdrop, 'click'); expect(close).toHaveBeenCalledTimes(1);
     });
     it('AI 没有给出结果时保持原样并说明', async () => {
         ai.word.mockImplementation(async (_word: string, _language: string, _key: string, onError: (message: string) => void) => { onError('额度用完了'); return null; });
@@ -83,7 +94,7 @@ describe('编辑框', () => {
         await open({ kind: 'sentence', sentence }); await type('原句', 'Die Wand hat einen Riss.'); await click('删掉语法点 编的');
         await type('重点词 2', ''); expect(dialog().textContent).toContain('重点词和它的意思都要填'); expect(button('保存').disabled).toBe(true);
         await type('重点词 2 的意思', ''); await click('保存');
-        expect(save.mock.lastCall![0][0].body).toEqual({ sentence: 'Die Wand hat einen Riss.', keywords: [{ word: 'Riss', meaning: '裂缝' }], grammar: [] });
+        expect(save.mock.lastCall![0][0].body).toEqual({ sentence: 'Die Wand hat einen Riss.', keywords: [{ word: 'Riss', meaning: '裂缝' }], source_words: ['Riss'], grammar: [] });
         expect(save.mock.lastCall![0]).toHaveLength(3);
     });
     it('重新解析句子：单词例句只更新译文，自己输入的句子连重点词和语法点一起更新', async () => {

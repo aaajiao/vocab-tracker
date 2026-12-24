@@ -19,7 +19,9 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             const operations = (await getMaterialOperations(userId)).filter(op => op.kind === 'sentence');
             const deletion = operations.filter(op => op.action === 'delete' && (restored ? op.record_id === restored.id
                 : (op.record as SavedSentence).sentence === input.sentence && op.record.language === input.language)).slice(-1)[0];
-            const queued = operations.find(op => op.action === 'add' && (op.record as SavedSentence).sentence === input.sentence && op.record.language === input.language
+            // 待同步的收藏后来又改过，已经是另一句，不当作这次的请求。
+            const edited = new Set(operations.filter(op => op.action === 'update').map(op => op.record_id));
+            const queued = operations.find(op => op.action === 'add' && !edited.has(op.record_id) && (op.record as SavedSentence).sentence === input.sentence && op.record.language === input.language
                 && (!deletion || (op.sequence || 0) > (deletion.sequence || 0)) && (!restored || op.restore_of === restored.id));
             if (deletion && !queued && isHeld(deletion)) {
                 // 刚取消收藏又重新收藏：取消尚未发送的删除，保留原收藏及其解析。
@@ -30,7 +32,9 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
                 }
                 await releaseMaterial(userId, deletion.id);
             }
-            let sentence = queued?.record as SavedSentence | undefined || (!deletion ? intents.current.get(fingerprint) : undefined);
+            const intended = deletion ? undefined : intents.current.get(fingerprint);
+            const reusable = intended && (restored || (!edited.has(intended.id) && !await materialConfirmed(userId, intended.id)));
+            let sentence = queued?.record as SavedSentence | undefined || (reusable ? intended : undefined);
             if (!sentence) sentence = withSentenceDefaults({ id: crypto.randomUUID(), sentence: input.sentence, sentence_cn: input.sentenceCn,
                 language: input.language, scene: input.scene, source_type: input.sourceType, source_words: input.sourceWords,
                 keywords: input.keywords, grammar: input.grammar, created_at: restored?.created_at || new Date().toISOString() });

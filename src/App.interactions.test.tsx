@@ -432,7 +432,7 @@ describe('App draft and save recovery', () => {
             mocks.applyEdits.mockResolvedValueOnce({ status: 'rejected', message: '生词本里已经有这个词了', missed: 0 });
             await save();
             expect(dialog()!.textContent).toContain('生词本里已经有这个词了');
-            for (const [online, status, missed, type, text] of [[true, 'saved', 0, 'success', '已改好'], [true, 'saved', 1, 'info', '另有 1 处没能一起改'], [true, 'queued', 0, 'info', '稍后自动同步'], [false, 'queued', 0, 'info', '联网后同步']] as const) {
+            for (const [online, status, missed, type, text] of [[true, 'saved', 0, 'success', '已改好'], [true, 'saved', 1, 'info', '另有 1 处没能一起改'], [true, 'queued', 0, 'info', '稍后自动同步'], [false, 'queued', 2, 'info', '联网后同步；另有 2 处没能一起改']] as const) {
                 mocks.isOnline = online; mocks.applyEdits.mockResolvedValueOnce({ status, missed });
                 if (!dialog()) {
                     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="编辑单词"]')!.click());
