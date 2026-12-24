@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 const TABLES = ['words', 'saved_sentences', 'review_states'] as const;
-const migration = readFileSync(new URL('../../supabase/migrations/20261223223000_rls_initplan_and_index_cleanup.sql', import.meta.url), 'utf8');
+const migration = readFileSync(new URL('../../supabase/migrations/20261224082905_rls_initplan_and_index_cleanup.sql', import.meta.url), 'utf8');
 let db: PGlite;
 let policiesBefore: Policy[];
 let indexesBefore: string[];
