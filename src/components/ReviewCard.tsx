@@ -61,6 +61,8 @@ function ReviewCard({
     const targets = useMemo(() => word ? findTargets(word.example, word.word, word.language) : [], [word]);
     // 复习途中例句可能被改成不含这个词，此时按看词想意思来问
     const kind = item.kind === 'cloze' && targets.length === 0 ? 'recall' : item.kind;
+    // 没有例句翻译时用释义提示。德语名词的释义以「der Bahnhof; 」开头，带着答案的那几段要去掉。
+    const hint = word && (word.exampleCn || word.meaning.split(/[;；]/).map((part) => part.trim()).filter((part) => part && findTargets(part, word.word, word.language).length === 0).join('；'));
     const prompt = {
         triage: '还认识这个词吗？',
         recall: '这个词是什么意思？',
@@ -142,7 +144,7 @@ function ReviewCard({
                 {!revealed && kind === 'cloze' && word && (
                     <div className="flex-1 flex flex-col justify-center gap-4">
                         <div lang={language} className="text-xl leading-relaxed text-slate-800 dark:text-slate-100 wrap-anywhere">{example}</div>
-                        <div className="text-sm text-slate-500 dark:text-slate-400 break-words">{word.exampleCn || word.meaning}</div>
+                        <div className="text-sm text-slate-500 dark:text-slate-400 break-words">{hint}</div>
                     </div>
                 )}
                 {!revealed && sentence && (

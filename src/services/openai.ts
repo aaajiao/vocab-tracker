@@ -10,6 +10,11 @@ export interface ExpansionResponse {
 // Constants
 const OPENAI_API_ENDPOINT = "/api/openai/v1/chat/completions";
 const DEFAULT_MODEL = "gpt-6-luna";
+// 思考档位，始终明确写出。用真实词库盲评对照过：要存进词库的单词和整句分析用 medium，
+// 词源和语法讲解的毛病约是 low 的一半，中位数多等约半秒；造句和扩展词用 low 就够。
+type ReasoningEffort = "low" | "medium";
+// 思考也占这个额度，留足余量，避免答案被截断；按实际用量计费，不会多花钱。
+const MAX_OUTPUT_TOKENS = 8192;
 // 正常几秒内返回；连接挂起时及时结束，避免界面一直停在“分析中”。
 const REQUEST_TIMEOUT = 45_000;
 
@@ -76,12 +81,41 @@ function readLanguage(value: unknown): 'en' | 'de' | null {
     return null;
 }
 
-function readContent(data: Fields): AIContent | null {
-    const translation = text(data.translation);
+// 改正后的写法。只差空格或引号样式不算改动，不打扰用户。
+const comparable = (value: string) => value.replace(/[’‘`´]/g, "'").replace(/[“”„]/g, '"').replace(/\s+/g, ' ').trim();
+function readCorrection(corrected: string, input: string): { corrected?: string } {
+    return corrected && comparable(corrected) !== comparable(input) ? { corrected } : {};
+}
+
+// 德语单词的首字母大小写由词性决定：名词大写，其余小写。模型常常照抄手机键盘自动加上的大写。
+function readWord(data: Fields, language: 'en' | 'de' | null): string {
+    const word = text(data.word), partOfSpeech = text(data.partOfSpeech).toLowerCase();
+    if (language !== 'de' || /\s/.test(word)) return word;
+    if (/^(proper )?noun/.test(partOfSpeech)) return word.charAt(0).toUpperCase() + word.slice(1);
+    return /^(verb|adjective|adverb|participle|conjunction|preposition|pronoun|particle|interjection)/.test(partOfSpeech)
+        ? word.charAt(0).toLowerCase() + word.slice(1) : word;
+}
+
+// 德语名词的释义以「der Bahnhof; 」开头。只在提示词里要求时，模型常常漏掉冠词，所以单独取出来再拼上。
+function readMeaning(data: Fields, word: string, language: 'en' | 'de' | null): string {
+    const translation = text(data.translation), article = text(data.article).toLowerCase();
+    if (!translation || language !== 'de' || !/^(der|die|das)$/.test(article) || !/^[A-ZÄÖÜ]\S*$/.test(word)) return translation;
+    return translation.includes(`${article} ${word}`) ? translation : `${article} ${word}; ${translation}`;
+}
+
+// 偶尔会混进别的文字（如“ удерж住”）。这样的词源没法读，宁可不要。希腊字母留着，来源里可能用到。
+const FOREIGN_SCRIPT = /[^\p{Script=Han}\p{Script=Latin}\p{Script=Greek}\p{Script=Common}\p{Script=Inherited}]/u;
+function readEtymology(data: Fields): string {
+    const etymology = text(data.etymology);
+    return FOREIGN_SCRIPT.test(etymology) ? '' : etymology;
+}
+
+function readContent(data: Fields, input: string, language: 'en' | 'de' | null): AIContent | null {
+    const word = readWord(data, language), translation = readMeaning(data, word, language);
     if (!translation) return null;
     return {
-        translation, example: text(data.example), exampleCn: text(data.exampleCn),
-        category: sanitizeCategory(data.category), etymology: text(data.etymology)
+        ...readCorrection(word, input), translation, example: text(data.example), exampleCn: text(data.exampleCn),
+        category: sanitizeCategory(data.category), etymology: readEtymology(data)
     };
 }
 
@@ -119,7 +153,7 @@ function isTimeout(error: unknown): boolean {
 async function callOpenAI<T>(
     messages: OpenAIMessage[],
     apiKey: string,
-    maxTokens: number,
+    effort: ReasoningEffort,
     read: (data: Fields) => T | null,
     onError?: (message: string) => void
 ): Promise<T | null> {
@@ -132,9 +166,8 @@ async function callOpenAI<T>(
             },
             body: JSON.stringify({
                 model: DEFAULT_MODEL,
-                max_completion_tokens: maxTokens,
-                // 保持翻译和例句生成的非推理模式，避免默认推理占用输出额度并增加等待时间。
-                reasoning_effort: "none",
+                max_completion_tokens: MAX_OUTPUT_TOKENS,
+                reasoning_effort: effort,
                 messages
             }),
             signal: AbortSignal.timeout(REQUEST_TIMEOUT)
@@ -184,34 +217,41 @@ async function callOpenAI<T>(
     }
 }
 
+// 单词的整理规则，两个入口（自动识别、手动选单词）共用，避免各写一套后互相走样。
+// 词源和语法点宁缺毋滥：旧提示词要求每条都写，模型拿不准时只能编（词库里约五分之一的词源因此写错）。
+const WORD_RULES = `- word: the input with ONLY its mistakes corrected: spelling, capitalisation, missing umlauts or ß, and in a phrase also wrong word forms. German nouns start with a capital letter; other German words do not, even if they were typed with one ("Wichtig" → "wichtig", "guten appetit" → "guten Appetit"). English words are lowercase except proper names and words derived from them ("Monday", "French"). Otherwise keep the words, their form and their order as typed: do not add an article, do not turn an inflected form into the dictionary form, do not complete or shorten a phrase. If the input is already an existing, correctly written word or phrase, copy it unchanged, even if it is rare or colloquial.
+- partOfSpeech: the word class of this word as typed; "phrase" for more than one word.
+- article: for a German noun its nominative article, der, die or das (die for a plural form); otherwise "".
+- All other fields describe this corrected word.
+- translation: 简体中文释义，对应这个词形本身；最常用的义项在前，最多 3 个，用分号分隔，如 "单位; 统一; 团结"。只写中文，不带冠词。
+- example: one idiomatic, grammatically correct sentence in the word's language that uses the word in its first listed meaning. Match the context to the word: casual words in daily life, technical terms in a professional context, formal words in a formal context.
+- exampleCn: 例句的自然中文翻译，不逐字直译，不漏译。
+- category: "daily", "professional" or "formal".
+- etymology: 用简体中文写一句帮助记忆的构词或来源说明。优先拆解看得见的构词：复合词、前缀、后缀、固定搭配里各部分的意思，只拆真正存在的成分。没有可拆的构词时，只在来源有定论且你确定时写出来源语言和原词。不要写年代、构拟形式、古代拼写，也不要列举同源词。拿不准就返回空字符串 ""，空着比猜错好。`;
+
+const WORD_SHAPE = '"word":"","partOfSpeech":"noun|proper noun|verb|adjective|adverb|phrase|...","article":"","translation":"","example":"","exampleCn":"","category":"","etymology":""';
+
 // Get translation and contextual example
 export async function getAIContent(input: string, sourceLang: string, apiKey: string, onError?: (message: string) => void): Promise<AIContent | null> {
     const langName = getLanguageName(sourceLang);
 
     return callOpenAI<AIContent>(
         [
-            { role: "system", content: "You are a translation assistant. Always respond with valid JSON only." },
+            { role: "system", content: "You are an English/German learning assistant for native Chinese speakers. Always respond with valid JSON only. All Chinese output must be Simplified Chinese." },
             {
                 role: "user",
-                content: `For this ${langName} word/phrase: "${input}"
+                content: `Explain this ${langName} word or phrase to a learner: "${input}"
 
-Please provide:
-1. Chinese translation - 如果该词有多个常用含义，用分号分隔列出（最多3个），如 "单位; 统一; 团结"。德语名词需包含冠词。
-2. One example sentence in ${langName} with Chinese translation - 选择最能体现该词核心/最常用含义的例句
-3. Etymology (词源) - Brief origin explanation in 1-2 sentences
-
-IMPORTANT: Match the example to the word's nature:
-- If it's an everyday/casual word (like "cool", "hang out", "Gemütlich"), use a casual, daily-life context
-- If it's a technical/professional term (like "algorithm", "Rechtsprechung", "derivative"), use an appropriate professional/academic context
-- If it's formal vocabulary, use formal context
+Rules:
+${WORD_RULES}
 
 Respond in this exact JSON format only, no other text:
-{"translation": "中文翻译", "example": "Example sentence", "exampleCn": "例句中文翻译", "category": "daily|professional|formal", "etymology": "Brief origin (e.g., 'From Latin pro- + crastinus')"}`
+{${WORD_SHAPE}}`
             }
         ],
         apiKey,
-        2048,
-        readContent,
+        "medium",
+        data => readContent(data, input, readLanguage(sourceLang)),
         onError
     );
 }
@@ -237,32 +277,35 @@ STEP 2 — Detect language: "en" (English) or "de" (German).
 STEP 3 — Produce output based on inputType.
 
 If inputType is "word", respond EXACTLY in this shape:
-{"inputType":"word","language":"en|de","translation":"中文翻译（若有多个常用含义用分号分隔，最多3个，如 '单位; 统一; 团结'；德语名词需含冠词）","example":"One example sentence in the detected language","exampleCn":"例句中文翻译","category":"daily|professional|formal","etymology":"简短词源（1-2 句）"}
+{"inputType":"word","language":"en|de",${WORD_SHAPE}}
+
+Rules for the "word" branch:
+${WORD_RULES}
 
 If inputType is "sentence", respond EXACTLY in this shape:
-{"inputType":"sentence","language":"en|de","sentence":"原句，原样保留大小写与标点，绝不小写化","translation":"整句地道中文翻译","keywords":[{"word":"词典原型（动词用不定式；德语名词含冠词且首字母大写）","meaning":"中文释义","partOfSpeech":"noun/verb/adjective/adverb/..."}],"grammar":[{"point":"语法点名称","explanation":"中文讲解"}],"register":"daily|professional|formal"}
+{"inputType":"sentence","language":"en|de","corrected":"","translation":"","keywords":[{"word":"","meaning":"","partOfSpeech":"noun/verb/adjective/adverb/..."}],"grammar":[{"point":"语法点名称","explanation":"中文讲解"}],"register":"daily|professional|formal"}
 
 Rules for the "sentence" branch:
-- keywords: 2-5 items — the words a learner is MOST likely not to know. Always use the dictionary base form.
-- grammar: for GERMAN, ALWAYS give 1-3 points (e.g. 格/case, 语序/word order, 可分动词/separable verbs). For ENGLISH, give 0-2 points only if genuinely noteworthy, otherwise an empty array [].
-- Do NOT output "etymology". Do NOT output any extra "example". The "sentence" field must preserve the original casing and punctuation exactly.
-- All Chinese text must be Simplified Chinese.
+- corrected: the input sentence with real spelling, capitalisation and grammar mistakes fixed and nothing else changed. Colloquial but common usage is not a mistake. If there is no mistake, copy the input unchanged. All other fields describe the corrected sentence.
+- translation: 整句地道的中文翻译。
+- keywords: 2-5 items, the words a learner is MOST likely not to know. word 用词典原型：动词用不定式（可分动词带前缀，反身动词带 sich），德语名词含冠词且首字母大写。meaning 写它在这句话里的意思。
+- grammar: 0-3 points. 只写这句话里真实出现、对学习者有用的语法现象，讲解时引用句中的原词，并先核对格、语序、动词形式和词性是否真是如此。拿不准或没有值得讲的，就返回空数组 []，不要凑数。
 
 Respond with the single matching JSON object only, no other text.`
             }
         ],
         apiKey,
-        2048,
+        "medium",
         data => {
             const language = readLanguage(data.language);
             if (!language) return null;
             if (data.inputType === 'word') {
-                const content = readContent(data);
+                const content = readContent(data, input, language);
                 return content && { inputType: 'word', language, ...content };
             }
             if (data.inputType !== 'sentence' || !text(data.translation)) return null;
             return {
-                inputType: 'sentence', language, sentence: text(data.sentence) || input, translation: text(data.translation),
+                inputType: 'sentence', language, sentence: input, ...readCorrection(text(data.corrected), input), translation: text(data.translation),
                 keywords: list(data.keywords, readKeyword), grammar: list(data.grammar, readGrammar),
                 register: sanitizeCategory(data.register) || undefined
             };
@@ -292,7 +335,7 @@ Respond in this exact JSON format only:
             }
         ],
         apiKey,
-        1024,
+        "low",
         data => {
             const example = text(data.example), exampleCn = text(data.exampleCn);
             return example && exampleCn ? { example, exampleCn } : null;
@@ -327,7 +370,7 @@ Respond in this exact JSON format only:
             }
         ],
         apiKey,
-        2048,
+        "low",
         data => {
             const sentence = text(data.sentence), sentenceCn = text(data.sentenceCn);
             return sentence && sentenceCn ? { scene: text(data.scene), sentence, sentenceCn } : null;
@@ -384,7 +427,7 @@ Respond in this exact JSON format only:
             }
         ],
         apiKey,
-        4096,
+        "low",
         data => {
             const expansions = list(data.expansions, readExpansion);
             return expansions.length ? { theme: text(data.theme), expansions } : null;

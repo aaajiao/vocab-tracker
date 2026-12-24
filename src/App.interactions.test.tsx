@@ -308,6 +308,43 @@ describe('App draft and save recovery', () => {
         expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'Ich bin zu Hause.', language: 'en' }), expect.any(String));
     });
 
+    it('把笔误改正后的写法存进词库，用户可以改回自己输入的', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'word', language: 'de', corrected: 'Bahnhof', translation: 'der Bahnhof; 火车站', example: 'Der Bahnhof ist groß.', exampleCn: '火车站很大。', category: 'daily', etymology: 'Bahn（铁路）+ Hof（院子）' });
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'bahnhof');
+        await act(async () => button('添加').click());
+        // 词源以前存进去才看得到，保存前就要能核对
+        expect(host.textContent).toContain('词源：Bahn（铁路）+ Hof（院子）');
+        expect(host.textContent).toContain('将保存为 Bahnhof');
+        expect(original().value).toBe('bahnhof');
+        await act(async () => button('保存').click());
+        expect(mocks.addWord).toHaveBeenLastCalledWith(expect.objectContaining({ word: 'Bahnhof', etymology: 'Bahn（铁路）+ Hof（院子）' }));
+        await act(async () => button('保留我输入的').click());
+        await act(async () => button('保存').click());
+        expect(mocks.addWord).toHaveBeenLastCalledWith(expect.objectContaining({ word: 'bahnhof' }));
+        await act(async () => button('改用改正后的写法').click());
+        expect(host.textContent).toContain('将保存为 Bahnhof');
+        // 文本一改，针对旧输入的更正就作废
+        await input('单词、短语或句子原文', 'bahnhöfe');
+        expect(host.textContent).not.toContain('将保存为');
+    });
+
+    it('句子改正笔误后再收藏，加入生词本的例句也用改正后的', async () => {
+        localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+        mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'de', sentence: 'die wand hat eine Riss', corrected: 'Die Wand hat einen Riss.', translation: '墙上有条裂缝。', keywords: [{ word: 'der Riss', meaning: '裂缝' }], grammar: [] });
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'die wand hat eine Riss');
+        await act(async () => button('添加').click());
+        await act(async () => button('加入生词本').click());
+        expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ example: 'Die Wand hat einen Riss.' }), { silent: true });
+        await act(async () => button('保存到收藏').click());
+        expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'Die Wand hat einen Riss.' }), expect.any(String));
+        await act(async () => button('保留我输入的').click());
+        await act(async () => button('保存到收藏').click());
+        expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'die wand hat eine Riss' }), expect.any(String));
+    });
+
     it('says a keyword added offline is waiting to sync', async () => {
         localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
         mocks.isOnline = false;

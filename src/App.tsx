@@ -137,6 +137,10 @@ function App() {
     const [inputMode, setInputMode] = useState<'word' | 'sentence'>('word');
     const [sentenceDraft, setSentenceDraft] = useState<SentenceAnalysis | null>(null);
     const [sentenceAiLoading, setSentenceAiLoading] = useState(false);
+    // AI 改正后的写法（错字、德语名词大写等）。只对当时那份输入有效，文本一变就作废
+    const [correction, setCorrection] = useState<{ typed: string; fixed: string } | null>(null);
+    // 用户选择保留原样的那份输入
+    const [keptText, setKeptText] = useState<string | null>(null);
     // 句子解析因离线 / AI 失败而不可得：仍允许手填翻译后离线保存
     const [sentenceNeedsConnection, setSentenceNeedsConnection] = useState(false);
     const [aiLoading, setAiLoading] = useState(false);
@@ -221,7 +225,7 @@ function App() {
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
         setIsAdding(false); setShowSettings(false); setSearchQuery(''); setNewPassword(''); setPasswordError(''); setSavingKeyword(null); keywordLock.current = false;
         setInputMode('word'); setSentenceDraft(null); setAiLoading(false); setSentenceAiLoading(false);
-        setNewWord(emptyWord('en')); chosenLanguageRef.current = null;
+        setNewWord(emptyWord('en')); setCorrection(null); setKeptText(null); chosenLanguageRef.current = null;
         setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
         setSentenceLoading(false); setExpansionLoading(false); dismissUndo();
     }, [user?.id, dismissUndo]);
@@ -251,6 +255,12 @@ function App() {
         if (isAdding && inputRef.current) inputRef.current.focus();
     }, [isAdding]);
 
+    // 真正要保存的文本：默认用改正后的写法，用户可以改回自己输入的
+    const typedText = newWord.word.trim();
+    const activeCorrection = correction?.typed === typedText ? correction.fixed : null;
+    const textToSave = activeCorrection && keptText !== typedText ? activeCorrection : typedText.replace(/\s+/g, ' ');
+    const applyCorrection = (typed: string, fixed?: string) => setCorrection(fixed ? { typed, fixed } : null);
+
     // AI content（仅单词模式逐字防抖重取；句子模式不逐字重取，交由 handleStartAdd / 手动切换触发）
     useEffect(() => {
         if (filledKeyRef.current === `${newWord.language}:${newWord.word}`) return;
@@ -278,6 +288,7 @@ function App() {
                 if (inputModeRef.current !== 'word') { setAiLoading(false); return; }
                 // 仅当输入框文本仍等于发起时文本才回填，避免后返回者覆盖成错配条目
                 if (content && newWordRef.current.word.trim() === requestText) {
+                    applyCorrection(requestText, content.corrected);
                     setNewWord(prev => ({
                         ...prev,
                         meaning: content.translation || prev.meaning,
@@ -317,6 +328,7 @@ function App() {
         setSentenceNeedsConnection(false);
         setAiLoading(false);
         setNewWord(prev => emptyWord(prev.language));
+        setCorrection(null); setKeptText(null);
         // 搜索框兼作句子/单词输入框，退出添加态时一并清空——否则残留的整句会把词列表按词过滤成空
         // （只剩刚存的句子在收藏命中），且这是纯内存态，用户只能退出重进才恢复。覆盖成功/取消/失败全路径。
         setSearchQuery('');
@@ -327,7 +339,7 @@ function App() {
         const language = chosenLanguageRef.current ?? result.language;
         setNewWord(prev => ({ ...prev, language }));
         setSentenceDraft(result.inputType === 'sentence'
-            ? { language, sentence: result.sentence, translation: result.translation, keywords: result.keywords, grammar: result.grammar, register: result.register }
+            ? { language, sentence, translation: result.translation, keywords: result.keywords, grammar: result.grammar, register: result.register }
             // 用户手动指定为句子但 AI 判为单词：保留句子 UI，用可得信息兜底（无重点词/语法点）
             : { language, sentence, translation: result.translation, keywords: [], grammar: [] });
         setSentenceNeedsConnection(false);
@@ -391,6 +403,7 @@ function App() {
 
         // 仅当输入框文本仍等于发起时文本才回填，避免「词与释义错配」
         if (newWordRef.current.word.trim() === text) {
+            if (result) applyCorrection(text, result.corrected);
             if (result && result.inputType === 'word') {
                 // AI 权威：判为单词 → 切到单词表单并回填
                 setInputMode('word');
@@ -443,6 +456,7 @@ function App() {
             );
             if (seq !== aiSeqRef.current) return;
             if (content && newWordRef.current.word.trim() === text) {
+                applyCorrection(text, content.corrected);
                 setNewWord(prev => ({
                     ...prev,
                     meaning: content.translation || prev.meaning,
@@ -468,7 +482,7 @@ function App() {
             );
             if (seq !== aiSeqRef.current) return;
             if (newWordRef.current.word.trim() === text) {
-                if (result) fillSentence(result, text);
+                if (result) { applyCorrection(text, result.corrected); fillSentence(result, text); }
                 else setSentenceNeedsConnection(true);
             }
             setAiLoading(false);
@@ -489,6 +503,7 @@ function App() {
         // 会按新语言重新翻译时，等结果回来再允许保存，避免存入旧语言的释义
         setAiLoading(Boolean(apiKey && newWord.word.trim()));
         setNewWord(prev => ({ ...prev, language, example: '', exampleCn: '', category: '', etymology: '' }));
+        setCorrection(null);
     };
 
     // 修改原文即使旧分析失效，保存与朗读始终使用当前可见的原句。
@@ -530,7 +545,7 @@ function App() {
             word: trimmed, // 保留词典原型大小写（德语名词首字母大写不被归一）
             meaning: kw.meaning,
             language: draft.language,
-            example: draft.sentence,
+            example: textToSave,
             exampleCn: draft.translation,
             category: sanitizeCategory(draft.register) || 'daily',
             etymology: '',
@@ -538,31 +553,31 @@ function App() {
         }, { silent: true });
         if (saved && accountRef.current === owner) showToast(isOnline ? 'success' : 'info', isOnline ? '已加入生词本' : '已保存到本机，联网后同步');
         } finally { if (accountRef.current === owner) { keywordLock.current = false; setSavingKeyword(null); } }
-    }, [sentenceDraft, addWord, showToast, isOnline]);
+    }, [sentenceDraft, textToSave, addWord, showToast, isOnline]);
 
     // 句子卡片的 draft：sentenceDraft 为空时回退到基于当前输入的占位对象。
     // 用 useMemo 稳定引用，避免每次渲染都新建对象字面量导致 memo(SentenceCard) 失效。
     const sentenceCardDraft = useMemo<SentenceAnalysis>(
-        () => sentenceDraft ?? { language: newWord.language, sentence: newWord.word, translation: '', keywords: [], grammar: [] },
-        [sentenceDraft, newWord.language, newWord.word]
+        () => ({ ...(sentenceDraft ?? { language: newWord.language, translation: '', keywords: [], grammar: [] }), sentence: textToSave }),
+        [sentenceDraft, newWord.language, textToSave]
     );
 
     // 朗读句子输入：抽成 useCallback 稳定引用，配合 memo(SentenceCard) 避免每次渲染因新建箭头函数而失效。
     const handleSpeakSentenceInput = useCallback(() => {
         const d = sentenceDraft;
-        if (!d || !d.sentence.trim()) return;
-        speakWord(d.sentence, d.language, setSpeakingId, 'input-sentence', apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)));
-    }, [sentenceDraft, apiKey]);
+        if (!d || !textToSave) return;
+        speakWord(textToSave, d.language, setSpeakingId, 'input-sentence', apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)));
+    }, [sentenceDraft, textToSave, apiKey]);
 
     // 保存句子输入到收藏
     const handleSaveSentenceInput = useCallback(async () => {
         const draft = sentenceDraft;
         if (!draft) return;
         const translation = draft.translation.trim();
-        if (!draft.sentence.trim() || !translation) return;
+        if (!textToSave || !translation) return;
         const sequence = aiSeqRef.current;
         const ok = await saveSentence({
-            sentence: draft.sentence,              // 绝不 toLowerCase，原样保留大小写
+            sentence: textToSave,                  // 绝不 toLowerCase，保留大小写
             sentenceCn: translation,
             language: draft.language,
             scene: sceneFromRegister(draft.register),
@@ -577,15 +592,14 @@ function App() {
             resetAddForm();
             setActiveTab('saved'); // 保存成功后跳到「收藏」，直接看到刚存的句子，而非停在原词表 tab
         }
-    }, [sentenceDraft, saveSentence, resetAddForm]);
+    }, [sentenceDraft, textToSave, saveSentence, resetAddForm]);
 
     const handleAddWord = async () => {
-        if (!newWord.word.trim() || !newWord.meaning.trim()) return;
+        if (!textToSave || !newWord.meaning.trim()) return;
 
-        const trimmedWord = newWord.word.trim();
         const sequence = aiSeqRef.current;
         const saved = await addWord({
-            word: trimmedWord, // 保留原大小写（德语名词 Haus 不再被小写化）
+            word: textToSave, // 保留大小写（德语名词 Haus 不再被小写化）
             meaning: newWord.meaning.trim(),
             language: newWord.language,
             example: newWord.example.trim(),
@@ -1300,13 +1314,25 @@ function App() {
                         value={newWord.word}
                         onChange={e => handleInputTextChange(e.target.value)}
                     />
+                    {activeCorrection && !aiLoading && !sentenceAiLoading && (
+                        <div role="status" className="mb-2 px-1 flex flex-wrap items-center gap-x-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                            {keptText === typedText
+                                ? <span>按你输入的原样保存</span>
+                                // 句子卡片里已经显示改正后的整句，这里不重复
+                                : inputMode === 'sentence' ? <span>已改正笔误，保存下面这句</span>
+                                    : <span>已改正笔误，将保存为 <span className="font-semibold text-slate-800 dark:text-slate-100 wrap-anywhere">{activeCorrection}</span></span>}
+                            <button type="button" className="underline py-1" disabled={syncing || savingId !== null} onClick={() => setKeptText(keptText === typedText ? null : typedText)}>
+                                {keptText === typedText ? '改用改正后的写法' : '保留我输入的'}
+                            </button>
+                        </div>
+                    )}
                     {inputMode === 'sentence' ? (
                         <SentenceCard
                             draft={sentenceCardDraft}
                             loading={sentenceAiLoading}
                             needsConnection={sentenceNeedsConnection}
                             speaking={speakingId === 'input-sentence'}
-                            cached={cachedKeys.has(generateCacheKey(sentenceDraft?.language ?? newWord.language, sentenceDraft?.sentence ?? newWord.word))}
+                            cached={cachedKeys.has(generateCacheKey(sentenceDraft?.language ?? newWord.language, textToSave))}
                             saving={savingId !== null}
                             savingKeyword={savingKeyword}
                             onAnalyze={apiKey && isOnline ? () => void handleSwitchInputMode('sentence', true) : undefined}
@@ -1341,6 +1367,7 @@ function App() {
                                         <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-lg border border-slate-100 dark:border-slate-800 mb-4">
                                             <div className="text-sm text-slate-700 dark:text-slate-300 mb-1">{newWord.example}</div>
                                             <div className="text-xs text-slate-500 dark:text-slate-400">{newWord.exampleCn}</div>
+                                            {newWord.etymology && <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 wrap-anywhere">词源：{newWord.etymology}</div>}
                                         </div>
                                     )}
                                 </>

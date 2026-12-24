@@ -75,6 +75,15 @@ describe('复习页面', () => {
             expect(labels()).toContain('朗读单词');
         });
 
+        it('没有例句翻译时用释义提示，但不带出答案', async () => {
+            const question = ask('cloze');
+            if (question.item.kind === 'sentence') throw new Error('题型不对');
+            await session({ ...question, item: { ...question.item, word: { ...word, word: 'Haus', meaning: 'das Haus; 房子; 住宅', exampleCn: '' } } });
+            expect(host.textContent).toContain('房子；住宅');
+            expect(host.textContent).not.toContain('Haus；');
+            expect(host.textContent).not.toContain('das');
+        });
+
         it('例句被改成不含这个词时，填空改问意思', async () => {
             const changed = ask('cloze');
             await session({ ...changed, item: { ...changed.item, word: { ...word, example: 'Es ist groß.' } } as ReviewItem });
