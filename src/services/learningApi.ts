@@ -101,6 +101,7 @@ function responseError(status: number, code?: string, serverTime?: number): Lear
         429: '操作过于频繁，请稍后再试。',
         503: '学习服务尚未就绪，请稍后再试。',
     };
+    if (status === 409 && code === 'duplicate_word') messages[409] = '生词本里已经有这个词了，换个写法再保存。';
     return new LearningApiError(code || 'request_failed', messages[status] || '学习服务暂时不可用，请稍后再试。', status, serverTime);
 }
 

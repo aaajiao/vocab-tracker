@@ -51,6 +51,7 @@ function request(path = 'words', method = 'GET', body?: unknown, bearer: string 
 const event = () => ({ id: EVENT, word_id: WORD, grade: 'known', source: 'codex', practiced_at: '2026-01-01T12:00:00Z', timezone: 'Europe/Berlin' });
 
 describe('learning API boundary', () => {
+    const edits = () => calls.filter(call => call.method === 'PATCH' && !call.url.pathname.endsWith('/api_access_tokens'));
     it('keeps browser deletion owner-scoped and idempotent without granting delete to add-only tokens', async () => {
         token!.scopes = ['vocabulary:read', 'vocabulary:write', 'sentences:write'];
         expect((await request(`words/${WORD}`, 'DELETE')).status).toBe(403);
@@ -66,17 +67,45 @@ describe('learning API boundary', () => {
             expect(call.url.searchParams.get('id')).toBe(`eq.${WORD}`);
         });
     });
-    it('validates browser example edits and preserves ownership', async () => {
+    it('edits only the given word fields, only for the signed-in owner', async () => {
         expect((await request(`words/${WORD}`, 'PATCH', { example: 'Hello' })).status).toBe(403);
-        expect((await request(`words/${WORD}`, 'PATCH', { user_id: WORD }, 'session-jwt')).status).toBe(400);
-        expect((await request(`words/${WORD}`, 'PATCH', {}, 'session-jwt')).status).toBe(400);
+        for (const body of [{ user_id: WORD }, { language: 'en' }, { date: '2026-01-01' }, {}, { word: ' ' }, { meaning: '' }, { word: 'x'.repeat(201) }, { category: 'slang' }, { etymology: 5 }]) {
+            expect((await request(`words/${WORD}`, 'PATCH', body, 'session-jwt')).status).toBe(400);
+        }
+        expect(edits()).toEqual([]);
         rows = [{ id: WORD, word: 'Haus', example: 'Das Haus.', user_id: USER }];
-        const response = await request(`words/${WORD}`, 'PATCH', { example: 'Das Haus.', example_cn: '这所房子。' }, 'session-jwt');
+        const body = { meaning: ' 房子 ', example: 'Das Haus.', example_cn: '', category: 'daily', etymology: '' };
+        const response = await request(`words/${WORD}`, 'PATCH', body, 'session-jwt');
         expect(response.status).toBe(200);
-        const update = calls.find(call => call.method === 'PATCH' && call.url.pathname.endsWith('/words'))!;
-        expect(update.url.searchParams.get('user_id')).toBe(`eq.${USER}`);
-        expect(update.body).toEqual({ example: 'Das Haus.', example_cn: '这所房子。' });
+        const [update] = edits();
+        expect(update.url.searchParams.get('user_id')).toBe(`eq.${USER}`); expect(update.url.searchParams.get('id')).toBe(`eq.${WORD}`);
+        expect(update.body).toEqual({ ...body, meaning: '房子' });
+        // 没改写法时不必查重
+        expect(calls.filter(call => call.url.pathname.endsWith('/words'))).toHaveLength(1);
         expect(JSON.stringify(await response.json())).not.toContain('user_id');
+    });
+    it('refuses a new spelling that belongs to another word, but allows look-alikes', async () => {
+        rows = [{ id: EVENT, language: 'de', word: ' HAUS ' }];
+        const taken = await request(`words/${WORD}`, 'PATCH', { word: 'Haus' }, 'session-jwt');
+        expect(taken.status).toBe(409); expect((await taken.json()).error.code).toBe('duplicate_word');
+        expect(edits()).toEqual([]);
+        const lookup = calls.at(-1)!.url.searchParams;
+        expect(lookup.get('user_id')).toBe(`eq.${USER}`); expect(lookup.get('language')).toBe('eq.de'); expect(lookup.get('id')).toBe(`neq.${WORD}`);
+        // % 和 _ 按普通字符查；* 无法转义，匹配到的近似词由逐字比较排除
+        rows = [{ id: EVENT, language: 'de', word: '100%aX' }];
+        expect((await request(`words/${WORD}`, 'PATCH', { word: '100%a*' }, 'session-jwt')).status).toBe(200);
+        expect(calls.filter(call => call.url.searchParams.get('word')).at(-1)!.url.searchParams.get('word')).toBe('ilike.100\\%a_');
+    });
+    it('edits sentences with the same rules', async () => {
+        expect((await request(`sentences/${WORD}`, 'PATCH', { sentence: 'Hallo.' })).status).toBe(403);
+        for (const body of [{}, { sentence: '' }, { language: 'en' }, { source_type: 'word' }, { keywords: [{ word: 'Haus' }] }, { grammar: [{ point: 'x', explanation: 'x', extra: 'y' }] }]) {
+            expect((await request(`sentences/${WORD}`, 'PATCH', body, 'session-jwt')).status).toBe(400);
+        }
+        rows = [{ id: WORD, sentence: 'Hallo Welt.' }];
+        const body = { sentence: 'Hallo Welt.', sentence_cn: '你好，世界。', source_words: ['Welt'], keywords: [{ word: 'die Welt', meaning: '世界', partOfSpeech: 'noun' }], grammar: [] };
+        expect((await request(`sentences/${WORD}`, 'PATCH', body, 'session-jwt')).status).toBe(200);
+        const [update] = edits();
+        expect(update.url.pathname).toContain('/saved_sentences'); expect(update.url.searchParams.get('user_id')).toBe(`eq.${USER}`); expect(update.body).toEqual(body);
     });
     it('preserves sentence analysis and original timestamp through the shared API', async () => {
         const body = { id: EVENT, sentence: 'Das Haus ist groß.', sentence_cn: '这房子很大。', language: 'de',

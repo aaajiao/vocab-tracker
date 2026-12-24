@@ -74,13 +74,13 @@ describe('联网删除与撤销', () => {
         await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
         expect(words.words.map(word => word.word).sort()).toEqual(['Baum', 'Haus']);
     });
-    it('撤销删除会一并放回云端拒绝过的例句修改', async () => {
+    it('撤销删除后，云端拒绝过的例句修改还在', async () => {
         const owner = crypto.randomUUID(), value = existingWord(); cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
         const respond = request.getMockImplementation()!;
         request.mockImplementation(async (path: string, options?: { method?: string }) => { if (options?.method === 'PATCH') throw new LearningApiError('invalid_input', '格式', 400); return respond(path, options); });
         await act(async () => { await words.updateWordExample(value.id, '新例句', '新翻译'); });
         const [rejected] = await getMaterialOperations(owner); expect(rejected.status).toBe('failed');
-        await act(async () => { await words.deleteWord(value.id); }); expect((await getMaterialOperations(owner)).map(op => op.action)).toEqual(['delete']);
+        await act(async () => { await words.deleteWord(value.id); }); expect(words.words).toEqual([]);
         await act(async () => { await words.restoreWord(value); });
         expect(words.words[0].example).toBe('新例句'); expect(await getMaterialOperations(owner)).toEqual([rejected]);
     });

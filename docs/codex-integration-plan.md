@@ -47,7 +47,8 @@ JSON 成功返回 `{ data, meta? }`；错误返回 `{ error: { code, message } }
 | GET /sentences | language, q, limit, offset | 收藏句 |
 | POST /sentences | id(UUID，重试保持一致), sentence, sentence_cn, language, scene, source_words, source_type?, keywords?, grammar?, created_at? | 保存完整收藏句；收据防止重复与删除后重放 |
 | DELETE /words/:id | 仅网页登录 | 幂等删除自己的词汇，重复删除仍成功 |
-| PATCH /words/:id | 仅网页登录，example?, example_cn? | 更新例句并返回词汇 |
+| PATCH /words/:id | 仅网页登录，word?, meaning?, example?, example_cn?, category?, etymology?（至少一项） | 只改给出的字段并返回词汇；改成已有的词返回 409 `duplicate_word` |
+| PATCH /sentences/:id | 仅网页登录，sentence?, sentence_cn?, source_words?, keywords?, grammar?（至少一项） | 只改给出的字段并返回收藏句 |
 | DELETE /sentences/:id | 仅网页登录 | 幂等删除自己的收藏句 |
 | GET /review | language, mode=due/ahead/all, timezone, limit, offset | `{word, state}` 列表，meta 附 counts |
 | GET /tokens | — | 令牌元数据列表（无摘要或明文） |

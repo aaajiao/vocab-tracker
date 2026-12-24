@@ -5,7 +5,7 @@ import App from './App';
 import type { ReviewSessionData, ReviewToday } from './hooks/useReview';
 import { STORAGE_KEYS } from './constants';
 
-const mocks = vi.hoisted(() => ({ today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
+const mocks = vi.hoisted(() => ({ today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), applyEdits: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
 const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, reviewRefresh: vi.fn(async () => {}), getFiltered: () => [], getGrouped: () => ({}) }));
 vi.mock('./supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user, loading: false, showPasswordUpdate: false, setShowPasswordUpdate: stable.noop, logout: stable.refresh }) }));
@@ -17,6 +17,7 @@ vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: () => ({ isOnline
 vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, totalTracked: 0, today: mocks.today, session: mocks.session, currentQuestion: mocks.session?.questions[0] ?? null, startSession: stable.noop, startExtraSession: stable.noop, endSession: stable.noop, gradeQuestion: stable.refresh, refreshFromServer: stable.reviewRefresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
 vi.mock('./components/PracticeHistoryPanel', () => ({ default: () => <p>练习记录</p> }));
 vi.mock('./components/SettingsPanel', () => ({ default: ({ setApiKey }: { setApiKey: (key: string) => void }) => <p>设置内容<button onClick={() => setApiKey('sk-new')}>更换密钥</button></p> }));
+vi.mock('./services/materialEdit', async (original) => ({ ...await original<typeof import('./services/materialEdit')>(), applyMaterialEdits: mocks.applyEdits }));
 vi.mock('./services/openai', async (original) => ({ ...await original<typeof import('./services/openai')>(), getAIContent: mocks.getAIContent, detectAndAnalyze: mocks.detectAndAnalyze, generateVocabularyExpansion: mocks.generateVocabularyExpansion }));
 
 function setValue(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -416,6 +417,34 @@ describe('App draft and save recovery', () => {
             expect(host.textContent).not.toContain('总计');
             await act(async () => button('全部0').click());
             expect(host.textContent).toContain('总计');
+        });
+
+        it('翻开答案后可以当场改错；没改成时编辑框留着，改成后回到同一题', async () => {
+            mocks.session = session; mocks.words = [];
+            await openReview();
+            const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+            await act(async () => button('看答案').click());
+            await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="编辑单词"]')!.click());
+            const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+            const meaning = Array.from(dialog()!.querySelectorAll('label')).find((item) => item.textContent === '释义')!;
+            await act(async () => setValue(document.getElementById(meaning.htmlFor) as HTMLTextAreaElement, '房屋'));
+            const save = () => act(async () => Array.from(dialog()!.querySelectorAll('button')).find((item) => item.textContent === '保存')!.click());
+            mocks.applyEdits.mockResolvedValueOnce({ status: 'rejected', message: '生词本里已经有这个词了', missed: 0 });
+            await save();
+            expect(dialog()!.textContent).toContain('生词本里已经有这个词了');
+            for (const [online, status, missed, type, text] of [[true, 'saved', 0, 'success', '已改好'], [true, 'saved', 1, 'info', '另有 1 处没能一起改'], [true, 'queued', 0, 'info', '稍后自动同步'], [false, 'queued', 2, 'info', '联网后同步；另有 2 处没能一起改']] as const) {
+                mocks.isOnline = online; mocks.applyEdits.mockResolvedValueOnce({ status, missed });
+                if (!dialog()) {
+                    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="编辑单词"]')!.click());
+                    const label = Array.from(dialog()!.querySelectorAll('label')).find((item) => item.textContent === '释义')!;
+                    await act(async () => setValue(document.getElementById(label.htmlFor) as HTMLTextAreaElement, '房屋'));
+                }
+                await act(async () => root.render(<App />)); await save();
+                expect(mocks.applyEdits).toHaveBeenLastCalledWith('user-a', [expect.objectContaining({ kind: 'word', body: { meaning: '房屋' } })], online);
+                expect(dialog()).toBeNull(); expect(mocks.showToast).toHaveBeenLastCalledWith(type, expect.stringContaining(text));
+            }
+            expect(host.textContent).toContain('房子');
+            now.mockRestore();
         });
 
         it('离线切回窗口也重读本机进度：另一个窗口可能刚答过', async () => {

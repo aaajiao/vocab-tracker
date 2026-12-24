@@ -22,7 +22,7 @@ interface FlatListItem {
 
 // Virtual Word List Component - uses window scroll for natural page scrolling
 function VirtualWordList({
-    groupedByDate, formatDate, deleteWord, speakWord, setSpeakingId,
+    groupedByDate, formatDate, deleteWord, editWord, speakWord, setSpeakingId,
     speakingId, apiKey, setCachedKeys, cachedKeys, getCategoryClass,
     getCategoryLabel, handleRegenerate, regeneratingId,
     saveSentence, deleteSentence, isSentenceSaved, getSavedSentenceId, savingId
@@ -157,6 +157,7 @@ function VirtualWordList({
                         >
                             <SwipeableCard
                                 onDelete={() => deleteWord(word.id)}
+                                onEdit={() => editWord(word)}
                                 className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-4 hover:border-blue-300 dark:hover:border-blue-700 transition-all group shadow-sm"
                             >
                                 <div className="flex flex-wrap items-center gap-2 mb-1">

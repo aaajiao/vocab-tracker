@@ -10,6 +10,7 @@ import { getReviewEvents } from '../services/reviewEventQueue';
 import { addPendingWord, setCachedWords, getAllCachedWords, markWordDeleted } from '../services/wordsCache';
 import { addPendingSentence, setCachedSentences, markSentenceDeleted } from '../services/sentencesCache';
 import { claimMaterial, getMaterialOperations } from '../services/materialStore';
+import { applyMaterialEdits, planSentenceEdit, planWordEdit, sentenceDraft, wordDraft } from '../services/materialEdit';
 import { syncMaterialOperations } from '../services/materialQueue';
 import { LearningApiError } from '../services/learningApi';
 const request = vi.hoisted(() => vi.fn());
@@ -84,6 +85,22 @@ describe('词句 hook 的账号与持久化边界', () => {
         const owner = crypto.randomUUID(); await render(owner, false);
         await act(async () => { expect(await Promise.all([words.addWord(newWord), words.addWord(newWord), sentences.saveSentence(input), sentences.saveSentence(input)])).toEqual([true, true, true, true]); });
         expect(await getMaterialOperations(owner)).toHaveLength(2); expect(request).not.toHaveBeenCalled();
+    });
+    it('还没上传的词句改成别的内容后，可以再存一份原来的；改后的内容不会重复', async () => {
+        const owner = crypto.randomUUID(); await render(owner, false);
+        await act(async () => { await words.addWord(newWord); await sentences.saveSentence(input); });
+        const [word] = words.words, [sentence] = sentences.savedSentences;
+        await act(async () => { await applyMaterialEdits(owner, planWordEdit(word, { ...wordDraft(word), word: 'Hause' }, [], []), false); await applyMaterialEdits(owner, planSentenceEdit(sentence, { ...sentenceDraft(sentence), sentence: 'Ich suche ein Zimmer.' }, []), false); });
+        await settle(() => words.words[0].word === 'Hause' && sentences.savedSentences[0].sentence === 'Ich suche ein Zimmer.');
+        await act(async () => { await words.addWord({ ...newWord, word: 'Hause' }); }); expect(words.words).toHaveLength(1);
+        await act(async () => { await words.addWord(newWord); await sentences.saveSentence(input); });
+        expect(words.words.map(item => item.word).sort()).toEqual(['Haus', 'Hause']); expect(sentences.savedSentences.map(item => item.sentence).sort()).toEqual(['Ich suche ein Haus.', 'Ich suche ein Zimmer.']);
+    });
+    it('AI 写例句期间自己改过这个词，以自己改的为准', async () => {
+        const owner = crypto.randomUUID(), word = existingWord(); await setCachedWords([word], owner); await render(owner, false);
+        await act(async () => { await applyMaterialEdits(owner, planWordEdit(word, { ...wordDraft(word), example: 'Mein Haus.' }, [], []), false); }); await settle(() => words.words[0].example === 'Mein Haus.');
+        let ok = true; await act(async () => { ok = await words.updateWordExample(word.id, 'KI-Satz.', '', word); }); expect(ok).toBe(false); expect(words.words[0].example).toBe('Mein Haus.');
+        await act(async () => { ok = await words.updateWordExample(word.id, 'KI-Satz.', '', words.words[0]); }); expect(ok).toBe(true); expect(words.words[0].example).toBe('KI-Satz.');
     });
     it('批量部分失败保留每条请求；重试跳过已确认词且不会重复插入', async () => {
         const owner = crypto.randomUUID(); await render(owner); let fail = true;

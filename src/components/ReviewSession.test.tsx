@@ -19,7 +19,7 @@ const idle: ReviewToday = { mode: 'steady', practice: 0, triage: 0, repeats: 0, 
 describe('复习页面', () => {
     let host: HTMLDivElement;
     let root: Root;
-    const grade = vi.fn(), start = vi.fn(), extra = vi.fn(), end = vi.fn();
+    const edit = vi.fn(), grade = vi.fn(), start = vi.fn(), extra = vi.fn(), end = vi.fn();
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
@@ -38,12 +38,12 @@ describe('复习页面', () => {
     function Harness({ questions, saved = async () => true }: { questions: ReviewQuestion[]; saved?: () => Promise<boolean> }) {
         const [index, setIndex] = useState(0);
         return <ReviewSession loading={false} totalTracked={2} today={idle} session={{ id: 1, day: '2027-03-10', extra: false, questions, index }} currentQuestion={questions[index] ?? null}
-            startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async (id, value) => { grade(id, value); const ok = await saved(); if (ok) setIndex((old) => old + 1); return ok; }}
+            startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async (id, value) => { grade(id, value); const ok = await saved(); if (ok) setIndex((old) => old + 1); return ok; }} onEdit={edit}
             speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => '日常'} />;
     }
     const session = async (...questions: ReviewQuestion[]) => { await act(async () => root.render(<Harness questions={questions} />)); };
     const page = async (today: Partial<ReviewToday>, totalTracked = 5) => { await act(async () => root.render(<ReviewSession loading={false} totalTracked={totalTracked} today={{ ...idle, ...today }} session={null} currentQuestion={null}
-        startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async () => true} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />)); };
+        startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async () => true} onEdit={edit} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />)); };
 
     describe('先作答再看答案', () => {
         it.each([
@@ -62,6 +62,13 @@ describe('复习页面', () => {
             expect(labels().slice(-grades.length).map((text) => text?.replace(/^\P{L}+/u, ''))).toEqual(grades);
             expect(labels()).not.toContain('看答案');
             expect(host.textContent).toContain(kind === 'sentence' ? 'Ich komme gleich.' : '房子');
+        });
+
+        it.each([['cloze', '编辑单词'], ['sentence', '编辑句子']] as const)('%s：编辑框里有答案，翻开后才能打开', async (kind, label) => {
+            await session(ask(kind));
+            expect(labels()).not.toContain(label);
+            await wait(); await click('看答案'); await click(label);
+            expect(edit).toHaveBeenCalledWith(expect.objectContaining({ kind }));
         });
 
         it('填空和整句的题面不能朗读，读出来就是答案', async () => {

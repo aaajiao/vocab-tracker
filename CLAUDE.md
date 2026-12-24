@@ -49,6 +49,7 @@ AI-powered vocabulary learning PWA for Chinese speakers. Users enter English/Ger
 - `tts.ts` — TTS fallback: session cache → IndexedDB → Realtime generation (one retry for temporary failures) → browser SpeechSynthesis. Cancels superseded generation and playback. `realtimeSpeech.ts` obtains an ephemeral credential through `/api/openai/v1/realtime/client_secrets`, then connects directly to OpenAI over WebSocket using `gpt-realtime-2.1-mini`, voice `marin`, speed `0.9`. Text-only input, no microphone access; completed 24 kHz mono PCM becomes a cached WAV Blob. Keep the 25-second generation deadline, cancellation cleanup, and partial-output rejection. Existing audio cache keys remain valid.
 - `wordsCache.ts` / `sentencesCache.ts` — Compatibility helpers over the account-owned material store.
 - `materialStore.ts` / `materialQueue.ts` — Durable UUID-based requests, canonical records, receipts, aliases and per-owner synchronization. Preserve unowned legacy data as a recovery backup; never automatically upload it under the current account.
+- `materialEdit.ts` — Editing saved words and sentences. `planWordEdit`/`planSentenceEdit` diff the draft against the content shown when the dialog opened (send only changed fields) and list other records that hold the same example sentence; `applyMaterialEdits` checks duplicates, saves the main record first, then the others. The record id never changes, so SRS progress stays.
 - `srs.ts` — Scheduling maths (SM-2 variant), mirrored by the SQL function `learning_record_event`; change both or neither. Sentences use the TypeScript version on the server too (`server/sentenceReview.ts`).
 - `dailyPlan.ts` — Pure selection rules for the daily portion: `DAILY_SIZE` questions, or a triage mode (3 practice questions plus 30 never-reviewed old words) while the pre-2027 backlog lasts. It never exposes the total overdue count; keep it that way. Items that share a source sentence appear at most once a day, because one answer reveals the others. `cloze.ts` finds the target word inside its example.
 - `audioCache.ts` — IndexedDB for TTS audio blobs. Key format: `{language}_{text}`.
@@ -58,6 +59,7 @@ AI-powered vocabulary learning PWA for Chinese speakers. Users enter English/Ger
 - `VirtualWordList` — Window-based virtual scrolling via @tanstack/react-virtual. Critical for performance with large word lists.
 - `ReviewSession` / `ReviewCard` — Start, question and done screens. Grading buttons do not exist until the answer is revealed. App hides everything else while a session runs.
 - `SwipeableCard` / `SwipeableSentenceCard` — Touch swipe-to-delete (mobile) + hover delete button (desktop). Threshold: -60px.
+- `EditDialog` — Drawer for editing a saved word or sentence, opened from the list cards or from a revealed review question. Its AI button only fills the form and never replaces an existing example.
 - `SettingsDialog` / `SettingsPanel` — Accessible settings drawer, Codex connection, optional webpage AI, synchronization recovery and cache management.
 - `Icons` — SVG icon collection. Speaker icon is state-aware (playing/cached indicators).
 
