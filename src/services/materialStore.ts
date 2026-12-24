@@ -156,16 +156,18 @@ export async function acknowledgeMaterial(op: MaterialOperation, value?: Materia
     const operations = tx.objectStore('operations'); const records = tx.objectStore('records');
     const current = await request<MaterialOperation | undefined>(operations.index('identity').get([op.user_id, op.id]));
     if (!current) { await done; return; }
-    if (op.action !== 'add') {
-        // 更早、被云端拒绝的修改不再盖住刚确认的内容。拒绝的原因多半就在刚改掉的字段里，剩下的字段再发一次。
-        const entries = await request<MaterialOperation[]>(operations.index('owner').getAll(op.user_id)); const removed = new Set<string>();
-        for (const earlier of entries) {
-            if (earlier.kind !== op.kind || earlier.record_id !== op.record_id || earlier.action !== 'update' || earlier.status !== 'failed' || earlier.sequence! >= current.sequence!) continue;
-            const rest = Object.entries(earlier.body).filter(([field]) => op.action !== 'delete' && !(field in op.body));
-            if (!rest.length) { operations.delete(earlier.sequence!); removed.add(earlier.id); }
-            else if (rest.length < Object.keys(earlier.body).length) operations.put({ ...earlier, body: Object.fromEntries(rest), status: 'pending', error: undefined });
+    // 刚确认的字段以这次为准：同一条记录更早的修改（被拒绝的，或还在等主要一处的）去掉重叠的字段，删除确认后整条作废。
+    // 被拒绝的原因多半就在刚改掉的字段里，所以剩下的字段再发一次。
+    const removed = new Set<string>();
+    for (const item of await request<MaterialOperation[]>(operations.index('owner').getAll(op.user_id))) {
+        let next = item;
+        if (op.action !== 'add' && item.action === 'update' && item.kind === op.kind && item.record_id === op.record_id && item.sequence! < current.sequence!) {
+            const rest = Object.entries(item.body).filter(([field]) => op.action !== 'delete' && !(field in op.body));
+            if (!rest.length) { operations.delete(item.sequence!); removed.add(item.id); continue; }
+            if (rest.length < Object.keys(item.body).length) next = { ...item, body: Object.fromEntries(rest), status: 'pending', error: undefined };
         }
-        for (const later of entries) if (later.sequence !== current.sequence && later.depends_on && removed.has(later.depends_on)) operations.put({ ...later, depends_on: undefined });
+        if (next.depends_on && removed.has(next.depends_on)) next = { ...next, depends_on: undefined };
+        if (next !== item) operations.put(next);
     }
     if (op.action === 'delete') records.delete(key(op.user_id, op.kind, op.record_id));
     else if (value) {

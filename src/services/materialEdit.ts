@@ -63,22 +63,13 @@ export function isCorrection(from: string, to: string): boolean {
     const kept = after.filter(token => { const index = rest.indexOf(token); if (index < 0) return false; rest.splice(index, 1); return true; }).length;
     return kept * 2 >= Math.max(before.length, after.length);
 }
-/** 新旧写法只差一点，算改正拼写，而不是换成另一个词。冠词、大小写、变音符号和 ß/ss 的差别不计。 */
-function isRespelling(from: string, to: string): boolean {
-    const fold = (text: string) => tidy(text).toLowerCase().replace(/^(der|die|das) /, '').replaceAll('ß', 'ss').normalize('NFD').replace(/\p{M}/gu, '');
-    const a = fold(from), b = fold(to);
-    let distances = Array.from({ length: b.length + 1 }, (_, index) => index);
-    for (let i = 0; i < a.length; i++) {
-        const next = [i + 1];
-        for (let j = 0; j < b.length; j++) next.push(Math.min(distances[j + 1] + 1, next[j] + 1, distances[j] + (a[i] === b[j] ? 0 : 1)));
-        distances = next;
-    }
-    return distances[b.length] * 3 <= Math.max(a.length, b.length);
-}
 /** 第一项是正在改的词，其余是别处出现的同样内容：同一句例句，以及收藏的句子里记着的旧写法。没有改动时返回空数组。 */
 export function planWordEdit(word: Word, draft: WordDraft, words: Word[], sentences: SavedSentence[]): MaterialEdit[] {
     const body = wordBody(word, draft);
     if (isEmpty(body)) return [];
+    // 打开之后例句被换过（AI 刚写好，或别处改了）：原文和译文一起发，免得旧例句配上新译文。
+    const current = words.find(item => item.id === word.id);
+    if (current && changed(current.example, word.example) && ('example' in body || 'example_cn' in body)) Object.assign(body, { example: tidy(draft.example), example_cn: tidy(draft.exampleCn) });
     const edits: MaterialEdit[] = [{ kind: 'word', record: word, body }];
     const text = { from: word.example, to: draft.example }, cn = { from: word.exampleCn, to: draft.exampleCn };
     for (const other of words) {
@@ -87,13 +78,14 @@ export function planWordEdit(word: Word, draft: WordDraft, words: Word[], senten
         const change = { ...(next.text ? { example: next.text } : {}), ...(next.cn ? { example_cn: next.cn } : {}) };
         if (!isEmpty(change)) edits.push({ kind: 'word', record: other, body: change });
     }
-    const spelling = tidy(draft.word), renamed = Boolean(body.word), respelled = renamed && isRespelling(word.word, spelling);
+    const spelling = tidy(draft.word), renamed = Boolean(body.word);
+    const bare = (value: string) => word.language === 'de' ? tidy(value).toLowerCase().replace(/^(der|die|das) /, '') : tidy(value).toLowerCase();
     for (const sentence of sentences) {
         if (sentence.language !== word.language) continue;
         const next = followText(text, cn, { text: sentence.sentence, cn: sentence.sentence_cn });
-        // 收藏的句子里记着的旧写法跟着改。句子里写的就是旧写法，或者换成了另一个词时，那是句子自己的词，留着。
+        // 句子里写的是新写法，或者只差大小写和冠词时，记着的旧写法跟着改；其余情况那是句子自己的词，留着。
         const has = (value: string) => findTargets(next.text || sentence.sentence, value, sentence.language).length > 0;
-        const follows = renamed && (has(spelling) || (respelled && !has(word.word)));
+        const follows = renamed && (bare(spelling) === bare(word.word) || (has(spelling) && !has(word.word)));
         const isOld = (value: string) => follows && value !== spelling && sameSpelling(value, word.word);
         const keywords = sentence.keywords || [], sourceWords = sentence.source_words || [];
         const change = {

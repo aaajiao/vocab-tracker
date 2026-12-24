@@ -41,13 +41,18 @@ describe('算出要改的地方', () => {
             { kind: 'sentence', record: saved, body: { sentence: 'Die Wand hat einen Riss.', sentence_cn: '墙上有一条裂缝。' } },
         ]);
     });
+    it('打开之后例句被换过时，原文和译文一起发，不会错配', () => {
+        const value = word(), live = { ...value, example: 'KI-Satz.', exampleCn: 'AI 译文' };
+        expect(editWord(value, { example: 'Die Wand hat einen Riss.' }, [live])[0].body).toEqual({ example: 'Die Wand hat einen Riss.', example_cn: '墙上有条缝。' });
+        expect(editWord(value, { meaning: '裂口' }, [live])[0].body).toEqual({ meaning: '裂口' });
+    });
     it('清空例句或本来就没有例句时，不动别处', () => {
         const value = word(), empty = word({ example: '', exampleCn: '' });
         expect(editWord(value, { example: '', exampleCn: '' }, [value, word()], [sentence()])).toHaveLength(1);
         expect(editWord(empty, { example: 'Neu.' }, [empty, word({ example: '', exampleCn: '' })])).toHaveLength(1);
     });
     it('改了写法，收藏的句子里记着的旧写法也跟着改', () => {
-        const value = word(), saved = sentence({ sentence: 'Hallo.', source_words: ['riß', 'Wand'], keywords: [{ word: 'Riß', meaning: '裂缝', partOfSpeech: 'noun' }, { word: 'Wand', meaning: '墙' }] });
+        const value = word(), saved = sentence({ sentence: 'Hier ist ein Riss in der Wand.', source_words: ['riß', 'Wand'], keywords: [{ word: 'Riß', meaning: '裂缝', partOfSpeech: 'noun' }, { word: 'Wand', meaning: '墙' }] });
         expect(editWord(value, { word: 'der Riss' }, [value], [saved])[1].body).toEqual({ source_words: ['der Riss', 'Wand'], keywords: [{ word: 'der Riss', meaning: '裂缝', partOfSpeech: 'noun' }, { word: 'Wand', meaning: '墙' }] });
         expect(editWord(value, { meaning: '裂口' }, [value], [saved])).toHaveLength(1);
         // 已经是新写法的不再改一遍
@@ -58,6 +63,10 @@ describe('算出要改的地方', () => {
         expect(editWord(band, { word: 'Wirbelsäule' }, [band], [saved])).toHaveLength(1);
         expect(editWord(band, { word: 'Bank' }, [band], [saved])).toHaveLength(1);
         expect(editWord(word({ word: 'Haus' }), { word: 'Wirbelsäule' }, [], [sentence({ sentence: 'Viele Häuser.', keywords: [{ word: 'Haus', meaning: '房子' }] })])).toHaveLength(1);
+        // 词形变化、两种写法都在句子里，分不清时也不动；只差大小写和冠词时跟着改
+        expect(editWord(word({ word: 'drucken' }), { word: 'drücken' }, [], [sentence({ sentence: 'Er druckt den Vertrag aus.', source_words: ['drucken'] })])).toHaveLength(1);
+        expect(editWord(word({ word: 'schon' }), { word: 'schön' }, [], [sentence({ sentence: 'Das ist schon schön.', source_words: ['schon'] })])).toHaveLength(1);
+        expect(editWord(word({ word: 'haus' }), { word: 'das Haus' }, [], [sentence({ sentence: 'Viele Häuser.', source_words: ['haus'] })])[1].body).toEqual({ source_words: ['das Haus'] });
         // 例句连同这个词一起换了，收藏的那句跟着换
         expect(editWord(band, { word: 'Musikgruppe', example: 'Die Musikgruppe spielt laut.' }, [band], [saved])[1].body).toEqual({ sentence: 'Die Musikgruppe spielt laut.', source_words: ['Musikgruppe'], keywords: [{ word: 'Musikgruppe', meaning: '乐队' }] });
     });
@@ -192,6 +201,28 @@ describe('保存修改', () => {
         expect(await applyMaterialEdits(owner, editWord(shown, { word: 'der Riss' }), true)).toEqual({ status: 'saved', missed: 0 });
         for (const id of [value.id, other.id]) expect(cloud.get(id)!.example).toBe('Die Wand hat einen Riss.');
         expect(cloud.get(value.id)!.word).toBe('der Riss'); expect(cloud.get(saved.id)!.sentence).toBe('Die Wand hat einen Riss.'); expect(await getMaterialOperations(owner)).toEqual([]);
+    });
+    it('连着两次修改都被拒绝后，再改成功或删除成功，旧的不会回来', async () => {
+        const value = word(), other = word({ word: 'Wand' }); await seed([value, other]); const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (path: string, options: { method: string; body?: Record<string, unknown> }) => { if (options.method === 'PATCH') throw new LearningApiError('duplicate_word', '已有', 409); return respond(path, options); });
+        const show = async (id: string) => (await getAllCachedWords(owner)).find(item => item.id === id)!;
+        for (const item of [value, other]) { await applyMaterialEdits(owner, editWord(item, { word: `${item.word}1` }), false); await applyMaterialEdits(owner, editWord(await show(item.id), { word: `${item.word}2`, meaning: '裂口' }), false); }
+        await syncMaterialOperations(owner); expect((await getMaterialOperations(owner)).filter(op => op.status === 'failed')).toHaveLength(4);
+        request.mockImplementation(respond);
+        expect((await applyMaterialEdits(owner, editWord(await show(value.id), { word: 'der Riss' }), true)).status).toBe('saved');
+        await markWordDeleted(other.id, owner); await syncMaterialOperations(owner);
+        expect(await getMaterialOperations(owner)).toEqual([]); expect(await getAllCachedWords(owner)).toEqual([{ ...value, word: 'der Riss', meaning: '裂口' }]); expect(cloud.get(value.id)).toMatchObject({ word: 'der Riss', meaning: '裂口' });
+    });
+    it('主要的一处被拒绝期间，跟着改的词之后的修改和删除照常发送', async () => {
+        const value = word(), other = word({ word: 'Wand' }), third = word({ word: 'haben' }); await seed([value, other, third]); const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (path: string, options: { method: string; body?: Record<string, unknown> }) => { if (options.body?.word) throw new LearningApiError('duplicate_word', '已有', 409); return respond(path, options); });
+        await applyMaterialEdits(owner, editWord(value, { word: 'Riss', example: 'Die Wand hat einen Riss.' }, [value, other, third]), false); await syncMaterialOperations(owner);
+        const shown = (await getAllCachedWords(owner)).find(item => item.id === other.id)!;
+        expect((await applyMaterialEdits(owner, editWord(shown, { meaning: '墙壁', example: 'Mein eigener Satz.' }), true)).status).toBe('saved');
+        await markWordDeleted(third.id, owner); await syncMaterialOperations(owner);
+        expect(cloud.get(other.id)).toMatchObject({ meaning: '墙壁', example: 'Mein eigener Satz.' }); expect(sent().filter(([method]) => method === 'DELETE')).toHaveLength(1);
+        request.mockImplementation(respond); await retryFailedMaterialOperations(owner); await syncMaterialOperations(owner);
+        expect(cloud.get(other.id)!.example).toBe('Mein eigener Satz.'); expect((await getAllCachedWords(owner)).map(item => item.word).sort()).toEqual(['Riss', 'Wand']); expect(await getMaterialOperations(owner)).toEqual([]);
     });
     it('服务器没有回应时只等一次，别处不再各等一遍', async () => {
         const value = word(), others = ['a', 'b', 'c'].map(name => word({ word: name })); await seed([value, ...others]);

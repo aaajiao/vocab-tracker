@@ -33,8 +33,10 @@ async function process(owner: string): Promise<MaterialSyncResult> {
     for (let count = 0; count < 1000; count++) {
         const entries = await getMaterialOperations(owner);
         // 修改只带改过的字段，被拒绝的一次不挡住同一条内容之后的修改和删除；新增或删除没有结果时，后面的都要等。
-        const rejected = new Set(entries.filter(op => op.status === 'failed' && op.action === 'update').map(op => op.id));
+        // 跟着一处没存上的内容一起改的地方也一样：它自己先等着，不挡住后面的。
         const blocked = new Set(entries.filter(op => op.status === 'failed' && op.action !== 'update').map(op => `${op.kind}:${op.record_id}`));
+        const rejected = new Set(entries.filter(op => op.status === 'failed' && op.action === 'update').map(op => op.id));
+        for (const op of entries) if (op.part_of && entries.some(main => main.id === op.part_of && (rejected.has(main.id) || blocked.has(`${main.kind}:${main.record_id}`)))) rejected.add(op.id);
         const waits = (id?: string) => entries.some(prior => prior.id === id);
         const next = entries.find(op => op.status === 'pending' && !isHeld(op) && !stalled.has(op.id) && !blocked.has(`${op.kind}:${op.record_id}`)
             && !waits(op.part_of) && (!waits(op.depends_on) || rejected.has(op.depends_on!)));
