@@ -170,6 +170,9 @@ describe('复习页面', () => {
             await session(ask('gap')); await wait();
             await enter({ isComposing: true });
             expect(labels()).toContain('看答案');
+            // Safari 先结束选词，再发一个 keyCode 为 229 的回车
+            await enter({ keyCode: 229 });
+            expect(labels()).toContain('看答案');
             await enter();
             expect(labels()).not.toContain('看答案');
         });
@@ -178,6 +181,8 @@ describe('复习页面', () => {
             await session(ask('gap'));
             await wait(); await click('看答案'); await click('这句不对，别再出现');
             expect(reject).toHaveBeenCalledExactlyOnceWith('fresh-a');
+            expect(stop).toHaveBeenCalledOnce();
+            expect(document.activeElement).toBe(host.querySelector('[tabindex="-1"]'));
             expect(host.textContent).not.toContain(fresh.sentence);
             expect(host.textContent).toContain('这句以后不会再出现');
             expect(host.textContent).toContain('Das Haus neben dem Haus ist groß.');

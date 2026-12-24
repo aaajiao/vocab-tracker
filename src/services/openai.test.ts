@@ -369,7 +369,7 @@ describe('callOpenAI error dispatch (via getAIContent onError)', () => {
         expect(onError).toHaveBeenCalledWith('AI 服务暂时不可用，请稍后再试');
     });
 
-    it('reports the generic message when the model content is not valid JSON', async () => {
+    it('reports incomplete content when the model content is not valid JSON', async () => {
         fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
             new Response(JSON.stringify({ choices: [{ message: { content: 'not json at all' } }] }), {
                 status: 200, headers: { 'Content-Type': 'application/json' }
@@ -380,7 +380,7 @@ describe('callOpenAI error dispatch (via getAIContent onError)', () => {
         const result = await getAIContent('hello', 'en', 'sk-test', onError);
 
         expect(result).toBeNull();
-        expect(onError).toHaveBeenCalledWith('AI 服务暂时不可用，请稍后再试');
+        expect(onError).toHaveBeenCalledWith('AI 返回的内容不完整，请重试');
     });
 
     it('does not invoke onError on a successful call', async () => {

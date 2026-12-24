@@ -31,18 +31,24 @@ export function findTargets(example: string, word: string, language: 'en' | 'de'
     return Array.from(example.matchAll(wholeWord(core)), (match) => ({ start: match.index, end: match.index + match[0].length }));
 }
 
-/** 按顺序找出每一段在句子里的位置，有一段找不到就返回空数组。紧挨着的几段并成一处，「pass auf dich auf」不会挖成四个空。 */
-export function locateParts(sentence: string, parts: string[]): Span[] {
+/** 后面是标点、句末或并列连词：可分前缀就站在这样的位置。 */
+const CLAUSE_END = /^(?:\s*$|\s*[^\p{L}\p{N}\s]|\s+(?:und|oder|aber|sondern|denn)(?!\p{L}))/iu;
+
+/**
+ * 按顺序找出每一段在句子里的位置，有一段找不到就返回空数组。紧挨着的几段并成一处，「pass auf dich auf」不会挖成四个空。
+ * word 是单词本身：aufpassen 的 auf 是可分前缀，「Pass auf die Stufe auf」里要找的是句末那个，不是介词。
+ */
+export function locateParts(sentence: string, parts: string[], word = ''): Span[] {
     const spans: Span[] = [];
     let from = 0;
-    for (const part of parts) {
-        const pattern = wholeWord(part);
-        pattern.lastIndex = from;
-        const match = part ? pattern.exec(sentence) : null;
-        if (!match) return [];
-        const start = match.index, last = spans[spans.length - 1];
-        from = start + match[0].length;
-        if (last && !sentence.slice(last.end, start).trim()) last.end = from; else spans.push({ start, end: from });
+    for (const [index, part] of parts.entries()) {
+        const found = part ? Array.from(sentence.matchAll(wholeWord(part)), (match) => ({ start: match.index, end: match.index + match[0].length })).filter(({ start }) => start >= from) : [];
+        const prefix = index > 0 && word.split(/\s+/).some((piece) => piece.length > part.length + 2 && piece.toLowerCase().startsWith(part.toLowerCase()));
+        const place = (prefix && found.find(({ end }) => CLAUSE_END.test(sentence.slice(end)))) || found[0];
+        if (!place) return [];
+        from = place.end;
+        const last = spans[spans.length - 1];
+        if (last && !sentence.slice(last.end, place.start).trim()) last.end = from; else spans.push(place);
     }
     return spans;
 }

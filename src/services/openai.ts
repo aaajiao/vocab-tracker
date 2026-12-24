@@ -147,7 +147,8 @@ function readExpansion(item: Fields): ExpansionNewWord | null {
 // 统一的错误提示文案（简体中文），供 onError 回调分发到 UI
 const AI_GENERIC_ERROR = 'AI 服务暂时不可用，请稍后再试';
 const AI_TIMEOUT_ERROR = 'AI 响应超时，请重试';
-const AI_CONTENT_ERROR = 'AI 返回的内容不完整，请重试';
+/** 服务正常，只是这次给的内容不能用；换一个词可以接着请求。 */
+export const AI_CONTENT_ERROR = 'AI 返回的内容不完整，请重试';
 
 function isTimeout(error: unknown): boolean {
     return (error as { name?: string } | null)?.name === 'TimeoutError';
@@ -208,13 +209,14 @@ async function callOpenAI<T>(
 
         if (data.choices?.[0]?.message?.content) {
             const parsed = parseJSONResponse<unknown>(data.choices[0].message.content);
-            if (parsed === null) { onError?.(AI_GENERIC_ERROR); return null; }
+            if (parsed === null) { onError?.(AI_CONTENT_ERROR); return null; }
             const result = read(fields(parsed));
             if (result === null) onError?.(AI_CONTENT_ERROR);
             return result;
         }
 
-        onError?.(AI_GENERIC_ERROR);
+        // 模型拒绝回答，或字数用完了还没写出内容
+        onError?.(AI_CONTENT_ERROR);
         return null;
     } catch (e) {
         onError?.(isTimeout(e) ? AI_TIMEOUT_ERROR : AI_GENERIC_ERROR);

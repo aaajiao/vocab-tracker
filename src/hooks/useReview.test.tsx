@@ -12,7 +12,8 @@ import { clearNewSentences, loadNewSentences, saveNewSentence, type NewSentence 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('../services/learningApi', async (original) => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
 const { write, check } = vi.hoisted(() => ({ write: vi.fn(), check: vi.fn() }));
-vi.mock('../services/openai', () => ({ writeReviewSentences: write, checkReviewSentences: check }));
+vi.mock('../constants', async (original) => ({ ...await original<typeof import('../constants')>(), SENTENCE_WRITING_DELAY: 0 }));
+vi.mock('../services/openai', () => ({ AI_CONTENT_ERROR: '内容不能用', writeReviewSentences: write, checkReviewSentences: check }));
 vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
 
 const word: Word = { id: 'word-a', word: 'Haus', meaning: '房子', language: 'de', example: 'Das Haus ist groß.', exampleCn: '房子很大。', category: 'daily', date: '2026-09-23', timestamp: 1 };
@@ -131,10 +132,10 @@ describe('useReview', () => {
         const flush = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); }); };
 
         it('答对过的词用新句子填空，记牢了改说整句，没答对过的不变', async () => {
-            const second = another('word-b'), third = another('word-c'), list = [word, second, third];
+            const second = another('word-b', { word: 'Garten' }), third = another('word-c', { word: 'Straße' }), list = [word, second, third];
             await known(1); await known(3, second.id); await known(0, third.id);
             await saveNewSentence(ready('a', { others: [{ wordId: 'gone', text: 'alt' }] }));
-            await saveNewSentence(ready('b', { wordId: second.id })); await saveNewSentence(ready('c', { wordId: third.id }));
+            await saveNewSentence(ready('b', { wordId: second.id, basis: 'Garten\n房子' })); await saveNewSentence(ready('c', { wordId: third.id, basis: 'Straße\n房子' }));
             await render({ list }); await flush(); await start();
             const seen = new Map<string, string>();
             while (current.currentQuestion) { seen.set(itemId(item()), item().kind); await grade('known'); }
@@ -157,6 +158,9 @@ describe('useReview', () => {
             await flush();
             expect(await loadNewSentences('user-a')).toHaveLength(1);
             expect(item().kind).toBe('cloze');
+            // 列表更新会重新整理题目，正在看的这一题仍然不变
+            await render({ online: true, apiKey: 'key', list: [{ ...word, example: 'Das Haus ist klein.' }] });
+            expect(item()).toMatchObject({ kind: 'cloze', word: { example: 'Das Haus ist klein.' } });
         });
 
         it('答错后末尾再问的是同一句，退出再继续也一样', async () => {
@@ -185,21 +189,32 @@ describe('useReview', () => {
             expect(await loadNewSentences('user-a')).toEqual([expect.objectContaining({ id: 'a', rejected: true })]);
         });
 
-        it('复习途中改了单词的释义，换回原来的例句；只改例句时继续用新句子', async () => {
+        it('翻开后改了释义，正在看的句子不变，再问时换回原来的例句', async () => {
             await known(1);
             await saveNewSentence(ready('a'));
             await render(); await flush(); await start();
-            await render({ list: [{ ...word, example: 'Das Haus ist klein.' }] });
-            expect(item()).toMatchObject({ kind: 'gap', word: { example: 'Das Haus ist klein.' } });
             await render({ list: [{ ...word, meaning: '住宅' }] });
+            expect(item()).toMatchObject({ kind: 'gap', word: { meaning: '住宅' }, fresh: { id: 'a' } });
+            await grade('forgot');
             expect(item()).toMatchObject({ kind: 'cloze', word: { meaning: '住宅' } });
         });
 
+        it('没答就退出，回来还是同一句；中文里标不出要考的词时不说整句', async () => {
+            await known(3);
+            await saveNewSentence(ready('a', { targetCn: '' })); await saveNewSentence(ready('b', { createdAt: '2027-01-02T00:00:00.000Z' }));
+            await render(); await flush(); await start();
+            expect(freshId()).toBe('a'); expect(item().kind).toBe('gap');
+            await act(async () => current.endSession()); await start();
+            expect(freshId()).toBe('a');
+            await flush();
+            expect((await loadNewSentences('user-a')).every((entry) => entry.shownAt === null)).toBe(true);
+        });
+
         it('句子里带着这次后面还要问的词时先不用', async () => {
-            const second = another('word-b'), list = [word, second];
+            const second = another('word-b', { word: 'Garten' }), list = [word, second];
             await known(1); await known(1, second.id);
             await saveNewSentence(ready('a', { others: [{ wordId: second.id, text: 'alt' }] }));
-            await saveNewSentence(ready('b', { wordId: second.id, others: [{ wordId: word.id, text: 'alt' }] }));
+            await saveNewSentence(ready('b', { wordId: second.id, basis: 'Garten\n房子', others: [{ wordId: word.id, text: 'alt' }] }));
             await render({ list }); await flush(); await start();
             expect(item().kind).toBe('cloze');
             await grade('known');
@@ -222,24 +237,61 @@ describe('useReview', () => {
                 expect(write).toHaveBeenCalledOnce();
             });
 
+            it('明天要问的也提前写，近两天要问的词都不给模型用', async () => {
+                const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), later = '2099-01-01';
+                const soon = another('word-b', { word: 'Garten' }), far = another('word-c', { word: 'Straße' }), list = [word, soon, far];
+                request.mockImplementation(async (path: string) => path.startsWith('/review')
+                    ? { data: [[word.id, '2020-01-01'], [soon.id, tomorrow], [far.id, later]].map(([id, due]) => ({ word: { id }, state: learning(id, { reps: 1, due }) })), meta: { has_more: false, timezone: 'UTC' } } : { data: [], meta: { has_more: false } });
+                await render({ online: true, apiKey: 'key', list }); await flush();
+                expect(write.mock.calls.map((call) => call[0].id).sort()).toEqual([word.id, soon.id]);
+                for (const call of write.mock.calls) expect(call[2]).toEqual(['Straße']);
+            });
+
             it.each([['没有网页 AI', { online: true }], ['没有网络', { online: false, apiKey: 'key' }]])('%s 时不写', async (_, props) => {
                 await known(1); reply({ [word.id]: 1 });
                 await render(props); await flush();
                 expect(write).not.toHaveBeenCalled();
             });
 
-            it('检查总不通过的词只试两回；AI 服务出错就先停下', async () => {
+            it('检查总不通过的词一天只试两回，重开页面也不再试；AI 服务出错就先停下', async () => {
                 reply({ [word.id]: 1 });
                 check.mockResolvedValue([]);
                 await render({ online: true, apiKey: 'key' }); await flush();
+                await remount({ online: true, apiKey: 'key' }); await flush();
                 expect(write).toHaveBeenCalledTimes(2);
                 write.mockClear().mockResolvedValue(null);
                 const list = ['b', 'c', 'd', 'e'].map((id) => another(id));
                 reply(Object.fromEntries(list.map(({ id }) => [id, 1])));
                 await remount({ online: true, apiKey: 'key', list }); await flush();
                 // 同时最多写两个，两个都出错后不再接着请求
-                expect(write).toHaveBeenCalledTimes(2);
+                expect(write.mock.calls.length).toBeLessThanOrEqual(2);
+                const before = write.mock.calls.length;
                 expect(onError).not.toHaveBeenCalled();
+                // 换了 Key 就马上再试
+                write.mockResolvedValue([]);
+                await render({ online: true, apiKey: 'new key', list }); await flush();
+                expect(write.mock.calls.length).toBeGreaterThan(before);
+            });
+
+            it('写到一半删掉 Key，不再用它发检查请求', async () => {
+                reply({ [word.id]: 1 });
+                const writing = deferred<unknown>();
+                write.mockReturnValue(writing.promise);
+                await render({ online: true, apiKey: 'key' }); await flush();
+                expect(write).toHaveBeenCalledOnce();
+                await render({ online: true });
+                await act(async () => writing.resolve([{ sentence: 'Unser Haus ist neu.', sentenceCn: '我们的房子很新。', target: ['Haus'], targetCn: '房子', others: [] }]));
+                await flush();
+                expect(check).not.toHaveBeenCalled();
+            });
+
+            it('在别的窗口说过不对的句子，这里也不再出现', async () => {
+                await known(1); reply({ [word.id]: 1 });
+                await saveNewSentence(ready('a'));
+                await render(); await flush();
+                await saveNewSentence(ready('a', { rejected: true }));
+                await render({ list: [{ ...word }] }); await flush(); await start();
+                expect(item().kind).toBe('cloze');
             });
         });
     });

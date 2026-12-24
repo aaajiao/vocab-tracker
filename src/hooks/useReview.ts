@@ -119,16 +119,14 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         const { item, attempt } = asked;
         let settled: ReviewItem = item;
         if (item.kind === 'gap' || item.kind === 'say') {
-            // 再问一遍时还用同一句，除非刚才说了它不对
+            // 再问一遍时还用同一句，除非刚才说了它不对，或改过这个词的写法和释义
             if (!shelf.find(item.fresh.id, item.word)) settled = { key: item.key, kind: 'cloze', word: item.word };
         } else if (attempt === 1 && item.kind !== 'sentence') {
             const kind = newSentenceKind(item, statesRef.current.find((state) => state.wordId === item.word.id));
-            const later = new Set(next.questions.slice(next.index + 1).map((entry) => itemId(entry.item)));
+            const later = next.questions.slice(next.index + 1).flatMap((entry) => entry.item.kind === 'sentence' ? [] : [entry.item.word]);
             const fresh = kind && shelf.choose(item.word, later);
-            if (kind && fresh) {
-                shelf.markShown(fresh.id);
-                settled = freshItem(item.key, kind, item.word, fresh, materials.current.words);
-            }
+            // 中文里标不出要考的是哪个词时不能只看中文说，仍然填空
+            if (kind && fresh) settled = freshItem(item.key, fresh.targetCn ? kind : 'gap', item.word, fresh, materials.current.words);
         }
         return settled === item ? next : { ...next, questions: next.questions.map((entry, index) => index === next.index ? { ...entry, item: settled } : entry) };
     }, [shelf]);
@@ -328,10 +326,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
             if (listReady && !value) return;
             // 重复题本来就是今天答过的，不能按“已经答过”去掉。
             if (index > current.index && entry.attempt === 1 && answered.has(itemId(item))) return;
-            // 单词改过写法或释义后，照旧写法造的新句子不再合适，换回原来的例句。
-            const outdated = value && 'fresh' in item && !shelf.find(item.fresh.id, value as Word);
-            const updated: ReviewItem = !value ? item : item.kind === 'sentence' ? { ...item, sentence: value as SavedSentence }
-                : outdated ? { key: item.key, kind: 'cloze', word: value as Word } : { ...item, word: value as Word };
+            const updated: ReviewItem = !value ? item : item.kind === 'sentence' ? { ...item, sentence: value as SavedSentence } : { ...item, word: value as Word };
             questions.push({ ...entry, item: updated });
         });
         const same = questions.length === current.questions.length && questions.every((entry, index) => {
@@ -339,7 +334,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
             return entry.item.kind === 'sentence' ? before.kind === 'sentence' && before.sentence === entry.item.sentence : before.kind !== 'sentence' && before.word === entry.item.word;
         });
         if (!same) moveTo({ ...current, questions });
-    }, [words, sentences, wordsLoading, states, moveTo, currentPlan, updateRecord, shelf]);
+    }, [words, sentences, wordsLoading, states, moveTo, currentPlan, updateRecord]);
 
     const begin = useCallback((extra: boolean) => {
         const owner = userRef.current;
@@ -401,6 +396,8 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
                 callbacks.current.onPendingChange?.();
             }
             const live = sessionRef.current;
+            // 答过才算出过：没答就退出的，回来还问同一句
+            if (attempt === 1 && 'fresh' in item) shelf.markShown(item.fresh.id);
             if (live?.id === started.id && live.questions[live.index]?.id === questionId) {
                 // 忘了的在当次末尾再来，答对一次就放过；摸底只问认不认识，不重复。
                 const again = grade === 'forgot' && item.kind !== 'triage' && attempt < REPEAT_LIMIT;
@@ -417,7 +414,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
             else if (counts) void pushEvents(userId).catch(() => { /* 作答已在本机队列，定时同步会继续发送。 */ });
         }
         return true;
-    }, [userId, moveTo, refreshFromServer, pushEvents]);
+    }, [userId, moveTo, refreshFromServer, pushEvents, shelf]);
 
     const totalTracked = useMemo(() => {
         const ids = new Set([...words.map((word) => word.id), ...sentences.map((sentence) => sentence.id)]);

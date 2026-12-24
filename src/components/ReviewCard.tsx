@@ -101,7 +101,7 @@ function ReviewCard({
         return nodes;
     };
     const example = word && mark(word.example, targets);
-    const freshTargets = useMemo(() => fresh ? locateParts(fresh.sentence, fresh.target) : [], [fresh]);
+    const freshTargets = useMemo(() => fresh ? locateParts(fresh.sentence, fresh.target, word?.word) : [], [fresh, word]);
     // 中文里对应这个词的部分标出来，一看就知道问的是哪个词
     const freshCn = () => {
         if (!fresh) return null;
@@ -138,8 +138,8 @@ function ReviewCard({
     const draftProps = {
         value: typed,
         onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setTyped(event.target.value),
-        // 输入法选词时的回车不算
-        onKeyDown: (event: React.KeyboardEvent) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); reveal(); } },
+        // 输入法选词时的回车不算。Safari 先结束选词再发回车，只能从 229 看出来
+        onKeyDown: (event: React.KeyboardEvent) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); reveal(); } },
         lang: language,
         autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'off', spellCheck: false, enterKeyHint: 'done' as const,
         'aria-label': whole ? '写下整句（可以不写）' : '写下这个词（可以不写）',
@@ -158,6 +158,13 @@ function ReviewCard({
         if (Date.now() - changedAt.current < GRADE_GUARD) return;
         changedAt.current = Date.now();
         setRevealed(true);
+    };
+    const reject = (id: string) => {
+        setRejected(true);
+        onReject(id);
+        // 正在读的就是这一句；按钮随句子一起消失，焦点回到卡片
+        stopSpeaking(); setSpeakingId(null);
+        faceRef.current?.focus({ preventScroll: true });
     };
     const grade = async (value: ReviewGrade) => {
         if (gradingRef.current || Date.now() - changedAt.current < GRADE_GUARD) return;
@@ -217,7 +224,7 @@ function ReviewCard({
                 {!revealed && kind === 'say' && fresh && (
                     <div className="flex-1 flex flex-col justify-center gap-4">
                         <div className="text-xl leading-relaxed font-medium text-slate-800 dark:text-slate-100 break-words">{freshCn()}</div>
-                        {others.length > 0 && <div className="text-sm text-slate-500 dark:text-slate-400 wrap-anywhere">可以用上：{others.map((other) => other.word).join('、')}</div>}
+                        {others.length > 0 && <div className="text-sm text-slate-500 dark:text-slate-400 wrap-anywhere">可以用上：{others.map((other, index) => <Fragment key={other.id}>{index > 0 && '、'}<span lang={language}>{other.word}</span></Fragment>)}</div>}
                         {draft}
                     </div>
                 )}
@@ -253,8 +260,8 @@ function ReviewCard({
                                 )}
                                 <button
                                     type="button"
-                                    className="mt-1 -ml-2 px-2 py-2 text-xs rounded-lg text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-all"
-                                    onClick={() => { setRejected(true); onReject(fresh.id); }}
+                                    className="mt-1 -mb-2 -ml-2 px-2 min-h-11 text-xs rounded-lg text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-all"
+                                    onClick={() => reject(fresh.id)}
                                 >
                                     这句不对，别再出现
                                 </button>
@@ -267,7 +274,7 @@ function ReviewCard({
                                 {word.exampleCn && <div className="text-xs text-slate-500 dark:text-slate-400 break-words">{word.exampleCn}</div>}
                             </div>
                         )}
-                        {kind === 'say' && !repeat && !rejected && <div className="text-xs text-slate-400 dark:text-slate-500">只看「{word.word}」用对没有，其他说法不同没关系</div>}
+                        {kind === 'say' && !repeat && !rejected && <div className="text-xs text-slate-500 dark:text-slate-400">只看「{word.word}」用对没有，其他说法不同没关系</div>}
                         {word.etymology && (
                             <div className="text-xs text-slate-600 dark:text-slate-300 bg-amber-50/50 dark:bg-amber-900/10 border border-amber-200/50 dark:border-amber-800/30 rounded-lg px-3 py-2 leading-relaxed break-words">
                                 <span className="text-amber-600 dark:text-amber-500 mr-1">📖</span>{word.etymology}

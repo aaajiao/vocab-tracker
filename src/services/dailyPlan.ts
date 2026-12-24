@@ -84,7 +84,7 @@ function wordItem(word: Word, state: ReviewState): ReviewItem {
     return { key: wordKey(word.id), kind, word };
 }
 
-/** 答对过的词换一句新的来问：先填空，记牢了再看中文说整句。没答对过的词还是先看词想意思。 */
+/** 上次答对的词换一句新的来问：先填空，记牢了再看中文说整句。还没答对过或上次没想起来的，先看词想意思。 */
 export function newSentenceKind(item: ReviewItem, state: ReviewState | undefined): 'gap' | 'say' | null {
     if ((item.kind !== 'cloze' && item.kind !== 'recall') || !state || state.reps === 0) return null;
     return state.reps >= SAY_AFTER ? 'say' : 'gap';
