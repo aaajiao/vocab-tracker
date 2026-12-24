@@ -57,8 +57,9 @@ describe('摸底期间的一份', () => {
         // 今天开始时定下的模式不受中途变化影响
         expect(plan({ words: old.words.slice(0, 12), states: answered, mode: 'triage' }).mode).toBe('triage');
         expect(plan({ words: old.words, states: old.states, mode: 'steady' })).toMatchObject({ mode: 'steady', triage: { length: DAILY_SIZE } });
-        // 第二天只剩 15 个，转入平时的一份，每天带几个
-        expect(plan({ words: old.words, states: answered, today: addDays(TODAY, 1) }).mode).toBe('steady');
+        // 第二天剩的 15 个一次过完
+        const next = plan({ words: old.words, states: answered, today: addDays(TODAY, 1) });
+        expect([next.mode, next.triage.length]).toEqual(['triage', 15]);
     });
 
     it('没有可练习的内容时用旧词补足，答完当天就不再出', () => {
@@ -73,8 +74,8 @@ describe('摸底期间的一份', () => {
 
     it('练习里第一次忘的旧词分不清是不是新词，换设备接着答也不多不少', () => {
         const learned = many(6, (i) => word(`p-${i}`, { timestamp: TRIAGE_BACKLOG_BEFORE - 9_000_000 - i }));
-        // 剩 24 个是摸底的最后一天，一份不到 33 题；剩 19 个已经是平时的一份
-        for (const [left, size] of [[100, 33], [24, 27], [19, DAILY_SIZE]]) for (const misses of [0, 1, 2, 3]) for (const stop of [1, 2, 4, 8, size]) {
+        // 剩的旧词不到 30 个就一次过完，一份不到 33 题；剩几个时就是平时的一份
+        for (const [left, size] of [[100, 33], [24, 27], [19, 22], [16, 19], [10, 13], [2, 8]]) for (const misses of [0, 1, 2, 3]) for (const stop of [1, 2, 4, 8, size]) {
             const old = backlog(left), words = [...old.words, ...learned];
             const start = [...old.states, ...learned.map(({ id }) => solid(id, '2027-03-09'))];
             const first = plan({ words, states: start }), states = new Map(start.map((entry) => [entry.wordId, entry]));
@@ -114,6 +115,17 @@ describe('摸底期间的一份', () => {
         expect([again.practice.length, again.triage.length]).toEqual([2, 10]);
         const codex = answered(learned.slice(0, 10).map(({ id }) => id));
         expect([codex.practice.length, codex.triage.length]).toEqual([0, 30]);
+    });
+
+    it('旧词快过完时，题数顺着接到平时的一份，新存的词不混进来', () => {
+        const recent = many(12, (i) => word(`new-${i}`)), learned = many(6, (i) => word(`p-${i}`));
+        const size = (left: number) => {
+            const old = backlog(left);
+            const result = plan({ words: [...old.words, ...recent, ...learned], states: [...old.states, ...recent.map(({ id }) => state(id)), ...learned.map(({ id }) => missed(id, '2027-03-09'))] });
+            if (result.mode === 'triage' && left < 30) expect(ids(result.triage).every((id) => id.startsWith('old-'))).toBe(true);
+            return [result.mode, all(result).length];
+        };
+        expect([31, 30, 29, 20, 19, 8, 7, 6, 5].map(size)).toEqual([['triage', 33], ['triage', 33], ['triage', 32], ['triage', 23], ['triage', 22], ['triage', 11], ['triage', 10], ['steady', 10], ['steady', 10]]);
     });
 
     it('上线后存的词再多也不会重新进入摸底', () => {

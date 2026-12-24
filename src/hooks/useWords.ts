@@ -69,13 +69,18 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             } else await addPendingWord(word, userId);
             if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
-            if (!isOnline) { if (!options.silent) showToast?.('info', '已保存到本机，联网后同步'); intents.current.delete(fingerprint); return true; }
+            // 云端不肯删的，要用户处理后才会同步，不能说会自动同步
+            const refused = async () => Boolean(dependency && (await materialOperation(userId, dependency))?.status === 'failed');
+            if (!isOnline) {
+                if (!options.silent) showToast?.('info', !options.restoreId ? '已保存到本机，联网后同步' : await refused() ? '已恢复到本机。之前的删除没有成功，请到设置里处理' : '已恢复到本机，联网后同步');
+                intents.current.delete(fingerprint); return true;
+            }
             await retryMaterialOperation(userId, id);
             const result = await syncMaterialOperations(userId); if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
             const saved = await confirmedRecordId(userId, id);
-            // 撤销时连不上网：已经放回本机并排队，撤销就算完成了。云端不肯删的，要用户处理后才会同步，不能这么说
-            if (!saved && options.restoreId && (await materialOperation(userId, id))?.status === 'pending' && !(dependency && (await materialOperation(userId, dependency))?.status === 'failed')) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
+            // 撤销时连不上网：已经放回本机并排队，撤销就算完成了
+            if (!saved && options.restoreId && (await materialOperation(userId, id))?.status === 'pending' && !await refused()) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
             if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，已保留草稿和待同步请求，可重试。'); return false; }
             intents.current.delete(fingerprint);
             // 另一台设备已经加过同一个词：云端保留原来那一条，不能说成这次的内容已保存。

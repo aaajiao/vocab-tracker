@@ -25,6 +25,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
     const [exported, setExported] = useState(false);
+    const [incomplete, setIncomplete] = useState(false);
     const mounted = useRef(false);
     const lock = useRef(false);
     const refresh = useCallback(async () => {
@@ -67,6 +68,12 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
         localStorage.removeItem(STORAGE_KEYS.API_KEY);
         localStorage.setItem(STORAGE_KEYS.API_KEY_DELETED, 'true');
     };
+    const reload = async (done: string) => {
+        const reloaded = await onSyncRequested?.();
+        if (!mounted.current) return;
+        setIncomplete(!reloaded);
+        if (reloaded) setMessage(done);
+    };
     const clearData = () => run(async () => {
         if (!navigator.onLine) { setMessage('离线时不能清理：清理后需要联网重新下载，才能继续查看。'); return; }
         if (!confirm('清理当前账号已经同步的本机缓存？云端数据和所有待同步操作都会保留。')) return;
@@ -75,10 +82,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
         catch { if (mounted.current) setError('现在连不上云端，没有清理。请稍后再试。'); return; }
         await Promise.all([clearWordsCache(userId), clearSentencesCache(userId), clearNewSentences(userId)]);
         // 清理后立即重新下载，避免词表看起来像被清空
-        const reloaded = await onSyncRequested?.();
-        if (!mounted.current) return;
-        if (!reloaded) setError('缓存已经清理，但没能从云端重新读取完整。云端的内容没有变，请稍后刷新页面。');
-        else setMessage('已清理当前账号的已同步缓存，并从云端重新读取。');
+        await reload('已清理当前账号的已同步缓存，并从云端重新读取。');
     });
     const size = audioStats ? audioStats.totalSize < 1024 * 1024 ? `${(audioStats.totalSize / 1024).toFixed(1)} KB` : `${(audioStats.totalSize / (1024 * 1024)).toFixed(1)} MB` : '';
 
@@ -97,6 +101,7 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
         <section className="pt-4 border-t border-slate-200 dark:border-slate-700 space-y-3">
             <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">本机数据与同步</h3>
             {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+            {incomplete && <p role="alert" className="text-sm text-red-600 dark:text-red-400">缓存已经清理，但没能从云端重新读取完整。云端的内容没有变。<button type="button" disabled={busy} className="ml-1 underline disabled:opacity-50" onClick={() => void run(() => reload('已从云端重新读取。'))}>重新读取</button></p>}
             {message && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">{message}</p>}
             <dl className="space-y-2 text-sm text-slate-600 dark:text-slate-400">
                 <div className="flex justify-between"><dt>词汇缓存</dt><dd>{wordStats?.count ?? '…'} 个</dd></div>

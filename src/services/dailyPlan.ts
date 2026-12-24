@@ -13,8 +13,8 @@ const DAILY_FRESH = 3;
 const TRIAGE_PRACTICE = 3;
 const TRIAGE_SENTENCES = 1;
 const TRIAGE_FRESH = 30;
-/** 上线前积压的旧词还剩这么多时继续摸底，再少就并入平时的一份。 */
-const TRIAGE_MIN_BACKLOG = 20;
+/** 积压的旧词少到连同练习凑不出平时一份的题数时，就并入平时的一份。两边题数在这里正好接上，换设备后认错了也只差几题。 */
+const TRIAGE_MIN_BACKLOG = DAILY_SIZE - TRIAGE_PRACTICE;
 /** 只有这个时间以前存的词算积压。之后存的词由平时每份里的几个新词消化，不会重新进入摸底。 */
 export const TRIAGE_BACKLOG_BEFORE = Date.UTC(2027, 0, 1);
 /** 德语、英语大约 6:4，按固定顺序轮换；某一种不够时由另一种补上。摸底的旧词另按剩余比例取。 */
@@ -150,6 +150,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
 
     const isLong = ({ item }: Candidate) => item.kind === 'sentence' && item.sentence.sentence.trim().split(/\s+/).length > SHORT_SENTENCE_WORDS ? 1 : 0;
     fresh.sort(newestFirst);
+    const oldFresh = fresh.filter(({ createdAt }) => createdAt < TRIAGE_BACKLOG_BEFORE);
     shaky.sort(byDue); solid.sort(byDue); dueSentences.sort(byDue); ahead.sort(byDue);
     newSentences.sort((a, b) => isLong(a) - isLong(b) || newestFirst(a, b));
     // 刚忘的趁热先练（昨天的最先）；同时留一个位置给忘了最久的，免得它们一直排不上。
@@ -184,7 +185,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         && (practiceDone > practisedFirst || missed.length + shaky.length + solid.length > 0);
     const missedPractice = carriedOver ? [] : leading.slice(0, Math.max(0, TRIAGE_PRACTICE - practiceDone));
     // 本机没有记下模式（换了设备）又分不清时，看已经做了几道练习：摸底只有三道，超过就是平时的一份。
-    // 旧词只剩 20 个上下的那一两天，连着忘了几道再换设备，仍可能认错，只影响那天的题数。
+    // 旧词只剩几个的那一两天，连着忘了几道再换设备，仍可能认错，只差几题。
     const triageDay = backlog - unsureBacklog >= TRIAGE_MIN_BACKLOG || (backlog - missedPractice.filter(({ old }) => old).length >= TRIAGE_MIN_BACKLOG
         && practiceDone + unsure.filter(({ at }) => practisedAt.some((practised) => at < practised)).length <= TRIAGE_PRACTICE);
     const mode = startedMode ?? (triageDay ? 'triage' : 'steady');
@@ -198,7 +199,8 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         const practiceSlots = Math.min(left, TRIAGE_PRACTICE - answered);
         sentenceSlots = Math.min(practiceSlots, Math.max(0, TRIAGE_SENTENCES - past.sentences));
         wordSlots = practiceSlots - sentenceSlots;
-        freshSlots = left - practiceSlots;
+        // 剩下的旧词不到 30 个时，这一份只过旧词，过完就结束；之后存的词从第二天起按平时的一份来。
+        freshSlots = extra ? left - practiceSlots : Math.min(left - practiceSlots, oldFresh.length);
     } else {
         const left = Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh);
         sentenceSlots = Math.min(left, Math.max(0, DAILY_SENTENCES - past.sentences));
@@ -225,10 +227,11 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     // 新词从最近存的开始；平时每份留最后一个位置给存得最久的，免得它们一直排不上。
     const oldestFresh = fresh.slice().reverse();
     // 摸底按剩下的比例取两种语言：固定 6:4 会让德语先过完，最后几天只剩英语。
-    const germanShare = fresh.filter(({ language }) => language === 'de').length / Math.max(1, fresh.length);
+    const triagePool = !extra && freshSlots === oldFresh.length ? oldFresh : fresh;
+    const germanShare = triagePool.filter(({ language }) => language === 'de').length / Math.max(1, triagePool.length);
     const triageLanguage = (index: number) => Math.round((index + 1) * germanShare) > Math.round(index * germanShare) ? 'de' : 'en';
     const triage = takeMany(freshSlots, (index) => mode === 'triage'
-        ? take(fresh, triageLanguage(index))
+        ? take(triagePool, triageLanguage(index))
         : take(past.fresh + index === DAILY_FRESH - 1 ? oldestFresh : fresh));
     if (mode === 'steady') wordSlots += freshSlots - triage.length;
     const pickedWords = takeMany(wordSlots + sentenceSlots - pickedSentences.length,
@@ -237,7 +240,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     pickedSentences.push(...takeMany(missing, (index) => nextSentence(sentenceSlots + index)));
     // 练习内容不够时用没问过的词补足，一份的总数不变。
     triage.push(...takeMany(wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length,
-        (index) => take(fresh, mode === 'triage' ? triageLanguage(freshSlots + index) : undefined)));
+        (index) => mode === 'triage' ? take(triagePool, triageLanguage(freshSlots + index)) : take(fresh)));
 
     // 句子夹在单词中间，不连着出。
     const practice = pickedWords;

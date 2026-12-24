@@ -116,6 +116,7 @@ function readEtymology(data: Fields): string {
     return GARBLED.test(etymology) ? '' : etymology;
 }
 
+const SALUTATION = /^\P{L}*(?:hi|hello|hey|dear|thanks|thank you|sorry|bye|goodbye|welcome|happy birthday|good (?:morning|afternoon|evening|night)|mr|mrs|ms|miss|hallo|liebe[rs]?|danke|tschüss|ciao|moin|servus|willkommen|entschuldigung|guten? (?:morgen|tag|abend|nacht)|herr|frau)\b/iu;
 /** 含有汉字：中文、中外夹杂，或外语里提到中文的人名地名。 */
 export const hasChinese = (value: string): boolean => /\p{Script=Han}/u.test(value);
 /**
@@ -128,9 +129,12 @@ export function isChinese(value: string): boolean {
     const foreign = value.match(/\p{Script=Latin}[\p{Script=Latin}\p{M}\d'’-]*/gu) ?? [];
     // 缩写和品牌名都带大写；有普通的小写词，又以外文开头或外文词不比汉字少，才可能是一句外语。
     const plain = foreign.some((word) => !/\p{Lu}/u.test(word));
-    // 「Guten Morgen, 王老师!」：外文后面用逗号带一个称呼
-    const greeting = /^\P{Script=Han}*\p{Script=Latin}\P{Script=Han}*[,，]\s*\p{Script=Han}{1,4}\P{L}*$/u.test(value);
-    return !(greeting || plain && foreign.length > 1 && (/^\P{L}*\p{Script=Latin}/u.test(value) || foreign.length >= han));
+    // 「Guten Morgen, 王老师!」「Hallo 李明」：外文后面带一个称呼，用逗号隔开，或以招呼、称呼开头
+    const greeting = /^\P{Script=Han}*\p{Script=Latin}\P{Script=Han}*[,，]\s*\p{Script=Han}{1,4}\P{L}*$/u.test(value)
+        || SALUTATION.test(value) && /^\P{Script=Han}+\p{Script=Han}{1,4}\P{L}*$/u.test(value);
+    // 「李小龙 was amazing」：开头是一个名字，后面全是外语
+    const subject = /^\P{L}*\p{Script=Han}{2,6}\s+\P{Script=Han}+$/u.test(value);
+    return !(greeting || plain && foreign.length > 1 && (subject || /^\P{L}*\p{Script=Latin}/u.test(value) || foreign.length >= han));
 }
 /** 要保存的外语还是中文，或译了一半还夹着汉字。 */
 const untranslated = (result: string, input: string) => isChinese(result || input) || isChinese(input) && hasChinese(result);
@@ -277,7 +281,7 @@ const chineseInput = (input: string, target: string, chosen = false) => {
     const wanted = `the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text without any Chinese characters${target === 'de' ? ', a noun in the form used without an article ("Leuchtturm", "Weißes Haus", "Deutscher")' : ''}; "translation" holds the Chinese.`;
     const glossed = `English or German text with its Chinese translation beside it ("Haus 房子", "spill the beans 泄密")`;
     if (!isChinese(input)) return `The input mixes Chinese with English or German. Decide first what it is:
-(1) an English or German sentence that only mentions a Chinese name, place or word ("My name is 李明", "I live in 上海", "What does 你好 mean?"): ordinary foreign text. Keep the Chinese part in it exactly as typed.
+(1) an English or German sentence or greeting that only mentions a Chinese name, place or word ("My name is 李明", "Hallo 李明", "I live in 上海", "What does 你好 mean?"): ordinary foreign text. Keep the Chinese part in it exactly as typed.
 (2) ${glossed}: the input is just that foreign text, ${kept}.
 (3) a Chinese phrase or sentence with foreign names in it ("google maps 导航", "app store 打不开了"): ${wanted}\n`;
     // 没有外文字母就不会是「外语词加中文注释」，不必多说

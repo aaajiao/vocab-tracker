@@ -512,7 +512,7 @@ describe('useReview', () => {
         });
 
         it('以前会的词今天忘了，也不会多出题或换成摸底', async () => {
-            const old = Array.from({ length: 19 }, (_, i) => another(`old-${i}`)), firm = Array.from({ length: 12 }, (_, i) => another(`firm-${i}`));
+            const old = Array.from({ length: 6 }, (_, i) => another(`old-${i}`)), firm = Array.from({ length: 12 }, (_, i) => another(`firm-${i}`));
             for (const { id } of old) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
             for (const { id } of firm) await upsert(fromReviewRow(baseline({ word_id: id, reps: 1, interval_days: 3, last_reviewed_at: '2020-01-01T10:00:00.000Z' })), 'synced', 'user-a');
             await render({ list: [...old, ...firm] });

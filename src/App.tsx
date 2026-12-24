@@ -61,7 +61,7 @@ function App() {
     const { theme, toggleTheme } = useTheme();
     const { user, loading: authLoading, unconfirmed, showPasswordUpdate, setShowPasswordUpdate, logout } = useAuth();
     const { toasts, showToast, dismissToast } = useToast();
-    const { deletedItem, markDeleted, handleUndo, dismiss: dismissUndo } = useUndo();
+    const { deletedItem, markDeleted, handleUndo, dismiss: dismissUndo, noteListed } = useUndo();
 
     // Network status
     const { isOnline, pendingCount, failedCount = 0, isSyncing: networkSyncing, syncNow, refreshPendingCount } = useNetworkStatus({
@@ -109,6 +109,10 @@ function App() {
         showToast,
         onPendingChange: refreshPendingCount
     });
+
+    useEffect(() => {
+        if (deletedItem) noteListed(deletedItem, (deletedItem.type === 'word' ? words : savedSentences).some(({ id }) => id === deletedItem.id));
+    }, [deletedItem, words, savedSentences, noteListed]);
 
     // 网页 AI 的 API Key：复习、朗读和录入都要用
     const [apiKey, setApiKey] = useState<string>(() => {

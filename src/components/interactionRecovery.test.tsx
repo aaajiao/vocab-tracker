@@ -108,6 +108,12 @@ describe('设置里的清理操作', () => {
         await act(async () => button('清理已同步缓存').click());
         await vi.waitFor(() => expect(host.textContent).toContain('没能从云端重新读取完整'));
         expect(host.textContent).not.toContain('已清理当前账号');
+        // 当场就能再读一次；读成了，这条提示也收掉
+        await ready(); synced.mockResolvedValueOnce(false); await act(async () => button('重新读取').click());
+        await ready(); expect(host.textContent).toContain('没能从云端重新读取完整');
+        await act(async () => button('重新读取').click());
+        await vi.waitFor(() => expect(host.textContent).toContain('已从云端重新读取。'));
+        expect(host.textContent).not.toContain('没能从云端重新读取完整');
     });
     it('待同步的数量包含还没发出的复习作答', async () => {
         await enqueueReviewEvent('user-b', { id: crypto.randomUUID(), word_id: 'word-a', grade: 'known', source: 'web', practiced_at: '2026-09-23T10:00:00.000Z', timezone: 'UTC' });
