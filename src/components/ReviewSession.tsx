@@ -120,7 +120,7 @@ function ReviewSession({
             <div className="text-center py-10">
                 <div className="text-6xl mb-4">🌱</div>
                 <div className={title}>今天没有要练的</div>
-                <div className={note}>{totalTracked === 0 ? '今天存下的单词和句子，明天会出现在这里' : '到了该再见的时候，它们会出现在这里'}</div>
+                <div className={note}>{totalTracked === 0 ? '今天存下的单词和句子，明天会出现在这里' : '到了该复习的那天，它们会出现在这里'}</div>
                 {extraButton('提前练几题')}
             </div>
         );

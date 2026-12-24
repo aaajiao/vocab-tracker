@@ -6,7 +6,7 @@ import type { ReviewSessionData, ReviewToday } from './hooks/useReview';
 import { STORAGE_KEYS } from './constants';
 
 const mocks = vi.hoisted(() => ({ today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
-const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, getFiltered: () => [], getGrouped: () => ({}) }));
+const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, reviewRefresh: vi.fn(async () => {}), getFiltered: () => [], getGrouped: () => ({}) }));
 vi.mock('./supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user, loading: false, showPasswordUpdate: false, setShowPasswordUpdate: stable.noop, logout: stable.refresh }) }));
 vi.mock('./hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light', toggleTheme: stable.noop }) }));
@@ -14,7 +14,7 @@ vi.mock('./hooks/useToast', () => ({ useToast: () => ({ toasts: [], showToast: m
 vi.mock('./hooks/useWords', () => ({ useWords: () => ({ words: mocks.words, loading: mocks.wordsLoading, syncing: mocks.syncing, addWord: mocks.addWord, addWords: mocks.addWords, deleteWord: stable.refresh, updateWordExample: stable.refresh, restoreWord: stable.refresh, getFilteredWords: stable.getFiltered, getGroupedByDate: stable.getGrouped, stats: { total: mocks.words.length, en: mocks.words.length, de: 0, today: 0 }, refreshFromServer: stable.refresh, pendingWordIds: mocks.pendingWordIds }) }));
 vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: [], savingId: mocks.savingId, saveSentence: mocks.saveSentence, unsaveSentence: stable.refresh, restoreSentence: stable.refresh, isSentenceSaved: () => false, getSavedSentenceId: () => null, refreshFromServer: stable.refresh }) }));
 vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: () => ({ isOnline: mocks.isOnline, pendingCount: mocks.pendingCount, failedCount: mocks.failedCount, isSyncing: false, syncNow: mocks.syncNow, refreshPendingCount: stable.refresh }) }));
-vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, totalTracked: 0, today: mocks.today, session: mocks.session, currentQuestion: mocks.session?.questions[0] ?? null, startSession: stable.noop, startExtraSession: stable.noop, endSession: stable.noop, gradeQuestion: stable.refresh, refreshFromServer: stable.refresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
+vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, totalTracked: 0, today: mocks.today, session: mocks.session, currentQuestion: mocks.session?.questions[0] ?? null, startSession: stable.noop, startExtraSession: stable.noop, endSession: stable.noop, gradeQuestion: stable.refresh, refreshFromServer: stable.reviewRefresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
 vi.mock('./components/PracticeHistoryPanel', () => ({ default: () => <p>练习记录</p> }));
 vi.mock('./components/SettingsPanel', () => ({ default: ({ setApiKey }: { setApiKey: (key: string) => void }) => <p>设置内容<button onClick={() => setApiKey('sk-new')}>更换密钥</button></p> }));
 vi.mock('./services/openai', async (original) => ({ ...await original<typeof import('./services/openai')>(), getAIContent: mocks.getAIContent, detectAndAnalyze: mocks.detectAndAnalyze, generateVocabularyExpansion: mocks.generateVocabularyExpansion }));
@@ -353,6 +353,15 @@ describe('App draft and save recovery', () => {
             expect(host.textContent).not.toContain('总计');
             await act(async () => button('全部0').click());
             expect(host.textContent).toContain('总计');
+        });
+
+        it('离线切回窗口也重读本机进度：另一个窗口可能刚答过', async () => {
+            const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+            await act(async () => root.render(<App />));
+            stable.reviewRefresh.mockClear();
+            await act(async () => { window.dispatchEvent(new Event('focus')); });
+            expect(stable.reviewRefresh).toHaveBeenCalledOnce();
+            onLine.mockRestore();
         });
 
         it('答题时收起联网同步提示，离线和需要处理的失败仍然显示', async () => {

@@ -14,6 +14,8 @@ vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
 
 const word: Word = { id: 'word-a', word: 'Haus', meaning: '房子', language: 'de', example: 'Das Haus ist groß.', exampleCn: '房子很大。', category: 'daily', date: '2026-09-23', timestamp: 1 };
 const words = [word];
+/** 每个词有自己的例句：例句相同的词一天只出一个。 */
+const another = (id: string, overrides: Partial<Word> = {}): Word => ({ ...word, id, example: `Das Haus ${id} ist groß.`, ...overrides });
 const sentence: SavedSentence = { id: 'sentence-a', sentence: 'Ich komme gleich.', sentence_cn: '我马上来。', language: 'de', scene: null, source_type: 'input', source_words: [], created_at: '2026-09-01T00:00:00Z' };
 function baseline(overrides: Partial<ApiReviewState> = {}): ApiReviewState { return { word_id: word.id, due: '2020-01-01', interval_days: 0, ease: 2.5, reps: 0, lapses: 0, last_reviewed_at: null, updated_at: '2020-01-01T00:00:00.000Z', ...overrides }; }
 /** 学过但忘了的词：以练习题出现。 */
@@ -99,7 +101,7 @@ describe('useReview', () => {
         });
 
         it('读取本机记录期间又答了一题，不会把它变回没答过', async () => {
-            const second = { ...word, id: 'word-b' }, list = [word, second];
+            const second = another('word-b'), list = [word, second];
             await upsert(fromReviewRow(baseline({ word_id: second.id })), 'synced', 'user-a');
             await render({ list });
             await act(async () => current.startSession());
@@ -168,7 +170,7 @@ describe('useReview', () => {
         });
 
         it('每答一题只发送作答，不重新下载全部记录；答完再完整刷新一次', async () => {
-            const list = [word, { ...word, id: 'word-b' }];
+            const list = [word, another('word-b')];
             await upsert(fromReviewRow(baseline({ word_id: 'word-b' })), 'synced', 'user-a');
             await render({ online: true, list });
             await act(async () => current.startSession());
@@ -179,8 +181,33 @@ describe('useReview', () => {
             expect(paths().sort()).toEqual(['/events', '/events', '/review', '/sentence-review']);
         });
 
+        it('作答还在发送时到达的云端记录，只跳过这一个词，其余照常更新', async () => {
+            const list = [word, another('word-b'), another('word-c')];
+            for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+            const elsewhere = learning('', { last_reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+            const download = deferred<void>(), sending = deferred<void>();
+            const normal = request.getMockImplementation()!;
+            request.mockImplementation(async (path: string, ...rest: unknown[]) => {
+                if (path.startsWith('/review')) { await download.promise; return { data: list.map(({ id }) => ({ word: { id }, state: { ...elsewhere, word_id: id } })), meta: { has_more: false } }; }
+                if (path === '/events') { await sending.promise; throw new LearningApiError('network_error', '连接失败'); }
+                return normal(path, ...rest);
+            });
+            // 另一台设备今天已经全部做完，这台还没取到就开始了
+            await act(async () => root.render(<Probe online list={list} />)); await settle(() => paths().includes('/review'));
+            await act(async () => current.startSession());
+            const first = asked()!;
+            await grade('known'); await settle(() => paths().includes('/events'));
+            await act(async () => download.resolve());
+            await settle(() => current.session!.questions.length === 2);
+            // 只剩已经显示在屏幕上的那一题，答了也不重复计入
+            await act(async () => sending.resolve());
+            await grade('known');
+            expect(current.session).toBeNull();
+            expect(await events()).toEqual([[first, 'known']]);
+        });
+
         it('连续几题遇到同一个网络错误只提示一次', async () => {
-            const list = [word, { ...word, id: 'word-b' }, { ...word, id: 'word-c' }];
+            const list = [word, another('word-b'), another('word-c')];
             for (const { id } of list) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
             await render({ online: false, list });
             request.mockRejectedValue(new LearningApiError('network_error', '连接失败'));
@@ -202,7 +229,7 @@ describe('useReview', () => {
     });
 
     describe('当次重现', () => {
-        const list = [word, { ...word, id: 'word-b', word: 'Baum' }];
+        const list = [word, another('word-b', { word: 'Baum' })];
         beforeEach(async () => {
             await clearCache();
             for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
@@ -236,6 +263,56 @@ describe('useReview', () => {
             expect(await events()).toEqual([[word.id, 'forgot']]);
         });
 
+        it('退出再继续不会重新数次数，合计仍是四次', async () => {
+            await render({ list: [word] });
+            await act(async () => current.startSession());
+            for (let i = 0; i < 3; i++) await grade('forgot');
+            await act(async () => current.endSession());
+            await remount({ list: [word] });
+            await act(async () => current.startSession());
+            expect(current.currentQuestion?.attempt).toBe(4);
+            await grade('forgot');
+            expect(current.session).toBeNull();
+            expect(current.today.done).toBe(true);
+        });
+
+        it('要再看的词又回到今天的题里时只问一遍', async () => {
+            localStorage.setItem('vocab-review-today', JSON.stringify({ userId: 'user-a', day: new Date().toLocaleDateString('sv-SE'), done: false, repeats: [{ key: `word:${word.id}`, kind: 'recall', attempt: 2 }] }));
+            await render({ list });
+            await act(async () => current.startSession());
+            expect(current.session!.questions.map(({ id }) => id).sort()).toEqual(['word:word-a#1', 'word:word-b#1']);
+        });
+
+        it('以前会的词今天忘了，也不会多出题或换成摸底', async () => {
+            const old = Array.from({ length: 19 }, (_, i) => another(`old-${i}`)), firm = Array.from({ length: 12 }, (_, i) => another(`firm-${i}`));
+            for (const { id } of old) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
+            for (const { id } of firm) await upsert(fromReviewRow(baseline({ word_id: id, reps: 1, interval_days: 3, last_reviewed_at: '2020-01-01T10:00:00.000Z' })), 'synced', 'user-a');
+            await render({ list: [...old, ...firm] });
+            expect(current.today).toMatchObject({ mode: 'steady', remaining: 10 });
+            await act(async () => current.startSession());
+            expect(asked()).toMatch(/^firm/);
+            await grade('forgot');
+            await act(async () => current.endSession());
+            // 9 题加 1 个要再看的
+            expect(current.today).toMatchObject({ mode: 'steady', remaining: 10, repeats: 1 });
+            await act(async () => current.startSession());
+            while (current.session) await grade('known');
+            expect(current.today).toMatchObject({ reviewed: 10, done: true });
+        });
+
+        it('摸底当天答完 33 题就是做完', async () => {
+            const old = Array.from({ length: 60 }, (_, i) => another(`old-${i}`)), firm = Array.from({ length: 5 }, (_, i) => another(`firm-${i}`));
+            for (const { id } of old) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
+            for (const { id } of firm) await upsert(fromReviewRow(baseline({ word_id: id, reps: 1, interval_days: 3, ease: 2.35, last_reviewed_at: '2020-01-01T10:00:00.000Z' })), 'synced', 'user-a');
+            await render({ list: [...old, ...firm] });
+            await act(async () => current.startSession());
+            expect(current.session!.questions).toHaveLength(33);
+            await grade('forgot');
+            while (current.session) await grade('known');
+            expect(current.today).toMatchObject({ reviewed: 33, done: true });
+            expect(await events()).toHaveLength(33);
+        });
+
         it('摸底答不认识不在当次重复', async () => {
             await upsert({ ...fromReviewRow(baseline()), updatedAt: '2030-01-01T00:00:00.000Z' }, 'synced', 'user-a');
             await render({ list: [word] });
@@ -265,7 +342,7 @@ describe('useReview', () => {
         });
 
         it('多练的一份不影响今天已经完成', async () => {
-            const more = Array.from({ length: 25 }, (_, i) => ({ ...word, id: `more-${i}` }));
+            const more = Array.from({ length: 25 }, (_, i) => another(`more-${i}`));
             for (const { id } of more) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
             await render({ list: more });
             await act(async () => current.startSession());
@@ -303,7 +380,7 @@ describe('useReview', () => {
         });
 
         it('翻页取回全部句子记录', async () => {
-            const second = { ...sentence, id: 'sentence-b' };
+            const second = { ...sentence, id: 'sentence-b', sentence: 'Bis später.' };
             request.mockImplementation(async (path: string) => {
                 if (path.startsWith('/review')) return { data: [], meta: { has_more: false } };
                 return path.includes('offset=0') ? { data: [baseline({ word_id: sentence.id })], meta: { has_more: true, next_offset: 100 } } : { data: [baseline({ word_id: second.id })], meta: { has_more: false } };
@@ -316,7 +393,7 @@ describe('useReview', () => {
     });
 
     describe('复习途中词库变化', () => {
-        const second: Word = { ...word, id: 'word-b', word: 'Baum' };
+        const second: Word = another('word-b', { word: 'Baum' });
         const reviewReads = () => paths().filter((path) => path === '/review').length;
 
         it('删除的词离开本次复习，改过的例句以最新内容显示，词表短暂为空时不结束', async () => {
@@ -334,7 +411,7 @@ describe('useReview', () => {
         });
 
         it('别处刚答过的词不再问，当前这题照常答但不重复计入', async () => {
-            const list = [word, second, { ...word, id: 'word-c' }];
+            const list = [word, second, another('word-c')];
             for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
             await render({ list });
             await act(async () => current.startSession());
@@ -371,10 +448,24 @@ describe('useReview', () => {
             expect(current.today).toMatchObject({ remaining: 1, done: false });
         });
 
+        it('隔了一天的旧页面不再问这期间在别处答过的词', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-03-10T10:00:00.000Z'));
+            const list = [word, second, another('word-c')];
+            for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+            await render({ list });
+            await act(async () => current.startSession());
+            const shown = asked();
+            vi.setSystemTime(new Date('2026-03-12T10:00:00.000Z'));
+            for (const { id } of list) await upsert(fromReviewRow(learning(id, { due: '2026-03-14', last_reviewed_at: '2026-03-11T10:00:00.000Z', updated_at: '2026-03-11T10:00:00.000Z' })), 'synced', 'user-a');
+            await act(async () => { await current.refreshFromServer(); });
+            expect(current.session!.questions.map(({ item }) => itemId(item))).toEqual([shown]);
+        });
+
         it('答到一半过了午夜，进度记在开始那天，新的一天照常出题', async () => {
             vi.useFakeTimers({ toFake: ['Date'] });
             vi.setSystemTime(new Date('2026-03-10T21:50:00.000Z'));
-            const list = Array.from({ length: 25 }, (_, i) => ({ ...word, id: `w-${i}` }));
+            const list = Array.from({ length: 25 }, (_, i) => another(`w-${i}`));
             for (const { id } of list) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
             await render({ list });
             const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;

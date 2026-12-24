@@ -157,7 +157,8 @@ function App() {
     const lastFocusRefresh = useRef(0);
     useEffect(() => {
         const refresh = () => {
-            if (!user?.id || !navigator.onLine || document.visibilityState === 'hidden' || Date.now() - lastFocusRefresh.current < 1500) return;
+            // 离线时只重读本机：同一浏览器的另一个窗口可能刚答过题
+            if (!user?.id || document.visibilityState === 'hidden' || Date.now() - lastFocusRefresh.current < 1500) return;
             lastFocusRefresh.current = Date.now();
             void Promise.allSettled([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]);
         };

@@ -27,6 +27,12 @@ function stopCurrentPlayback(): void {
     }
 }
 
+/** 停止播放，还在生成或读取的也不再播出来。 */
+export function stopSpeaking(): void {
+    playbackToken++;
+    stopCurrentPlayback();
+}
+
 // OpenAI Text-to-Speech with persistent IndexedDB caching
 export async function speakWord(
     text: string,

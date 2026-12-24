@@ -4,7 +4,7 @@ import { REPEAT_LIMIT } from '../constants';
 import { getAll as getAllReviewStates, getPending as getLegacyPending, upsert as saveCanonicalState, fromReviewRow, getReviewTimezone, saveReviewTimezone, type CachedReviewState } from '../services/reviewCache';
 import { enqueueReviewEvent, getReviewEvents, getUnsettledReviews, projectReviewStates, syncReviewEvents, type ReviewEventInput } from '../services/reviewEventQueue';
 import { buildDailyPlan, dayFormatter, estimateMinutes, itemId, sentenceKey, wordKey, type DailyPlan, type ReviewItem } from '../services/dailyPlan';
-import { loadTodayRecord, saveTodayRecord, type RepeatEntry } from '../services/reviewToday';
+import { loadTodayRecord, saveTodayRecord, type TodayRecord } from '../services/reviewToday';
 import { learningRequest, learningErrorMessage, LearningApiError, type ApiReviewState } from '../services/learningApi';
 import { useToday } from './useToday';
 
@@ -144,11 +144,13 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         refreshRef.current = controller;
         const { signal } = controller;
         const stillCurrent = () => !signal.aborted && mountedRef.current && userRef.current === userId;
-        const saveStates = async (rows: ApiReviewState[], kind: 'words' | 'sentences') => {
-            // 拉取期间可能又保存了作答。若存在尚未确认的事件，放弃这份可能已包含其结果的快照。
-            if (!stillCurrent() || (await getUnsettledReviews(userId))[kind]) return;
+        const saveStates = async (rows: ApiReviewState[]) => {
+            if (!stillCurrent()) return;
+            // 拉取期间可能又保存了作答：还没确认的那几条，快照里可能已包含其结果，只跳过它们，其余照常保存。
+            const open = new Set((await getReviewEvents(userId)).filter((entry) => entry.status !== 'failed').map((entry) => entry.event.word_id));
             for (const row of rows) {
                 if (!stillCurrent()) return;
+                if (open.has(row.word_id)) continue;
                 await saveCanonicalState(fromReviewRow(row), 'synced', userId);
             }
         };
@@ -169,7 +171,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
             }
             if (!stillCurrent()) return;
             if (timezone) await saveReviewTimezone(userId, timezone);
-            await saveStates(rows, 'words');
+            await saveStates(rows);
         };
         const refreshSentences = async () => {
             const rows: ApiReviewState[] = [];
@@ -179,7 +181,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
                 if (!result.meta?.has_more) break;
                 offset = nextOffset(result.meta, offset);
             }
-            await saveStates(rows, 'sentences');
+            await saveStates(rows);
         };
         setLoading(true);
         try {
@@ -239,10 +241,11 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     const today = useToday(timezone);
     /** 按当前内存中的数据出题，不等下一次渲染。 */
     const currentPlan = useCallback((extra = false) => {
-        const zone = timezoneRef.current.timezone;
-        return buildDailyPlan({ ...materials.current, states: statesRef.current, today: dayFormatter(zone)(new Date()), timezone: zone, extra });
+        const zone = timezoneRef.current.timezone, day = dayFormatter(zone)(new Date());
+        const mode = userRef.current ? loadTodayRecord(userRef.current, day).mode : undefined;
+        return buildDailyPlan({ ...materials.current, states: statesRef.current, today: day, timezone: zone, mode, extra });
     }, []);
-    const updateRecord = useCallback((day: string, change: { done?: boolean; repeats: RepeatEntry[] }) => {
+    const updateRecord = useCallback((day: string, change: Partial<Pick<TodayRecord, 'done' | 'mode' | 'repeats'>>) => {
         const owner = userRef.current;
         if (!owner) return;
         saveTodayRecord({ ...loadTodayRecord(owner, day), ...change });
@@ -253,15 +256,15 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     const moveTo = useCallback((next: ReviewSessionData) => {
         const finished = next.index >= next.questions.length;
         if (!next.extra) {
-            const repeats = next.questions.slice(next.index).filter((entry) => entry.attempt > 1).map(({ item }) => ({ key: item.key, kind: item.kind }));
-            // 今天的题和要再看一遍的题都没有了才算做完；做完后不再因为别处的变化变回没做完。
-            updateRecord(next.day, { repeats, ...(finished && planSize(currentPlan()) === 0 ? { done: true } : {}) });
+            const repeats = next.questions.slice(next.index).filter((entry) => entry.attempt > 1).map(({ item, attempt }) => ({ key: item.key, kind: item.kind, attempt }));
+            // 开始时已经把当天剩下的都放进来了，答完就是做完，不再因为别处的变化变回没做完。
+            updateRecord(next.day, { repeats, ...(finished ? { done: true } : {}) });
         }
         commitSession(finished ? null : next);
         return finished;
-    }, [commitSession, currentPlan, updateRecord]);
+    }, [commitSession, updateRecord]);
 
-    // 复习途中删除的内容不再出现，别处（如 Codex）刚答过的也不再问第二遍；改过的例句以最新内容为准。
+    // 复习途中删除的内容不再出现，开始之后在别处（如 Codex）答过的也不再问第二遍；改过的例句以最新内容为准。
     useEffect(() => {
         const current = sessionRef.current;
         if (wordsLoading || !current) return;
@@ -269,8 +272,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         words.forEach((word) => latest.set(wordKey(word.id), word));
         sentences.forEach((sentence) => latest.set(sentenceKey(sentence.id), sentence));
         const dayOf = dayFormatter(timezoneRef.current.timezone);
-        const now = dayOf(new Date());
-        const answered = new Set(statesRef.current.filter((state) => state.lastReviewedAt && dayOf(state.lastReviewedAt) === now).map((state) => state.wordId));
+        const answered = new Set(statesRef.current.filter((state) => state.lastReviewedAt && dayOf(state.lastReviewedAt) >= current.day).map((state) => state.wordId));
         const questions: ReviewQuestion[] = [];
         current.questions.forEach((entry, index) => {
             if (index < current.index) { questions.push(entry); return; }
@@ -298,16 +300,20 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         const day = dayFormatter(timezoneRef.current.timezone)(new Date());
         const repeats: ReviewQuestion[] = [];
         if (!extra) {
-            for (const { key, kind } of loadTodayRecord(owner, day).repeats) {
+            const planned = new Set([...plan.practice, ...plan.triage].map((item) => item.key));
+            for (const { key, kind, attempt } of loadTodayRecord(owner, day).repeats) {
+                if (planned.has(key)) continue;
                 const word = kind === 'sentence' ? undefined : materials.current.words.find((entry) => wordKey(entry.id) === key);
                 const sentence = kind === 'sentence' ? materials.current.sentences.find((entry) => sentenceKey(entry.id) === key) : undefined;
-                if (word && kind !== 'sentence') repeats.push(question({ key, kind, word }, 2));
-                else if (sentence) repeats.push(question({ key, kind: 'sentence', sentence }, 2));
+                if (word && kind !== 'sentence') repeats.push(question({ key, kind, word }, attempt));
+                else if (sentence) repeats.push(question({ key, kind: 'sentence', sentence }, attempt));
             }
         }
         const questions = [...plan.practice, ...plan.triage].map((item) => question(item, 1)).concat(repeats);
-        if (questions.length) commitSession({ id: ++sessionIdRef.current, day, extra, questions, index: 0 });
-    }, [commitSession, currentPlan]);
+        if (!questions.length) return;
+        if (!extra) updateRecord(day, { mode: plan.mode });
+        commitSession({ id: ++sessionIdRef.current, day, extra, questions, index: 0 });
+    }, [commitSession, currentPlan, updateRecord]);
     const startSession = useCallback(() => begin(false), [begin]);
     const startExtraSession = useCallback(() => begin(true), [begin]);
     const endSession = useCallback(() => {
@@ -368,9 +374,9 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         return states.filter((state) => ids.has(state.wordId) && !state.wordId.startsWith('temp_')).length;
     }, [states, words, sentences]);
     const todayView = useMemo((): ReviewToday => {
-        const input = { words, sentences, pendingWordIds, states, today, timezone };
-        const plan = buildDailyPlan(input);
         const record = userId ? loadTodayRecord(userId, today) : null;
+        const input = { words, sentences, pendingWordIds, states, today, timezone, mode: record?.mode };
+        const plan = buildDailyPlan(input);
         const keys = new Set([...words.map((word) => wordKey(word.id)), ...sentences.map((sentence) => sentenceKey(sentence.id))]);
         const repeats = record?.repeats.filter((entry) => keys.has(entry.key)).length || 0;
         const remaining = planSize(plan) + repeats;

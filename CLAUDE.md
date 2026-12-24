@@ -50,7 +50,7 @@ AI-powered vocabulary learning PWA for Chinese speakers. Users enter English/Ger
 - `wordsCache.ts` / `sentencesCache.ts` — Compatibility helpers over the account-owned material store.
 - `materialStore.ts` / `materialQueue.ts` — Durable UUID-based requests, canonical records, receipts, aliases and per-owner synchronization. Preserve unowned legacy data as a recovery backup; never automatically upload it under the current account.
 - `srs.ts` — Scheduling maths (SM-2 variant), mirrored by the SQL function `learning_record_event`; change both or neither. Sentences use the TypeScript version on the server too (`server/sentenceReview.ts`).
-- `dailyPlan.ts` — Pure selection rules for the daily portion: `DAILY_SIZE` questions, or a triage mode (3 practice questions plus 30 never-reviewed old words) while the pre-2027 backlog lasts. It never exposes the total overdue count; keep it that way. `cloze.ts` finds the target word inside its example.
+- `dailyPlan.ts` — Pure selection rules for the daily portion: `DAILY_SIZE` questions, or a triage mode (3 practice questions plus 30 never-reviewed old words) while the pre-2027 backlog lasts. It never exposes the total overdue count; keep it that way. Items that share a source sentence appear at most once a day, because one answer reveals the others. `cloze.ts` finds the target word inside its example.
 - `audioCache.ts` — IndexedDB for TTS audio blobs. Key format: `{language}_{text}`.
 - `syncQueue.ts` — Coordinates material and review-event synchronization through the shared API. Temporary failures remain retryable; confirmed writes atomically update the material cache and remove the matching request.
 

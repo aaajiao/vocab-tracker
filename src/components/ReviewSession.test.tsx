@@ -6,9 +6,9 @@ import type { ReviewQuestion, ReviewToday } from '../hooks/useReview';
 import type { SavedSentence, Word } from '../types';
 import type { ReviewItem } from '../services/dailyPlan';
 
-const speak = vi.hoisted(() => vi.fn());
+const { speak, stop } = vi.hoisted(() => ({ speak: vi.fn(), stop: vi.fn() }));
 vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
-vi.mock('../services/tts', () => ({ speakWord: speak }));
+vi.mock('../services/tts', () => ({ speakWord: speak, stopSpeaking: stop }));
 
 const word: Word = { id: 'word-a', word: 'das Haus', meaning: '房子', language: 'de', example: 'Das Haus neben dem Haus ist groß.', exampleCn: '那栋房子旁边的房子很大。', category: 'daily', date: '2026-09-23', timestamp: 1, etymology: '来自古高地德语' };
 const sentence: SavedSentence = { id: 'sentence-a', sentence: 'Ich komme gleich.', sentence_cn: '我马上来。', language: 'de', scene: null, source_type: 'input', source_words: [], keywords: [{ word: 'gleich', meaning: '马上' }], created_at: '2026-09-01T00:00:00Z' };
@@ -119,6 +119,16 @@ describe('复习页面', () => {
             expect(labels()).toContain('看答案');
             await answer('记住了');
             expect(grade.mock.calls.map((call) => call[1])).toEqual(['forgot', 'forgot', 'forgot', 'known']);
+        });
+
+        it('换题或退出时停下朗读，不会把答案读进下一题', async () => {
+            await act(async () => root.render(<Harness questions={[ask('sentence'), ask('sentence', 2)]} />));
+            await wait(); await click('看答案'); await wait(); await click('朗读整句');
+            expect(speak).toHaveBeenCalledOnce(); expect(stop).not.toHaveBeenCalled();
+            await click('没想起来');
+            expect(stop).toHaveBeenCalledOnce();
+            await act(async () => root.render(null));
+            expect(stop).toHaveBeenCalledTimes(2);
         });
 
         it('可以中途退出', async () => {

@@ -2,7 +2,7 @@ import { useState, useMemo, useRef, useEffect, memo, Fragment } from 'react';
 import type { ReviewGrade } from '../types';
 import { Icons } from './Icons';
 import { GRADE_GUARD, LANGUAGE_CONFIG } from '../constants';
-import { speakWord } from '../services/tts';
+import { speakWord, stopSpeaking } from '../services/tts';
 import { generateCacheKey } from '../services/audioCache';
 import { findTargets } from '../services/cloze';
 import type { ReviewItem } from '../services/dailyPlan';
@@ -46,6 +46,8 @@ function ReviewCard({
 
     // 按钮随题目更换，焦点放到卡片上，键盘和读屏用户能接着往下读。
     useEffect(() => { faceRef.current?.focus({ preventScroll: true }); }, [revealed]);
+    // 离开这道题就停下朗读：忘了的题马上会再问一遍，继续读等于报答案。
+    useEffect(() => () => { stopSpeaking(); setSpeakingId(null); }, [setSpeakingId]);
 
     const word = item.kind === 'sentence' ? null : item.word;
     const sentence = item.kind === 'sentence' ? item.sentence : null;
