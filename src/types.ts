@@ -48,6 +48,7 @@ export interface GrammarPoint {
 export interface SentenceAnalysis {
     language: 'en' | 'de';
     sentence: string;    // 原句，原样保留大小写与标点
+    corrected?: string;  // 改正笔误后的句子，与原句相同时不带
     translation: string; // 整句地道中译
     keywords: SentenceKeyword[];
     grammar: GrammarPoint[];
@@ -56,6 +57,7 @@ export interface SentenceAnalysis {
 
 // AI response types
 export interface AIContent {
+    corrected?: string;  // 改正拼写和大小写后的写法，与输入相同时不带
     translation: string;
     example: string;
     exampleCn: string;

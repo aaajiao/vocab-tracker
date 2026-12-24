@@ -46,7 +46,7 @@ describe('callOpenAI request body', () => {
         fetchSpy.mockRestore();
     });
 
-    it('sends model "gpt-6-luna" with reasoning disabled and the translation token limit', async () => {
+    it('sends model "gpt-6-luna" with an explicit medium reasoning effort and room for it in the token limit', async () => {
         await getAIContent('hello', 'en', 'sk-test-key');
 
         expect(fetchSpy).toHaveBeenCalledOnce();
@@ -54,9 +54,9 @@ describe('callOpenAI request body', () => {
         const body = JSON.parse(init!.body as string);
 
         expect(body.model).toBe('gpt-6-luna');
-        expect(body.max_completion_tokens).toBe(2048);
+        expect(body.max_completion_tokens).toBe(8192);
         expect(body.max_tokens).toBeUndefined();
-        expect(body.reasoning_effort).toBe('none');
+        expect(body.reasoning_effort).toBe('medium');
     });
 
     const word: Word = {
@@ -67,21 +67,21 @@ describe('callOpenAI request body', () => {
 
     it.each([
         {
-            operation: 'example regeneration', limit: 1024,
+            operation: 'example regeneration',
             invoke: () => regenerateExample(word.word, word.meaning, word.language, 'sk-test-key'),
             content: { example: 'Hello, everyone!', exampleCn: '大家好！' }
         },
         {
-            operation: 'combined sentence generation', limit: 2048,
+            operation: 'combined sentence generation',
             invoke: () => generateCombinedSentence([word], word.language, 'sk-test-key'),
             content: { scene: '日常对话', sentence: 'Hello, everyone!', sentenceCn: '大家好！' }
         },
         {
-            operation: 'vocabulary expansion', limit: 4096,
+            operation: 'vocabulary expansion',
             invoke: () => generateVocabularyExpansion(word, 'sk-test-key'),
             content: { theme: '打招呼', expansions: [{ word: 'greet', meaning: '问候', sentence: 'Say hello to greet a friend.', sentenceCn: '说你好来问候朋友。', relationType: 'related' }] }
         }
-    ])('preserves the $limit token limit and response for $operation', async ({ limit, invoke, content }) => {
+    ])('uses the same settings and keeps the response for $operation', async ({ invoke, content }) => {
         fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
             choices: [{ message: { content: JSON.stringify(content) } }]
         }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
@@ -93,9 +93,9 @@ describe('callOpenAI request body', () => {
 
         expect(url).toBe('/api/openai/v1/chat/completions');
         expect(body.model).toBe('gpt-6-luna');
-        expect(body.max_completion_tokens).toBe(limit);
+        expect(body.max_completion_tokens).toBe(8192);
         expect(body.max_tokens).toBeUndefined();
-        expect(body.reasoning_effort).toBe('none');
+        expect(body.reasoning_effort).toBe('low');
     });
 
     it('sends Authorization header with bearer token', async () => {
@@ -139,7 +139,7 @@ describe('detectAndAnalyze', () => {
         fetchSpy?.mockRestore();
     });
 
-    it('sends model "gpt-6-luna" with reasoning disabled, 2048 completion tokens and a system prompt', async () => {
+    it('sends model "gpt-6-luna" with a system prompt, and thinks before answering', async () => {
         fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
             mockContent('{"inputType":"word","language":"en","translation":"你好","example":"hi","exampleCn":"你好","category":"daily","etymology":"none"}')
         );
@@ -151,9 +151,9 @@ describe('detectAndAnalyze', () => {
         const body = JSON.parse(init!.body as string);
 
         expect(body.model).toBe('gpt-6-luna');
-        expect(body.max_completion_tokens).toBe(2048);
+        expect(body.max_completion_tokens).toBe(8192);
         expect(body.max_tokens).toBeUndefined();
-        expect(body.reasoning_effort).toBe('none');
+        expect(body.reasoning_effort).toBe('medium');
         expect(body.messages[0].role).toBe('system');
         expect(body.messages[1].content).toContain('hello');
     });
@@ -201,6 +201,90 @@ describe('detectAndAnalyze', () => {
 
         const result = await detectAndAnalyze('hello', 'sk-test-key');
         expect(result).toBeNull();
+    });
+});
+
+describe('改正输入里的笔误', () => {
+    const answer = (value: object) => vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) } }] }), { status: 200 }));
+    const word = (fields: object) => ({ inputType: 'word', language: 'de', translation: '释义', example: 'x', exampleCn: 'x', category: 'daily', etymology: '', ...fields });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it.each([
+        ['错字', 'abshalten', { word: 'abschalten', partOfSpeech: 'verb' }, 'abschalten'],
+        ['名词小写', 'bahnhof', { word: 'bahnhof', partOfSpeech: 'noun' }, 'Bahnhof'],
+        ['手机键盘自动大写的形容词', 'Gefährlich', { word: 'Gefährlich', partOfSpeech: 'adjective' }, 'gefährlich'],
+        ['代词不当成名词', 'jeden', { word: 'jeden', partOfSpeech: 'pronoun' }, undefined],
+        ['敬称保持大写', 'Sie', { word: 'Sie', partOfSpeech: 'pronoun' }, undefined],
+        ['地名形容词保持大写', 'Berliner', { word: 'Berliner', partOfSpeech: 'adjective' }, undefined],
+        ['缩写开头的形容词不动', 'EU-weit', { word: 'EU-weit', partOfSpeech: 'adjective' }, undefined],
+        ['小写开头的名词写法不动', 'pH-Wert', { word: 'pH-Wert', partOfSpeech: 'noun' }, undefined],
+        ['写对的词', 'Bahnhof', { word: 'Bahnhof', partOfSpeech: 'noun' }, undefined],
+        ['短语保持自己的大小写', 'gute besserung', { word: 'gute Besserung', partOfSpeech: 'phrase' }, 'gute Besserung'],
+        ['只差引号样式', "wie geht's", { word: 'wie geht’s', partOfSpeech: 'phrase' }, undefined],
+        ['没有返回写法', 'Bahnhof', {}, undefined],
+    ])('单词：%s', async (_name, input, fields, corrected) => {
+        answer(word(fields));
+        expect((await detectAndAnalyze(input, 'k'))?.corrected).toBe(corrected);
+        expect((await getAIContent(input, 'de', 'k'))?.corrected).toBe(corrected);
+    });
+
+    it.each([
+        ['名词拼上冠词', { nounWithArticle: 'der Bahnhof', translation: '火车站' }, 'der Bahnhof; 火车站'],
+        ['用词典里的写法，不把冠词贴到输入的词形上', { word: 'Angestellter', nounWithArticle: 'der Angestellte', translation: '职员' }, 'der Angestellte; 职员'],
+        ['多个词的名词', { nounWithArticle: 'die Erste Hilfe', translation: '急救' }, 'die Erste Hilfe; 急救'],
+        ['两种性别', { nounWithArticle: 'der/die Angestellte', translation: '职员' }, 'der/die Angestellte; 职员'],
+        ['释义里已经有时不重复', { nounWithArticle: 'der Bahnhof', translation: 'der Bahnhof；火车站' }, 'der Bahnhof；火车站'],
+        ['不是名词就不加', { nounWithArticle: '', translation: '危险的' }, '危险的'],
+        ['没有冠词的写法忽略', { nounWithArticle: 'Bahnhof', translation: '火车站' }, '火车站'],
+    ])('德语释义：%s', async (_name, fields, meaning) => {
+        answer(word(fields));
+        expect((await detectAndAnalyze('x', 'k'))?.translation).toBe(meaning);
+        expect((await getAIContent('x', 'de', 'k'))?.translation).toBe(meaning);
+    });
+
+    it.each([
+        ['中文写成别的文字的词源整条不要', '由“zurück”（向后）和“halten”（ удерж住）组成。', ''],
+        ['来源语言的原词保留', '来自俄语 спутник（旅伴）。', '来自俄语 спутник（旅伴）。'],
+        ['假名保留', '来自日语 カラオケ：空＋オケ。', '来自日语 カラオケ：空＋オケ。'],
+        ['变音符号、长音和希腊字母照常保留', '源自希腊语 λόγος，经拉丁语 stāre 传入。', '源自希腊语 λόγος，经拉丁语 stāre 传入。'],
+    ])('词源：%s', async (_name, etymology, kept) => {
+        answer(word({ etymology }));
+        expect((await getAIContent('x', 'de', 'k'))?.etymology).toBe(kept);
+    });
+
+    it.each([
+        ['Umbrella', 'I always carry an umbrella.', 'umbrella'],
+        ['Umbrella', '', undefined],
+        ['Monday', 'See you on Monday.', undefined],
+        ['house', 'Our house is small.', undefined],
+    ])('英语单词 %s 的大小写以例句「%s」为准', async (input, example, corrected) => {
+        answer(word({ language: 'en', word: input, partOfSpeech: 'noun', example }));
+        expect((await detectAndAnalyze(input, 'k'))?.corrected).toBe(corrected);
+        expect((await getAIContent(input, 'en', 'k'))?.corrected).toBe(corrected);
+    });
+
+    it('英语单词不套用德语的大小写规则', async () => {
+        answer(word({ language: 'en', word: 'house', partOfSpeech: 'noun' }));
+        expect((await detectAndAnalyze('house', 'k'))?.corrected).toBeUndefined();
+    });
+
+    it('句子保留用户的原文，改正后的写法另外给出', async () => {
+        const sentence = (corrected: string) => ({ inputType: 'sentence', language: 'de', corrected, translation: '墙上有条裂缝。', keywords: [], grammar: [] });
+        answer(sentence('Die Wand hat einen Riss.'));
+        expect(await detectAndAnalyze('die wand hat eine Riss', 'k')).toMatchObject({ sentence: 'die wand hat eine Riss', corrected: 'Die Wand hat einen Riss.' });
+        answer(sentence('Die Wand hat einen Riss.'));
+        expect((await detectAndAnalyze('Die Wand hat einen Riss.', 'k'))?.corrected).toBeUndefined();
+    });
+
+    it('提示词不逼模型每条都写词源和语法点', async () => {
+        const fetchSpy = answer(word({}));
+        await detectAndAnalyze('Haus', 'k'); await getAIContent('Haus', 'de', 'k');
+        for (const [, init] of fetchSpy.mock.calls) {
+            const prompt = JSON.parse(init!.body as string).messages[1].content as string;
+            expect(prompt).not.toContain('ALWAYS give');
+            expect(prompt).toContain('拿不准就返回空字符串');
+        }
+        expect(JSON.parse(fetchSpy.mock.calls[0][1]!.body as string).messages[1].content).toContain('不要凑数');
     });
 });
 
