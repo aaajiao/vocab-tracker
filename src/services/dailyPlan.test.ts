@@ -102,6 +102,11 @@ describe('摸底期间的一份', () => {
         // 昨晚开始的一份，后 20 个旧词是今天答的
         const late = answered(old.words.slice(0, 20).map(({ id }) => id));
         expect([late.practice.length, late.triage.length]).toEqual([3, 10]);
+        // 其中有没想起来的，也不当成今天的练习
+        const start2 = new Map(start.map((entry) => [entry.wordId, entry]));
+        old.words.slice(0, 20).forEach(({ id }, i) => start2.set(id, applyGrade(start2.get(id)!, i < 2 ? 'forgot' : 'known', TODAY, new Date(Date.parse(at(TODAY)) + i * 9000).toISOString())));
+        const tired = plan({ words, states: [...start2.values()] });
+        expect([tired.practice.length, tired.triage.length]).toEqual([3, 10]);
         const codex = answered(learned.slice(0, 10).map(({ id }) => id));
         expect([codex.practice.length, codex.triage.length]).toEqual([0, 30]);
     });

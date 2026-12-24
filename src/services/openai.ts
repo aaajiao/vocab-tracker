@@ -116,25 +116,28 @@ function readEtymology(data: Fields): string {
     return GARBLED.test(etymology) ? '' : etymology;
 }
 
-/** 输入的是中文，里面可以夹着 PPT、T恤、Google Maps 这类外文词；外语句子里引用一两个汉字的不算。 */
+/** 含有汉字：中文、中外夹杂，或外语里提到中文的人名地名。 */
+export const hasChinese = (value: string): boolean => /\p{Script=Han}/u.test(value);
+/**
+ * 肯定是中文，要译成外语才能保存。里面可以夹着 PPT、T恤、Google Maps 这类外文词。
+ * 「My name is 李明」「google maps 导航」这类只看字面分不清，不算在内，由 AI 判断。
+ */
 export function isChinese(value: string): boolean {
     const han = value.match(/\p{Script=Han}/gu)?.length ?? 0;
     if (!han) return false;
     const foreign = value.match(/\p{Script=Latin}[\p{Script=Latin}\p{M}\d'’-]*/gu) ?? [];
-    if (han > foreign.length) return true;
-    // 缩写和品牌名都带大写；有普通的小写词，又以句号收尾或以外文收尾，才是一句外语。
-    const plain = foreign.filter((word) => !/\p{Lu}/u.test(word)).length;
-    const quotesChinese = /^\P{L}*\p{Script=Latin}/u.test(value)
-        && (plain > 0 && /[.?!]\P{L}*$/u.test(value) || plain > 2 && /\p{Script=Latin}\P{L}*$/u.test(value));
-    return !quotesChinese;
+    // 缩写和品牌名都带大写；有普通的小写词，又以外文开头或外文词不比汉字少，才可能是一句外语。
+    const plain = foreign.some((word) => !/\p{Lu}/u.test(word));
+    return !(plain && foreign.length > 1 && (/^\P{L}*\p{Script=Latin}/u.test(value) || foreign.length >= han));
 }
 /** 要保存的外语还是中文，或译了一半还夹着汉字。 */
-const untranslated = (result: string, input: string) => isChinese(result || input) || isChinese(input) && /\p{Script=Han}/u.test(result);
+const untranslated = (result: string, input: string) => isChinese(result || input) || isChinese(input) && hasChinese(result);
 
 // 译成德语的名词有时带冠词、有时不带，同一个词会存成两条。冠词写在释义开头，词本身不带。
+// 形容词变来的（der Deutsche、das Weiße Haus）去掉冠词后词尾也要变，照原样留着。
 function withoutArticle(word: string, data: Fields, input: string): string {
     const noun = /^(proper )?noun/i.test(text(data.partOfSpeech)) || word === text(data.nounWithArticle);
-    return noun && isChinese(input) ? word.replace(/^(der|die|das) (?=\p{L})/u, '') : word;
+    return noun && hasChinese(input) ? word.replace(/^(?:(?:der|das) (?=\S*[^e\s]$)|die (?=\S+$)(?!\S*en$))/u, '') : word;
 }
 
 function readContent(data: Fields, input: string, language: 'en' | 'de' | null): AIContent | null {
@@ -264,12 +267,18 @@ const WORD_SHAPE = '"word":"","partOfSpeech":"noun|proper noun|verb|adjective|ad
 // 输入的是中文：用户想知道外语怎么说
 // chosen：语言是用户亲手选定的，外语加中文注释的也要译成这种语言
 const chineseInput = (input: string, target: string, chosen = false) => {
-    if (!isChinese(input)) return '';
-    const name = getLanguageName(target);
+    if (!hasChinese(input)) return '';
+    const name = getLanguageName(target), kept = chosen ? `which you translate if it is not ${name}` : 'in its own language';
+    const wanted = `the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text without any Chinese characters${target === 'de' ? ', a noun in the form used without an article ("Leuchtturm", "Weißes Haus", "Deutscher")' : ''}; "translation" holds the Chinese.`;
+    const glossed = `English or German text with its Chinese translation beside it ("Haus 房子", "spill the beans 泄密")`;
+    if (!isChinese(input)) return `The input mixes Chinese with English or German. Decide first what it is:
+(1) an English or German sentence that only mentions a Chinese name, place or word ("My name is 李明", "I live in 上海", "What does 你好 mean?"): ordinary foreign text. Keep the Chinese part in it exactly as typed.
+(2) ${glossed}: the input is just that foreign text, ${kept}.
+(3) a Chinese phrase or sentence with foreign names in it ("google maps 导航", "app store 打不开了"): ${wanted}\n`;
     // 没有外文字母就不会是「外语词加中文注释」，不必多说
     const note = /\p{Script=Latin}/u.test(input)
-        ? ` Latin letters inside it (APP, PPT, WiFi, T恤, K歌, a brand) belong to the Chinese text: say the whole thing in ${name}. Only if the input is an English or German word, phrase or sentence with its Chinese translation beside it ("Haus 房子"), the input is just that foreign text, ${chosen ? `which you translate if it is not ${name}` : 'in its own language'}.` : '';
-    return `The input is Chinese: the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text without any Chinese characters; "translation" holds the Chinese.${note}\n`;
+        ? ` Latin letters inside it (APP, PPT, WiFi, T恤, K歌, a brand) belong to the Chinese text: say the whole thing in ${name}. Only if the input is ${glossed}, the input is just that foreign text, ${kept}.` : '';
+    return `The input is Chinese: ${wanted}${note}\n`;
 };
 
 // Get translation and contextual example

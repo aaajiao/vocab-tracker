@@ -278,8 +278,10 @@ describe('改正输入里的笔误', () => {
         answer(word({ word: 'Schirm', partOfSpeech: 'noun' })); expect((await getAIContent('雨伞', 'de', 'k'))?.corrected).toBe('Schirm');
     });
     it('中文里夹着外文词的也是中文；译了一半的不用', async () => {
-        for (const text of ['我想买一件T恤。', '今天的PPT还没做完。', '我用iPhone拍照', 'T恤', 'K歌', '3D打印', 'Haus 房子', 'Google Maps 导航', 'Apple Watch 表带', 'PDF 转 Word', 'USB Type-C 线', 'spill the beans 泄密']) expect(isChinese(text)).toBe(true);
-        for (const text of ['Haus', 'What does 你好 mean?', 'Ich mag 你好.', 'The word 你好 means hello', '', '123']) expect(isChinese(text)).toBe(false);
+        for (const text of ['我想买一件T恤。', '今天的PPT还没做完。', '我用iPhone拍照', 'T恤', 'K歌', '3D打印', 'Haus 房子', 'Google Maps 导航', 'Apple Watch 表带', 'PDF 转 Word', 'USB Type-C 线', '用 google maps 导航']) expect(isChinese(text)).toBe(true);
+        for (const text of ['Haus', 'What does 你好 mean?', 'Ich mag 你好.', '你好 means hello', '', '123']) expect(isChinese(text)).toBe(false);
+        // 只看字面分不清的，不能拦着不让存
+        for (const text of ['My name is 李明', 'I live in 上海浦东新区', 'Was bedeutet 加油？', 'google maps 导航', 'spill the beans 泄密']) expect(isChinese(text)).toBe(false);
         const fetch = answer({ inputType: 'sentence', language: 'en', corrected: 'I want to buy a T-shirt.', translation: '我想买一件T恤。', keywords: [], grammar: [] });
         expect(await detectAndAnalyze('我想买一件T恤。', 'k')).toMatchObject({ corrected: 'I want to buy a T-shirt.' });
         const prompt = JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
@@ -290,10 +292,23 @@ describe('改正输入里的笔误', () => {
         }
     });
 
+    it('分不清是外语还是中文的，由 AI 判断：外语里提到中文的照原样留着', async () => {
+        const sentence = (corrected: string) => ({ inputType: 'sentence', language: 'en', corrected, translation: '我叫李明。', keywords: [], grammar: [] });
+        const fetch = answer(sentence('My name is 李明'));
+        expect(await detectAndAnalyze('My name is 李明', 'k')).toMatchObject({ sentence: 'My name is 李明', translation: '我叫李明。' });
+        const prompt = JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
+        expect(prompt).toContain('Decide first what it is'); expect(prompt).not.toContain('The input is Chinese');
+        answer(word({ language: 'en', word: 'Google Maps navigation' })); expect(await detectAndAnalyze('google maps 导航', 'k')).toMatchObject({ corrected: 'Google Maps navigation' });
+        // 没有译，只改了大小写
+        answer(word({ language: 'en', word: 'Google Maps 导航' })); expect(await detectAndAnalyze('google maps 导航', 'k')).toBeNull();
+    });
+
     it('译出来的德语名词不带冠词，自己写的照旧', async () => {
         const noun = word({ word: 'der Leuchtturm', partOfSpeech: 'noun', nounWithArticle: 'der Leuchtturm', translation: '灯塔' });
         answer(noun); expect(await getAIContent('灯塔', 'de', 'k')).toMatchObject({ corrected: 'Leuchtturm', translation: 'der Leuchtturm; 灯塔' });
         answer(noun); expect((await getAIContent('der Leuchtturm', 'de', 'k'))?.corrected).toBeUndefined();
+        // 去掉冠词后词尾也要变的，留着冠词
+        for (const kept of ['das Weiße Haus', 'der Deutsche', 'die Deutschen']) { answer(word({ word: kept, partOfSpeech: 'noun' })); expect((await getAIContent('某个词', 'de', 'k'))?.corrected).toBe(kept); }
         answer(word({ word: 'die Nase voll haben', partOfSpeech: 'phrase' })); expect((await getAIContent('受够了', 'de', 'k'))?.corrected).toBe('die Nase voll haben');
     });
 

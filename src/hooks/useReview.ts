@@ -45,7 +45,7 @@ export interface ReviewToday {
     done: boolean;
     /** 今天的做完或没有到期内容时，是否还能多练一份。 */
     canPractiseMore: boolean;
-    /** 摸底时答“认识”的个数，只在本次打开期间统计。 */
+    /** 今天第一次答就“认识”的词数，按复习记录算，刷新或换设备后一样。 */
     knownAlready: number;
 }
 interface UseReviewProps {

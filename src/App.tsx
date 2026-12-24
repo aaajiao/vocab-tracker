@@ -20,7 +20,7 @@ import { PageSkeleton } from './components/Skeleton';
 import { DEBOUNCE_DELAY, AI_TYPING_DELAY, LOGOUT_FLUSH_MS, STORAGE_KEYS, CATEGORY_CONFIG, LANGUAGE_CONFIG, sceneFromRegister } from './constants';
 
 // Services
-import { getAIContent, detectAndAnalyze, isChinese, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
+import { getAIContent, detectAndAnalyze, hasChinese, isChinese, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
 import { speakWord } from './services/tts';
 import { generateCacheKey } from './services/audioCache';
 import { classifyInput } from './services/inputHeuristic';
@@ -221,7 +221,7 @@ function App() {
     const aiSeqRef = useRef(0);
     // AI 填进释义栏的内容；与现在的释义不同，说明是用户自己写的
     const filledMeaningRef = useRef('');
-    // 还没判断出是单词还是句子的原文（刚输入、正在判断或判断失败）；判断出来或用户自己选了，就清空
+    // 还没判断出是单词还是句子的原文（还没有 API Key、正在判断或判断失败）；判断出来或用户自己选了，就清空
     const undecidedRef = useRef<string | null>(null);
     // 保存最新的 newWord，供异步回调中读取（规避闭包捕获的过期值）
     const newWordRef = useRef(newWord);
@@ -270,8 +270,8 @@ function App() {
     // 真正要保存的文本：默认用改正后的写法，用户可以改回自己输入的
     const typedText = newWord.word.trim();
     const activeCorrection = correction?.typed === typedText ? correction : null;
-    // 输入的是中文：改正后的写法其实是译文，不能换回中文来保存
-    const translated = activeCorrection !== null && isChinese(typedText);
+    // 输入里有中文、改正后没有了：改正后的写法其实是译文，不能换回中文来保存
+    const translated = activeCorrection !== null && hasChinese(typedText) && !hasChinese(activeCorrection.fixed);
     const textToSave = activeCorrection && !activeCorrection.kept ? activeCorrection.fixed : typedText.replace(/\s+/g, ' ');
     const applyCorrection = (typed: string, fixed?: string) => setCorrection(fixed ? { typed, fixed, kept: false } : null);
 
@@ -287,8 +287,8 @@ function App() {
 
         aiTimeoutRef.current = setTimeout(async () => {
             const requestText = newWord.word.trim();
-            // 直接在表单里写的中文整句（写完了句末标点）：当句子译，不当成单词存
-            if (undecidedRef.current === requestText && isChinese(requestText) && /[。！？…]\P{L}*$/u.test(requestText)) {
+            // 中文整句不能当成单词译了存
+            if (undecidedRef.current === requestText && hasChinese(requestText)) {
                 await detectInput(requestText, newWord.language, 'word');
                 return;
             }
@@ -375,6 +375,7 @@ function App() {
         }
         aiSeqRef.current++;
         chosenLanguageRef.current = null;
+        undecidedRef.current = text;
         setIsAdding(true);
         // 文本已捕获进 text/newWord，立即清空搜索框：进入添加态后词列表不再被这段整句过滤成空
         setSearchQuery('');
@@ -532,7 +533,7 @@ function App() {
             setNewWord(prev => ({ ...prev, language }));
             setSentenceDraft(prev => (prev ? { ...prev, language } : prev));
             // 输入的是中文：译文跟着语言走，要按新语言重新译
-            if (apiKey && isChinese(typedText)) {
+            if (apiKey && (translated || isChinese(typedText))) {
                 newWordRef.current = { ...newWordRef.current, language };
                 void handleSwitchInputMode('sentence', true);
             }
@@ -546,14 +547,15 @@ function App() {
         setNewWord(prev => ({ ...prev, language, ...(outdated ? { meaning: '' } : {}), example: '', exampleCn: '', category: '', etymology: '' }));
         setCorrection(null);
         // 中文没有空格，判断出来之前表单总是先显示成单词：按新语言重新判断，不能直接当单词存
-        if (retranslate && undecidedRef.current === typedText && isChinese(typedText)) void detectInput(typedText, language, 'word');
+        if (retranslate && undecidedRef.current === typedText && hasChinese(typedText)) void detectInput(typedText, language, 'word');
     };
 
     // 修改原文即使旧分析失效，保存与朗读始终使用当前可见的原句。
     const handleInputTextChange = useCallback((text: string) => {
         aiSeqRef.current++;
         chosenLanguageRef.current = null;
-        undecidedRef.current = text.trim();
+        // 直接在表单里写的，写完了句末标点才当成可能是整句
+        undecidedRef.current = /[.!?。！？…]\P{L}*$/u.test(text) ? text.trim() : null;
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
         setAiLoading(false); setSentenceAiLoading(false);
         setNewWord(previous => ({ ...previous, word: text, meaning: '', example: '', exampleCn: '', category: '', etymology: '' }));

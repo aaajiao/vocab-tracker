@@ -408,6 +408,27 @@ describe('App draft and save recovery', () => {
         expect(button('保存到收藏')).toBeTruthy(); expect(host.textContent).toContain('Wir fahren morgen los.');
     });
 
+    it('没有密钥时写下的中文句子，补上密钥后按句子重新判断', async () => {
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', '昨天晚上停电了');
+        await act(async () => button('添加').click());
+        mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'en', corrected: 'The power went out last night.', translation: '昨天晚上停电了。', keywords: [], grammar: [] });
+        await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="设置"], [title="设置"]')!.click());
+        await act(async () => { await vi.waitFor(() => expect(Array.from(document.querySelectorAll('button')).find(item => item.textContent === '更换密钥')).toBeTruthy()); });
+        await act(async () => Array.from(document.querySelectorAll('button')).find(item => item.textContent === '更换密钥')!.click());
+        await act(async () => { await vi.waitFor(() => expect(mocks.detectAndAnalyze).toHaveBeenCalled(), { timeout: 2000 }); });
+        expect(button('保存到收藏')).toBeTruthy(); expect(mocks.getAIContent).not.toHaveBeenCalled();
+    });
+
+    it('外语句子里提到中文，没有 AI 也能存', async () => {
+        await act(async () => root.render(<App />));
+        await input('搜索词汇或输入新内容', 'I live in 上海 with my sister');
+        await act(async () => button('添加').click());
+        await input('整句中文翻译', '我和妹妹住在上海。');
+        await act(async () => button('保存到收藏').click());
+        expect(mocks.saveSentence).toHaveBeenCalledWith(expect.objectContaining({ sentence: 'I live in 上海 with my sister' }), expect.anything());
+    });
+
     it('把笔误改正后的写法存进词库，用户可以改回自己输入的', async () => {
         localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
         mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'word', language: 'de', corrected: 'Bahnhof', translation: 'der Bahnhof; 火车站', example: 'Der Bahnhof ist groß.', exampleCn: '火车站很大。', category: 'daily', etymology: 'Bahn（铁路）+ Hof（院子）' });

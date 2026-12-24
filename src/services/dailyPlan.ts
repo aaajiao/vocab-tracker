@@ -177,8 +177,12 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
 
     // 一份总是先练习、再过旧词：在第一个答上来的旧词之前没想起来的，是练习题。换设备接着答时只能这样分辨。
     const practiceDone = done.sentences + done.words;
-    const missedPractice = unsure.filter(({ at }) => at < firstKnown).sort((a, b) => a.at - b.at).slice(0, Math.max(0, TRIAGE_PRACTICE - practiceDone));
+    const leading = unsure.filter(({ at }) => at < firstKnown).sort((a, b) => a.at - b.at);
+    // 已经过到旧词了，练习却没做满、又还有到期的词：是昨晚那一份过了零点接着答的，今天的练习还没开始。
+    const carriedOver = firstKnown < Infinity && practiceDone + leading.length < TRIAGE_PRACTICE && missed.length + shaky.length + solid.length > 0;
+    const missedPractice = carriedOver ? [] : leading.slice(0, Math.max(0, TRIAGE_PRACTICE - practiceDone));
     // 本机没有记下模式（换了设备）又分不清时，看已经做了几道练习：摸底只有三道，超过就是平时的一份。
+    // 旧词只剩 20 个上下的那一两天，连着忘了几道再换设备，仍可能认错，只影响那天的题数。
     const triageDay = backlog - unsureBacklog >= TRIAGE_MIN_BACKLOG || (backlog - missedPractice.filter(({ old }) => old).length >= TRIAGE_MIN_BACKLOG
         && practiceDone + unsure.filter(({ at }) => at < lastPractice).length <= TRIAGE_PRACTICE);
     const mode = startedMode ?? (triageDay ? 'triage' : 'steady');
