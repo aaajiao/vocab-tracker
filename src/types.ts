@@ -159,7 +159,8 @@ export interface SentenceInput {
 }
 
 export interface SettingsPanelProps {
-    onSyncRequested?: () => Promise<void>;
+    /** 立即同步并重新读取；返回 false 表示没能把云端内容读完整。 */
+    onSyncRequested?: () => Promise<boolean | undefined>;
     onAudioCacheCleared?: () => void;
     userId: string;
     apiKey: string;

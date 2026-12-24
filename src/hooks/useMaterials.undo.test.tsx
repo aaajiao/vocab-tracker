@@ -8,7 +8,8 @@ import { getAllCachedWords, setCachedWords } from '../services/wordsCache';
 import { getAllCachedSentences, setCachedSentences } from '../services/sentencesCache';
 import { LearningApiError } from '../services/learningApi';
 import { getMaterialOperations, isHeld } from '../services/materialStore';
-import { sendHeldDeletes } from '../services/materialQueue';
+import { sendHeldDeletes, syncMaterialOperations } from '../services/materialQueue';
+import { applyMaterialEdits, planWordEdit, wordDraft } from '../services/materialEdit';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('../services/learningApi', async original => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
@@ -25,12 +26,12 @@ const writes = () => request.mock.calls.filter(call => call[1]?.method).map(call
 
 let root: Root, container: HTMLDivElement, words: ReturnType<typeof useWords>, sentences: ReturnType<typeof useSentences>;
 const showToast = vi.fn();
-function Probe({ owner }: { owner?: string }) { words = useWords({ userId: owner, isOnline: true, showToast }); sentences = useSentences({ userId: owner, isOnline: true, showToast }); return null; }
+function Probe({ owner, online = true }: { owner?: string; online?: boolean }) { words = useWords({ userId: owner, isOnline: online, showToast }); sentences = useSentences({ userId: owner, isOnline: online, showToast }); return null; }
 async function until(check: () => boolean | Promise<boolean>) {
     for (let i = 0; i < 300; i++) { await act(async () => { await new Promise(done => setTimeout(done, 2)); }); if (await check()) return; }
     throw new Error('材料 hook 没有完成');
 }
-async function render(owner?: string) { await act(async () => root.render(<Probe owner={owner} />)); await until(() => !words.loading); }
+async function render(owner?: string, online = true) { await act(async () => root.render(<Probe owner={owner} online={online} />)); await until(() => !words.loading); }
 /** 模拟云端：保存当前词句，删除后不再返回。 */
 let cloud: { words: Word[] };
 beforeEach(() => {
@@ -106,9 +107,47 @@ describe('联网删除与撤销', () => {
         await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
         expect(words.words.map(word => word.id)).toEqual([readded]); expect(writes()).toEqual(['DELETE', 'POST']);
     });
+    it('另一条改成了和刚删掉的一样的写法：说明没有恢复，不谎报', async () => {
+        const owner = crypto.randomUUID(), value = existingWord(), other = { ...existingWord(), word: 'Hause', meaning: '在家' }, kept = existingSentence();
+        const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (path: string, options?: { method?: string }) => options?.method === 'PATCH' ? { data: wordRow({ ...other, word: 'Haus' }) } : respond(path, options));
+        cloud.words = [value, other]; await setCachedWords([value, other], owner); await setCachedSentences([kept], owner); await render(owner, false); await until(() => sentences.savedSentences.length === 1);
+        await act(async () => { await words.deleteWord(value.id); });
+        await act(async () => { await applyMaterialEdits(owner, planWordEdit(other, { ...wordDraft(other), word: 'Haus' }, [], []), false); }); await until(() => words.words[0].word === 'Haus');
+        // 改名会先把同名的删除放行，撤销时云端可能已经删掉
+        const [removal] = (await getMaterialOperations(owner)).filter(op => op.action === 'delete'); expect(isHeld(removal)).toBe(false);
+        await act(async () => { await syncMaterialOperations(owner); });
+        await act(async () => { expect(await words.restoreWord(value)).toBe(true); });
+        expect(showToast).toHaveBeenLastCalledWith('info', '生词本里已经有「Haus」了，删掉的那一条没有恢复。'); expect(words.words.map(word => word.id)).toEqual([other.id]);
+        await act(async () => { await sentences.unsaveSentence(kept.id); });
+        await act(async () => { await sentences.saveSentence({ ...input, sentenceCn: '另一种译法' }); });
+        await act(async () => { await syncMaterialOperations(owner); });
+        await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(true); });
+        expect(showToast).toHaveBeenLastCalledWith('info', '收藏里已经有这句话了，删掉的那一条没有恢复。');
+    });
+});
+
+describe('云端已经有同样的内容', () => {
+    it('另一台设备加过的词句：说明保留原来的，不说已保存；离线补发时计入同步结果', async () => {
+        const owner = crypto.randomUUID(), theirs = existingWord(), sentence = existingSentence(); await render(owner);
+        request.mockImplementation(async (path: string, options?: { method?: string }) => options?.method ? { data: path === '/words' ? wordRow({ ...theirs, meaning: '家' }) : sentence } : { data: [], meta: { has_more: false } });
+        await act(async () => { expect(await words.addWord(newWord)).toBe(true); });
+        expect(showToast).toHaveBeenLastCalledWith('info', '该词已在生词本中，保留原来的内容');
+        expect(words.words).toMatchObject([{ id: theirs.id, meaning: '家' }]);
+        await act(async () => { expect(await sentences.saveSentence(input)).toBe(true); });
+        expect(showToast).toHaveBeenLastCalledWith('info', '这句话已经收藏，保留原来的内容'); expect(sentences.savedSentences.map(item => item.id)).toEqual([sentence.id]);
+        const offline = crypto.randomUUID(); await render(offline, false); await act(async () => { await words.addWord(newWord); });
+        expect(await syncMaterialOperations(offline)).toMatchObject({ synced: 1, merged: 1, failed: 0 });
+    });
 });
 
 describe('刷新与保存交错', () => {
+    it('刷新会说明有没有把云端内容读到本机', async () => {
+        const owner = crypto.randomUUID(); await render(owner);
+        await act(async () => { expect(await words.refreshFromServer()).toBe(true); });
+        request.mockRejectedValue(new LearningApiError('network_error', '断网'));
+        await act(async () => { expect(await words.refreshFromServer()).toBe(false); });
+    });
     it('下载词库时又保存了新内容，会重新下载而不是丢掉整份词库', async () => {
         const owner = crypto.randomUUID(); cloud.words = Array.from({ length: 5 }, (_, i) => ({ ...existingWord(), word: `Wort${i}` }));
         let release!: () => void; const gate = new Promise<void>(done => { release = done; }); let held = false;

@@ -52,6 +52,8 @@ export interface DailyPlanInput {
     pendingWordIds?: Set<string>;
     /** 今天第一次开始时定下的模式，中途不再改变。 */
     mode?: DailyPlan['mode'];
+    /** 今天在本机练习时答过、还要再来一遍的题。第一次忘记的旧词，状态和刚学的新词一样，靠它区分。 */
+    practised?: Set<string>;
     /** 做完之后再来一份：不扣除今天做过的数量；没有到期内容时提前拿后面的。 */
     extra?: boolean;
 }
@@ -90,7 +92,7 @@ export function newSentenceKind(item: ReviewItem, state: ReviewState | undefined
     return state.reps >= SAY_AFTER ? 'say' : 'gap';
 }
 
-export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, extra = false }: DailyPlanInput): DailyPlan {
+export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, practised, extra = false }: DailyPlanInput): DailyPlan {
     const dayOf = dayFormatter(timezone);
     const stateById = new Map(states.map((state) => [state.wordId, state]));
     const reviewedToday = (state: ReviewState) => state.lastReviewedAt !== null && dayOf(state.lastReviewedAt) === today;
@@ -105,7 +107,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     for (const word of words) {
         const state = stateById.get(word.id);
         if (!state || word.id.startsWith('temp_') || pendingWordIds?.has(word.id)) continue;
-        const firstReviewedToday = reviewedToday(state) && state.reps + state.lapses === 1;
+        const firstReviewedToday = reviewedToday(state) && state.reps + state.lapses === 1 && !practised?.has(wordKey(word.id));
         // 按今天开始时的数量判断是否还在摸底。只凭状态分不清今天是第一次答还是第一次忘，所以开始之后以记下的模式为准。
         if ((state.lastReviewedAt === null || firstReviewedToday) && word.timestamp < TRIAGE_BACKLOG_BEFORE && dayOf(word.timestamp) < today) backlog++;
         if (reviewedToday(state)) { noteText(word); if (firstReviewedToday) done.fresh++; else done.words++; continue; }
@@ -159,7 +161,8 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const past = extra ? { sentences: 0, words: 0, fresh: 0 } : done;
     let sentenceSlots: number, freshSlots: number, wordSlots: number;
     if (mode === 'triage') {
-        const left = Math.max(0, TRIAGE_PRACTICE - past.sentences - past.words);
+        // 多出来的“新词”其实是练习里第一次忘的词：别的设备上答的分不清，按数量算回练习。
+        const left = Math.max(0, TRIAGE_PRACTICE - past.sentences - past.words - Math.max(0, past.fresh - TRIAGE_FRESH));
         sentenceSlots = Math.min(left, Math.max(0, TRIAGE_SENTENCES - past.sentences));
         wordSlots = left - sentenceSlots;
         freshSlots = Math.max(0, TRIAGE_FRESH - past.fresh);

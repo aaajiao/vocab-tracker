@@ -39,6 +39,14 @@ async function rejectDuplicateWord(db: SupabaseClient, userId: string, id: strin
     const same = (text: string) => text.trim().toLowerCase();
     if ((data || []).some(row => same(row.word) === same(word))) throw new ApiError(409, 'duplicate_word', '生词本里已经有这个词');
 }
+/** 另一台设备已经收藏过同一句时返回那一条，不再存第二份。这个编号本身已有记录时，按重发的规则处理。 */
+async function sameSentence(db: SupabaseClient, userId: string, { id, sentence, language }: { id: string; sentence: string; language: string }) {
+    // 原文放在查询地址里，太长的不查，照常保存。
+    if (sentence.length > 500) return undefined;
+    const { data, error } = await db.from('saved_sentences').select(SENTENCE_COLUMNS).eq('user_id', userId).eq('language', language).eq('sentence', sentence).order('created_at').limit(10);
+    dbError(error);
+    return data?.some(row => row.id === id) ? undefined : data?.[0];
+}
 async function rpc(db: SupabaseClient, name: string, userId: string, args: Record<string, unknown>) { const { data, error } = await db.rpc(name, { p_user_id: userId, ...args }); dbError(error); return data; }
 async function savedPreferences(db: SupabaseClient, userId: string) {
     const { data, error } = await db.from('learning_preferences').select('language,timezone,session_size,duration_minutes,correction_style,interests').eq('user_id', userId).maybeSingle();
@@ -169,7 +177,7 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
             source_type: choice(body.source_type, 'source_type', ['word', 'combined', 'input'], 'combined'),
             keywords: sentenceAnnotations(body.keywords, 'keywords'), grammar: sentenceAnnotations(body.grammar, 'grammar'),
             ...(body.created_at === undefined ? {} : { created_at: createdTimestamp(body.created_at) }) };
-        return result(await rpc(db, 'learning_save_sentence', userId, { p_sentence: sentence }));
+        return result(await sameSentence(db, userId, sentence) || await rpc(db, 'learning_save_sentence', userId, { p_sentence: sentence }));
     }
     if (path === 'review' && method === 'GET') {
         read(); const saved = await savedPreferences(db, userId);

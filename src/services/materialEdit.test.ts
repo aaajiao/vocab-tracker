@@ -24,12 +24,12 @@ const editWord = (value: Word, patch: Partial<WordDraft>, words: Word[] = [value
 const editSentence = (value: SavedSentence, patch: Partial<SentenceDraft>, words: Word[] = []) => planSentenceEdit(value, { ...sentenceDraft(value), ...patch }, words);
 
 describe('算出要改的地方', () => {
-    it('只带上改过的字段；多一个空格或换行不算修改', () => {
+    it('只带上改过的内容，原文和译文总是一起；多一个空格或换行不算修改', () => {
         const value = word();
         expect(editWord(value, {})).toEqual([]);
         expect(editWord(value, { meaning: ' 裂缝\n' })).toEqual([]);
         expect(editWord(value, { word: ' Riss ', etymology: '' })).toEqual([{ kind: 'word', record: value, body: { word: 'Riss', etymology: '' } }]);
-        expect(editWord(value, { exampleCn: '墙上有\n一条缝。', category: '' })[0].body).toEqual({ example_cn: '墙上有 一条缝。', category: '' });
+        expect(editWord(value, { exampleCn: '墙上有\n一条缝。', category: '' })[0].body).toEqual({ example: 'Die Wand hat eine Riss.', example_cn: '墙上有 一条缝。', category: '' });
     });
     it('同一句例句在别的词和收藏里一起改，译文只改原来相同的', () => {
         const value = word(), sibling = word({ word: 'Wand' }), own = word({ word: 'haben', exampleCn: '我自己写的译文' });
@@ -37,14 +37,15 @@ describe('算出要改的地方', () => {
         const edits = editWord(value, { example: 'Die Wand hat einen Riss.', exampleCn: '墙上有一条裂缝。' }, [value, sibling, own, english, unrelated], [saved, sentence({ sentence: 'Hallo.' })]);
         expect(edits.slice(1)).toEqual([
             { kind: 'word', record: sibling, body: { example: 'Die Wand hat einen Riss.', example_cn: '墙上有一条裂缝。' } },
-            { kind: 'word', record: own, body: { example: 'Die Wand hat einen Riss.' } },
+            { kind: 'word', record: own, body: { example: 'Die Wand hat einen Riss.', example_cn: '我自己写的译文' } },
             { kind: 'sentence', record: saved, body: { sentence: 'Die Wand hat einen Riss.', sentence_cn: '墙上有一条裂缝。' } },
         ]);
     });
-    it('打开之后例句被换过时，原文和译文一起发，不会错配', () => {
-        const value = word(), live = { ...value, example: 'KI-Satz.', exampleCn: 'AI 译文' };
-        expect(editWord(value, { example: 'Die Wand hat einen Riss.' }, [live])[0].body).toEqual({ example: 'Die Wand hat einen Riss.', example_cn: '墙上有条缝。' });
-        expect(editWord(value, { meaning: '裂口' }, [live])[0].body).toEqual({ meaning: '裂口' });
+    it('只改译文时原文也一起发，别的设备刚换过例句也不会错配', () => {
+        const value = word(), sibling = word({ word: 'Wand' }), saved = sentence(), pair = { example: 'Die Wand hat eine Riss.', example_cn: '墙上有一条裂缝。' };
+        expect(editWord(value, { exampleCn: pair.example_cn }, [value, sibling], [saved]).map(edit => edit.body)).toEqual([pair, pair, { sentence: pair.example, sentence_cn: pair.example_cn }]);
+        expect(editSentence(saved, { sentenceCn: pair.example_cn }, [value]).map(edit => edit.body)).toEqual([{ sentence: pair.example, sentence_cn: pair.example_cn }, pair]);
+        expect(editWord(value, { meaning: '裂口' })[0].body).toEqual({ meaning: '裂口' });
     });
     it('清空例句或本来就没有例句时，不动别处', () => {
         const value = word(), empty = word({ example: '', exampleCn: '' });
@@ -68,12 +69,12 @@ describe('算出要改的地方', () => {
         expect(editWord(word({ word: 'schon' }), { word: 'schön' }, [], [sentence({ sentence: 'Das ist schon schön.', source_words: ['schon'] })])).toHaveLength(1);
         expect(editWord(word({ word: 'haus' }), { word: 'das Haus' }, [], [sentence({ sentence: 'Viele Häuser.', source_words: ['haus'] })])[1].body).toEqual({ source_words: ['das Haus'] });
         // 例句连同这个词一起换了，收藏的那句跟着换
-        expect(editWord(band, { word: 'Musikgruppe', example: 'Die Musikgruppe spielt laut.' }, [band], [saved])[1].body).toEqual({ sentence: 'Die Musikgruppe spielt laut.', source_words: ['Musikgruppe'], keywords: [{ word: 'Musikgruppe', meaning: '乐队' }] });
+        expect(editWord(band, { word: 'Musikgruppe', example: 'Die Musikgruppe spielt laut.' }, [band], [saved])[1].body).toEqual({ sentence: 'Die Musikgruppe spielt laut.', sentence_cn: '墙上有条缝。', source_words: ['Musikgruppe'], keywords: [{ word: 'Musikgruppe', meaning: '乐队' }] });
     });
     it('改句子时，用它当例句的词一起改；重点词和语法点能改能删', () => {
         const saved = sentence({ keywords: [{ word: 'Riss', meaning: '裂缝' }], grammar: [{ point: '编的', explanation: '不存在' }] }), value = word();
         expect(editSentence(saved, { sentence: 'Die Wand hat einen Riss.' }, [value, word({ example: 'Hallo.' })])).toEqual([
-            { kind: 'sentence', record: saved, body: { sentence: 'Die Wand hat einen Riss.' } }, { kind: 'word', record: value, body: { example: 'Die Wand hat einen Riss.' } },
+            { kind: 'sentence', record: saved, body: { sentence: 'Die Wand hat einen Riss.', sentence_cn: '墙上有条缝。' } }, { kind: 'word', record: value, body: { example: 'Die Wand hat einen Riss.', example_cn: '墙上有条缝。' } },
         ]);
         expect(editSentence(saved, { keywords: [{ word: 'der Riss ', meaning: '裂缝' }], grammar: [] })[0].body).toEqual({ keywords: [{ word: 'der Riss', meaning: '裂缝' }], source_words: ['der Riss'], grammar: [] });
         expect(editSentence({ ...saved, source_type: 'combined' }, { keywords: [] })[0].body).toEqual({ keywords: [] });
@@ -110,7 +111,8 @@ describe('保存修改', () => {
         const audio = generateCacheKey('de', 'Riß'); await setCachedAudio(audio, new Blob(['x']));
         const edits = editWord(value, { word: 'Riss', example: 'Die Wand hat einen Riss.' }, [value, other], [saved]);
         expect(await applyMaterialEdits(owner, edits, true)).toEqual({ status: 'saved', missed: 0 });
-        expect(sent()).toEqual([['PATCH', 'words', { word: 'Riss', example: 'Die Wand hat einen Riss.' }], ['PATCH', 'words', { example: 'Die Wand hat einen Riss.' }], ['PATCH', 'sentences', { sentence: 'Die Wand hat einen Riss.' }]]);
+        const pair = { example: 'Die Wand hat einen Riss.', example_cn: '墙上有条缝。' };
+        expect(sent()).toEqual([['PATCH', 'words', { word: 'Riss', ...pair }], ['PATCH', 'words', pair], ['PATCH', 'sentences', { sentence: pair.example, sentence_cn: pair.example_cn }]]);
         expect((await getAllCachedWords(owner)).find(item => item.id === value.id)).toEqual({ ...value, word: 'Riss', example: 'Die Wand hat einen Riss.' });
         expect((await getAllCachedSentences(owner))[0]).toMatchObject({ id: saved.id, sentence: 'Die Wand hat einen Riss.' });
         expect(await getMaterialOperations(owner)).toEqual([]); await vi.waitFor(async () => expect(await getCachedAudio(audio)).toBeNull());
@@ -137,6 +139,9 @@ describe('保存修改', () => {
         const [, saved] = await getAllCachedSentences(owner), target = (await getAllCachedSentences(owner)).find(item => item.sentence !== 'Hallo.') ?? saved;
         expect((await applyMaterialEdits(owner, editSentence(target, { sentence: 'Hallo.' }), true)).status).toBe('rejected');
         expect(request).not.toHaveBeenCalled(); expect(await getMaterialOperations(owner)).toEqual([]);
+        // 以前存重的两句，只改译文时照样能改
+        const twin = sentence({ sentence: 'Hallo.' }); await seed([value, other], [twin, sentence({ sentence: 'Hallo.' })]);
+        expect((await applyMaterialEdits(owner, editSentence(twin, { sentenceCn: '你好。' }), true)).status).toBe('saved');
         // 只改自己的大小写不算撞上
         expect((await applyMaterialEdits(owner, editWord(value, { word: 'riß' }), true)).status).toBe('saved');
     });

@@ -188,7 +188,7 @@ describe('词句 hook 的账号与持久化边界', () => {
             const owner = crypto.randomUUID(), waiting = deferred<unknown>(); if (cached) await setCachedWords([existingWord()], owner);
             request.mockImplementation(async () => waiting.promise);
             await render(owner); expect(words.loading).toBe(false); expect(words.words).toHaveLength(cached ? 1 : 0);
-            let refreshing!: Promise<void>; await act(async () => { refreshing = words.refreshFromServer(); });
+            let refreshing!: Promise<unknown>; await act(async () => { refreshing = words.refreshFromServer(); });
             expect(words.loading).toBe(false); expect(words.words).toHaveLength(cached ? 1 : 0);
             await act(async () => { waiting.resolve({ data: [], meta: {} }); await refreshing; });
         }

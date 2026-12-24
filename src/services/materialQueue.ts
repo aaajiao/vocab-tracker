@@ -18,7 +18,8 @@ export function sentenceFromApi(row: Record<string, unknown>): SavedSentence {
     if (typeof row.id !== 'string' || typeof row.sentence !== 'string') throw new Error('句子响应无效');
     return { ...row, sentence_cn: String(row.sentence_cn || ''), source_words: row.source_words || [], keywords: row.keywords || [], grammar: row.grammar || [] } as unknown as SavedSentence;
 }
-export interface MaterialSyncResult { synced: number; failed: number; deadLettered: number; errors: string[]; pending: number }
+/** merged：新增时云端早已有同样的内容，保留原来那一条的数量，已计入 synced。 */
+export interface MaterialSyncResult { synced: number; merged: number; failed: number; deadLettered: number; errors: string[]; pending: number }
 async function confirm(op: MaterialOperation, value?: Word | SavedSentence) {
     if (op.action === 'delete') {
         await removeReviewState(op.record_id, op.user_id); await removeReviewEventsForItem(op.user_id, op.record_id);
@@ -28,7 +29,7 @@ async function confirm(op: MaterialOperation, value?: Word | SavedSentence) {
 const STALLED_ATTEMPTS = 5;
 const running = new Map<string, Promise<MaterialSyncResult>>();
 async function process(owner: string): Promise<MaterialSyncResult> {
-    const result: MaterialSyncResult = { synced: 0, failed: 0, deadLettered: 0, errors: [], pending: 0 };
+    const result: MaterialSyncResult = { synced: 0, merged: 0, failed: 0, deadLettered: 0, errors: [], pending: 0 };
     const stalled = new Set<string>();
     for (let count = 0; count < 1000; count++) {
         const entries = await getMaterialOperations(owner);
@@ -52,8 +53,10 @@ async function process(owner: string): Promise<MaterialSyncResult> {
                 userId: owner, method: op.action === 'add' ? 'POST' : op.action === 'delete' ? 'DELETE' : 'PATCH',
                 ...(op.action === 'delete' ? {} : { body: op.body }), signal: AbortSignal.timeout(15000),
             });
-            await confirm(op, op.action === 'delete' ? undefined : op.kind === 'word' ? wordFromApi(response.data) : sentenceFromApi(response.data));
+            const value = op.action === 'delete' ? undefined : op.kind === 'word' ? wordFromApi(response.data) : sentenceFromApi(response.data);
+            await confirm(op, value);
             result.synced++;
+            if (op.action === 'add' && value?.id !== op.record_id) result.merged++;
         } catch (error) {
             // 删除本就幂等；记录已被另一端删除时，同样可以确认本地删除。
             if (op.action === 'delete' && error instanceof LearningApiError && error.status === 404) {
@@ -73,7 +76,7 @@ async function process(owner: string): Promise<MaterialSyncResult> {
     return result;
 }
 export async function syncMaterialOperations(owner: string): Promise<MaterialSyncResult> {
-    if (!owner) return { synced: 0, failed: 0, deadLettered: 0, errors: ['请先登录'], pending: 0 };
+    if (!owner) return { synced: 0, merged: 0, failed: 0, deadLettered: 0, errors: ['请先登录'], pending: 0 };
     const existing = running.get(owner); if (existing) return existing;
     const run: Promise<MaterialSyncResult> = Promise.resolve(typeof navigator !== 'undefined' && navigator.locks
         ? navigator.locks.request(`vocab-material-sync:${owner}`, () => process(owner)) : process(owner));

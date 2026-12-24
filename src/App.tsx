@@ -17,10 +17,10 @@ import PracticeHistoryPanel from './components/PracticeHistoryPanel';
 import { PageSkeleton } from './components/Skeleton';
 
 // Constants
-import { DEBOUNCE_DELAY, AI_TYPING_DELAY, LOGOUT_FLUSH_MS, STORAGE_KEYS, CATEGORY_CONFIG, sceneFromRegister } from './constants';
+import { DEBOUNCE_DELAY, AI_TYPING_DELAY, LOGOUT_FLUSH_MS, STORAGE_KEYS, CATEGORY_CONFIG, LANGUAGE_CONFIG, sceneFromRegister } from './constants';
 
 // Services
-import { getAIContent, detectAndAnalyze, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
+import { getAIContent, detectAndAnalyze, isChinese, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
 import { speakWord } from './services/tts';
 import { generateCacheKey } from './services/audioCache';
 import { classifyInput } from './services/inputHeuristic';
@@ -67,18 +67,18 @@ function App() {
     const { isOnline, pendingCount, failedCount = 0, isSyncing: networkSyncing, syncNow, refreshPendingCount } = useNetworkStatus({
         userId: user?.id,
         enabled: !unconfirmed,
-        onSyncComplete: (synced, failed, deadLettered) => {
+        onSyncComplete: (synced, failed, deadLettered, merged) => {
             if (synced > 0) {
-                showToast('success', `已同步 ${synced} 项`);
+                showToast('success', `已同步 ${synced} 项${merged ? `，其中 ${merged} 项云端已经有了，保留原来的内容` : ''}`);
                 // Refresh data from server after sync
                 refreshFromServer();
                 refreshSentencesFromServer();
                 refreshReviewFromServer();
             }
-            // deadLettered 是 failed 的子集（重试刚跨过上限、此后不再自动重试），
-            // 给出比普通失败更明确、可操作的提示；否则回退到通用的瞬时失败提示。
+            // deadLettered 是 failed 的子集：云端明确拒绝，不会再自动重试，要用户在设置里处理；
+            // 其余是临时失败，稍后自动重试。
             if (deadLettered > 0) {
-                showToast('error', `${deadLettered} 项多次同步失败，已暂停自动重试`);
+                showToast('error', `${deadLettered} 项没有同步成功，请到设置里处理`);
             } else if (failed > 0) {
                 showToast('error', `${failed} 项同步失败`);
             }
@@ -264,6 +264,8 @@ function App() {
     // 真正要保存的文本：默认用改正后的写法，用户可以改回自己输入的
     const typedText = newWord.word.trim();
     const activeCorrection = correction?.typed === typedText ? correction : null;
+    // 输入的是中文：改正后的写法其实是译文，不能换回中文来保存
+    const translated = activeCorrection !== null && isChinese(typedText);
     const textToSave = activeCorrection && !activeCorrection.kept ? activeCorrection.fixed : typedText.replace(/\s+/g, ' ');
     const applyCorrection = (typed: string, fixed?: string) => setCorrection(fixed ? { typed, fixed, kept: false } : null);
 
@@ -393,7 +395,8 @@ function App() {
         const result = await detectAndAnalyze(
             text,
             apiKey,
-            (msg) => { if (seq === aiSeqRef.current) showToast('error', msg); }
+            (msg) => { if (seq === aiSeqRef.current) showToast('error', msg); },
+            language
         );
 
         // 竞态防护：非最新请求直接丢弃，loading 由更新的请求负责收尾
@@ -486,7 +489,8 @@ function App() {
             const result = await detectAndAnalyze(
                 text,
                 apiKey,
-                (msg) => { if (seq === aiSeqRef.current) showToast('error', msg); }
+                (msg) => { if (seq === aiSeqRef.current) showToast('error', msg); },
+                draft.language
             );
             if (seq !== aiSeqRef.current) return;
             if (newWordRef.current.word.trim() === text) {
@@ -505,6 +509,11 @@ function App() {
         if (inputMode === 'sentence') {
             setNewWord(prev => ({ ...prev, language }));
             setSentenceDraft(prev => (prev ? { ...prev, language } : prev));
+            // 输入的是中文：译文跟着语言走，要按新语言重新译
+            if (apiKey && isChinese(typedText)) {
+                newWordRef.current = { ...newWordRef.current, language };
+                void handleSwitchInputMode('sentence', true);
+            }
             return;
         }
         aiSeqRef.current++;
@@ -995,7 +1004,7 @@ function App() {
 
             {editing && user && <EditDialog target={editing} words={words} sentences={savedSentences} apiKey={apiKey} isOnline={isOnline} onSave={saveEdits} onClose={() => setEditing(null)} />}
             {showSettings && user && <SettingsDialog onClose={() => setShowSettings(false)}>
-                <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); await Promise.allSettled([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); }} />
+                <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); const [wordsLoaded, sentencesLoaded] = await Promise.all([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); return wordsLoaded === false || sentencesLoaded === false ? false : true; }} />
             </SettingsDialog>}
 
             {!inReview && <>
@@ -1344,11 +1353,11 @@ function App() {
                             {activeCorrection.kept
                                 ? <span>按你输入的原样保存</span>
                                 // 句子卡片里已经显示改正后的整句，这里不重复
-                                : inputMode === 'sentence' ? <span>已改正笔误，保存下面这句</span>
-                                    : <span>已改正笔误，将保存为 <span className="font-semibold text-slate-800 dark:text-slate-100 wrap-anywhere">{activeCorrection.fixed}</span></span>}
-                            <button type="button" className="underline py-1" disabled={syncing || savingId !== null} onClick={() => setCorrection({ ...activeCorrection, kept: !activeCorrection.kept })}>
+                                : inputMode === 'sentence' ? <span>{translated ? `已译成${LANGUAGE_CONFIG[newWord.language].name}，保存下面这句` : '已改正笔误，保存下面这句'}</span>
+                                    : <span>{translated ? '将保存为 ' : '已改正笔误，将保存为 '}<span className="font-semibold text-slate-800 dark:text-slate-100 wrap-anywhere">{activeCorrection.fixed}</span></span>}
+                            {!translated && <button type="button" className="underline py-1" disabled={syncing || savingId !== null} onClick={() => setCorrection({ ...activeCorrection, kept: !activeCorrection.kept })}>
                                 {activeCorrection.kept ? '改用改正后的写法' : '保留我输入的'}
-                            </button>
+                            </button>}
                         </div>
                     )}
                     {inputMode === 'sentence' ? (

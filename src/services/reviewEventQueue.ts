@@ -139,6 +139,8 @@ export function projectReviewStates(canonical: ReviewState[], entries: QueuedRev
         const today = new Date(event.practiced_at).toLocaleDateString('sv-SE', { timeZone: event.timezone });
         const base = states.get(event.word_id) || initReviewState(event.word_id, today, event.practiced_at);
         if (base.lastReviewedAt && Date.parse(event.practiced_at) < Date.parse(base.lastReviewedAt)) continue;
+        // 今天已在别的设备上答过：这次只记入历史，不再推迟一次。与云端的规则一致。
+        if (base.lastReviewedAt && event.source === 'web' && today <= new Date(base.lastReviewedAt).toLocaleDateString('sv-SE', { timeZone: event.timezone })) continue;
         states.set(event.word_id, { ...applyGrade(base, event.grade, today, event.practiced_at), syncStatus: 'pending_upsert' });
     }
     return Array.from(states.values());

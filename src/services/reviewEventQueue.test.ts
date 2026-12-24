@@ -119,8 +119,10 @@ describe('review event outbox', () => {
         const base = cache.fromReviewRow(state({ reps: 7, interval_days: 20, last_reviewed_at: '2026-09-23T12:00:00.000Z', updated_at: '2026-09-23T12:00:01.000Z' }));
         const pending: QueuedReviewEvent = { sequence: 1, user_id: 'user-a', event: event('older'), status: 'pending' };
         expect(projectReviewStates([base], [pending])[0].reps).toBe(7);
-        const equal = { ...pending, event: event('equal', { practiced_at: '2026-09-23T12:00:00.000Z' }) };
-        expect(projectReviewStates([base], [equal])[0].reps).toBe(8);
+        // 当天已在别的设备上答过：同一天的第二次不再推迟；隔天的照常计算，跨日按作答时的时区。
+        const later = (practiced_at: string, timezone = 'UTC') => projectReviewStates([base], [{ ...pending, event: event('later', { practiced_at, timezone }) }])[0].reps;
+        expect(later('2026-09-23T12:00:00.000Z')).toBe(7); expect(later('2026-09-23T22:30:00.000Z')).toBe(7);
+        expect(later('2026-09-23T22:30:00.000Z', 'Europe/Berlin')).toBe(8); expect(later('2026-09-24T06:00:00.000Z')).toBe(8);
     });
 
     it('enqueues a given attempt once and rejects cross-account ID reuse', async () => {

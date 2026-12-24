@@ -4,7 +4,7 @@ import { findTargets } from './cloze';
 import { applyChanges, discardMaterialOperation, enqueueMaterial, getMaterialOperations, materialOperation, readMaterials, releaseMaterial } from './materialStore';
 import { notifyMaterialsChanged, syncMaterialOperations } from './materialQueue';
 
-// 修改已保存的词和句子。原编号不变，所以复习进度跟着留下；只发送真正改过的字段，不会盖掉另一台设备刚改的其他内容。
+// 修改已保存的词和句子。原编号不变，所以复习进度跟着留下；只发送真正改过的内容，不会盖掉另一台设备刚改的其他部分。原文和译文是一对，总是一起发。
 
 export type WordDraft = Pick<Word, 'word' | 'meaning' | 'example' | 'exampleCn' | 'category'> & { etymology: string };
 export interface SentenceDraft { sentence: string; sentenceCn: string; keywords: SentenceKeyword[]; grammar: GrammarPoint[] }
@@ -26,8 +26,8 @@ function wordBody(word: Word, draft: WordDraft): Record<string, unknown> {
     return {
         ...(changed(draft.word, word.word) ? { word: tidy(draft.word) } : {}),
         ...(changed(draft.meaning, word.meaning) ? { meaning: tidy(draft.meaning) } : {}),
-        ...(changed(draft.example, word.example) ? { example: tidy(draft.example) } : {}),
-        ...(changed(draft.exampleCn, word.exampleCn) ? { example_cn: tidy(draft.exampleCn) } : {}),
+        // 原文和译文总是一起发：只发一半的话，别的设备刚换过例句时会配错。
+        ...(changed(draft.example, word.example) || changed(draft.exampleCn, word.exampleCn) ? { example: tidy(draft.example), example_cn: tidy(draft.exampleCn) } : {}),
         ...(draft.category !== word.category ? { category: draft.category } : {}),
         ...(changed(draft.etymology, word.etymology) ? { etymology: tidy(draft.etymology) } : {}),
     };
@@ -39,8 +39,7 @@ function sentenceBody(sentence: SavedSentence, draft: SentenceDraft): Record<str
     const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b);
     const words = keywords(draft.keywords), wordsChanged = differs(words, keywords(before.keywords));
     return {
-        ...(changed(draft.sentence, before.sentence) ? { sentence: tidy(draft.sentence) } : {}),
-        ...(changed(draft.sentenceCn, before.sentenceCn) ? { sentence_cn: tidy(draft.sentenceCn) } : {}),
+        ...(changed(draft.sentence, before.sentence) || changed(draft.sentenceCn, before.sentenceCn) ? { sentence: tidy(draft.sentence), sentence_cn: tidy(draft.sentenceCn) } : {}),
         // 自己输入的句子，来源词就是重点词的单词部分，跟着一起改。
         ...(wordsChanged ? { keywords: words, ...(sentence.source_type === 'input' ? { source_words: words.map(item => item.word) } : {}) } : {}),
         ...(differs(grammar(draft.grammar), grammar(before.grammar)) ? { grammar: grammar(draft.grammar) } : {}),
@@ -50,10 +49,8 @@ function sentenceBody(sentence: SavedSentence, draft: SentenceDraft): Record<str
 /** 同一句话的原文和译文在别处怎么跟着改。译文只在原来相同的地方改，别处另写的译文保留。 */
 function followText(text: { from: string; to: string }, cn: { from: string; to: string }, other: { text: string; cn: string }): { text?: string; cn?: string } {
     if (!tidy(text.from) || !tidy(text.to) || tidy(other.text) !== tidy(text.from)) return {};
-    return {
-        ...(changed(text.to, text.from) ? { text: tidy(text.to) } : {}),
-        ...(changed(cn.to, cn.from) && tidy(cn.to) && tidy(other.cn) === tidy(cn.from) ? { cn: tidy(cn.to) } : {}),
-    };
+    const cnFollows = changed(cn.to, cn.from) && tidy(cn.to) !== '' && tidy(other.cn) === tidy(cn.from);
+    return changed(text.to, text.from) || cnFollows ? { text: tidy(text.to), cn: cnFollows ? tidy(cn.to) : tidy(other.cn) } : {};
 }
 
 /** 新旧两句至少一半的词相同，算改正而不是换成另一句。换成另一句时，别处的旧句子默认不动。 */
@@ -67,15 +64,12 @@ export function isCorrection(from: string, to: string): boolean {
 export function planWordEdit(word: Word, draft: WordDraft, words: Word[], sentences: SavedSentence[]): MaterialEdit[] {
     const body = wordBody(word, draft);
     if (isEmpty(body)) return [];
-    // 打开之后例句被换过（AI 刚写好，或别处改了）：原文和译文一起发，免得旧例句配上新译文。
-    const current = words.find(item => item.id === word.id);
-    if (current && changed(current.example, word.example) && ('example' in body || 'example_cn' in body)) Object.assign(body, { example: tidy(draft.example), example_cn: tidy(draft.exampleCn) });
     const edits: MaterialEdit[] = [{ kind: 'word', record: word, body }];
     const text = { from: word.example, to: draft.example }, cn = { from: word.exampleCn, to: draft.exampleCn };
     for (const other of words) {
         if (other.id === word.id || other.language !== word.language) continue;
         const next = followText(text, cn, { text: other.example, cn: other.exampleCn });
-        const change = { ...(next.text ? { example: next.text } : {}), ...(next.cn ? { example_cn: next.cn } : {}) };
+        const change = next.text ? { example: next.text, example_cn: next.cn } : {};
         if (!isEmpty(change)) edits.push({ kind: 'word', record: other, body: change });
     }
     const spelling = tidy(draft.word), renamed = Boolean(body.word);
@@ -89,7 +83,7 @@ export function planWordEdit(word: Word, draft: WordDraft, words: Word[], senten
         const isOld = (value: string) => follows && value !== spelling && sameSpelling(value, word.word);
         const keywords = sentence.keywords || [], sourceWords = sentence.source_words || [];
         const change = {
-            ...(next.text ? { sentence: next.text } : {}), ...(next.cn ? { sentence_cn: next.cn } : {}),
+            ...(next.text ? { sentence: next.text, sentence_cn: next.cn } : {}),
             ...(sourceWords.some(isOld) ? { source_words: sourceWords.map(value => isOld(value) ? spelling : value) } : {}),
             ...(keywords.some(item => isOld(item.word)) ? { keywords: keywords.map(item => isOld(item.word) ? { ...item, word: spelling } : item) } : {}),
         };
@@ -106,7 +100,7 @@ export function planSentenceEdit(sentence: SavedSentence, draft: SentenceDraft, 
     for (const word of words) {
         if (word.language !== sentence.language) continue;
         const next = followText(text, cn, { text: word.example, cn: word.exampleCn });
-        const change = { ...(next.text ? { example: next.text } : {}), ...(next.cn ? { example_cn: next.cn } : {}) };
+        const change = next.text ? { example: next.text, example_cn: next.cn } : {};
         if (!isEmpty(change)) edits.push({ kind: 'word', record: word, body: change });
     }
     return edits;
@@ -123,7 +117,7 @@ async function conflict(owner: string, { kind, record, body }: MaterialEdit): Pr
         const taken = (await readMaterials<Word>(owner, 'word')).find(item => item.id !== record.id && item.language === record.language && sameSpelling(item.word, body.word as string));
         if (taken) return `生词本里已经有「${taken.word}」了，换个写法再保存。`;
     }
-    if (kind === 'sentence' && typeof body.sentence === 'string' && (await readMaterials<SavedSentence>(owner, 'sentence')).some(item => item.id !== record.id && item.language === record.language && tidy(item.sentence) === body.sentence)) return '收藏里已经有这句话了。';
+    if (kind === 'sentence' && typeof body.sentence === 'string' && changed(body.sentence, (record as SavedSentence).sentence) && (await readMaterials<SavedSentence>(owner, 'sentence')).some(item => item.id !== record.id && item.language === record.language && tidy(item.sentence) === body.sentence)) return '收藏里已经有这句话了。';
     return undefined;
 }
 async function enqueue(owner: string, edit: MaterialEdit, partOf?: string): Promise<string> {

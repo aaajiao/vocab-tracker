@@ -2,7 +2,7 @@ import { useState, useCallback, useMemo, useRef } from 'react';
 import type { Word } from '../types';
 import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
 import { addPendingWord, markWordDeleted, wordBody } from '../services/wordsCache';
-import { getMaterialOperations, readMaterials, cancelUnsentMaterial, enqueueMaterial, isHeld, materialConfirmed, releaseMaterial } from '../services/materialStore';
+import { getMaterialOperations, readMaterials, cancelUnsentMaterial, enqueueMaterial, isHeld, materialConfirmed, confirmedRecordId, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, wordFromApi } from '../services/materialQueue';
 import { useMaterialCollection } from './useMaterialCollection';
 import { useToday } from './useToday';
@@ -12,6 +12,7 @@ interface UseWordsProps { userId: string | undefined; isOnline?: boolean; onLoad
 type NewWord = Omit<Word, 'id' | 'timestamp'>;
 const sameWord = (a: Pick<Word, 'word' | 'language'>, b: Pick<Word, 'word' | 'language'>) => a.word.trim().toLowerCase() === b.word.trim().toLowerCase() && a.language === b.language;
 const sameContent = (a: NewWord, b: NewWord) => sameWord(a, b) && a.meaning === b.meaning && a.example === b.example && a.exampleCn === b.exampleCn && (a.etymology || '') === (b.etymology || '');
+const notRestored = (word: Pick<Word, 'word'>) => `生词本里已经有「${word.word}」了，删掉的那一条没有恢复。`;
 export function useWords({ userId, isOnline = true, onLoadComplete, showToast, onPendingChange }: UseWordsProps) {
     const { values: words, valuesRef, pendingIds: pendingWordIds, loading, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<Word>({ userId, isOnline, kind: 'word', decode: wordFromApi, onLoadComplete, onError: message => showToast?.('error', message) });
     const [busy, setBusy] = useState<{ owner?: string; count: number }>({ owner: userId, count: 0 });
@@ -64,8 +65,13 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             await retryMaterialOperation(userId, id);
             const result = await syncMaterialOperations(userId); if (!isCurrent()) return false;
             await loadLocal(); onPendingChange?.();
-            if (!await materialConfirmed(userId, id)) { showToast?.('error', result.errors[0] || '尚未确认保存，已保留草稿和待同步请求，可重试。'); return false; }
-            intents.current.delete(fingerprint); if (!options.silent) showToast?.('success', options.restoreId ? '已恢复' : '已保存'); return true;
+            const saved = await confirmedRecordId(userId, id);
+            if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，已保留草稿和待同步请求，可重试。'); return false; }
+            intents.current.delete(fingerprint);
+            // 另一台设备已经加过同一个词：云端保留原来那一条，不能说成这次的内容已保存。
+            if (saved !== id) { if (!options.silent) showToast?.('info', options.restoreId ? notRestored(word) : '该词已在生词本中，保留原来的内容'); }
+            else if (!options.silent) showToast?.('success', options.restoreId ? '已恢复' : '已保存');
+            return true;
         } catch { if (isCurrent()) showToast?.('error', '保存未完成，草稿已保留，请重试或检查本机存储。'); return false; }
         // 中途退出登录也要归还计数，否则同一账号重新登录后表单会一直停在“保存中”。
         finally { setBusy(old => old.owner === userId ? { ...old, count: Math.max(0, old.count - 1) } : old); }
@@ -96,8 +102,13 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             if (await cancelUnsentMaterial(userId, 'word', word.id, 'delete')) { await loadLocal(); pendingNotice(); }
             const operations = (await getMaterialOperations(userId)).filter(op => op.kind === 'word');
             // 已经恢复，或撤销前又手动加回了同一个词：不再生成第二份。
-            const existing = (await readMaterials<Word>(userId, 'word')).find(item => item.id === word.id || sameWord(item, word));
-            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === word.id)) { if (isCurrent()) showToast?.('success', '已恢复'); return true; }
+            const words = await readMaterials<Word>(userId, 'word');
+            const existing = words.find(item => item.id === word.id) || words.find(item => sameWord(item, word));
+            if (existing && !operations.some(op => op.record_id === existing.id && op.restore_of === word.id)) {
+                // 期间另一个词改成了同样的写法：删掉的那一条回不来，要照实说。
+                const back = existing.id === word.id || sameContent(existing, word);
+                if (isCurrent()) showToast?.(back ? 'success' : 'info', back ? '已恢复' : notRestored(word)); return true;
+            }
             const deletion = operations.find(op => op.record_id === word.id && op.action === 'delete');
             const { id: _, timestamp: __, ...input } = word;
             return save(input, { restoreId: word.id, dependency: deletion?.id });

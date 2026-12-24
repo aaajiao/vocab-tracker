@@ -114,6 +114,14 @@ describe('learning API boundary', () => {
         expect((await request('sentences', 'POST', body, 'session-jwt')).status).toBe(200);
         const call = calls.find(call => call.url.pathname.endsWith('/learning_save_sentence'))!;
         expect(call.body).toMatchObject({ p_user_id: USER, p_sentence: { ...body, created_at: '2026-09-01T10:00:00.000Z' } });
+        // 另一台设备已收藏过同一句：返回原来那条，不再存第二份；自己的编号已有记录时按重发处理
+        const saves = () => calls.filter(call => call.url.pathname.endsWith('/learning_save_sentence')).length;
+        expect(saves()).toBe(1); rows = [{ id: WORD, sentence: body.sentence, sentence_cn: '原来的译文' }];
+        expect((await (await request('sentences', 'POST', body, 'session-jwt')).json()).data).toMatchObject({ id: WORD, sentence_cn: '原来的译文' }); expect(saves()).toBe(1);
+        const lookup = calls.at(-1)!.url.searchParams;
+        expect(lookup.get('user_id')).toBe(`eq.${USER}`); expect(lookup.get('language')).toBe('eq.de'); expect(lookup.get('sentence')).toBe(`eq.${body.sentence}`);
+        rows = [{ id: WORD, sentence: body.sentence }, { id: EVENT, sentence: body.sentence }];
+        expect((await request('sentences', 'POST', body, 'session-jwt')).status).toBe(200); expect(saves()).toBe(2);
         for (const patch of [{ keywords: [{ word: 'Haus' }] }, { grammar: [{ point: 'x', explanation: 'x', injection: 'y' }] }, { created_at: 'yesterday' }]) {
             expect((await request('sentences', 'POST', { ...body, ...patch }, 'session-jwt')).status).toBe(400);
         }

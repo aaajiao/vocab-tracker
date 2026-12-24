@@ -263,6 +263,21 @@ describe('改正输入里的笔误', () => {
         expect((await getAIContent(input, 'en', 'k'))?.corrected).toBe(corrected);
     });
 
+    it('输入中文时译成当前语言；没有译出来就不用，不会把中文当外语存', async () => {
+        const sentence = (fields: object) => ({ inputType: 'sentence', language: 'de', translation: '我想买一把新伞。', keywords: [], grammar: [], register: 'daily', ...fields });
+        const fetch = answer(sentence({ corrected: 'Ich möchte einen neuen Schirm kaufen.' }));
+        expect(await detectAndAnalyze('我想买一把新伞。', 'k', undefined, 'de')).toMatchObject({ language: 'de', corrected: 'Ich möchte einen neuen Schirm kaufen.' });
+        const prompt = () => JSON.parse(fetch.mock.lastCall![1]!.body as string).messages[1].content as string;
+        expect(prompt()).toContain('how to say it in German');
+        await detectAndAnalyze('Ich mag 你好.', 'k'); expect(prompt()).not.toContain('The input is Chinese');
+        for (const corrected of ['', '我想买一把新伞。', '我想买把新伞。']) {
+            answer(sentence({ corrected })); const onError = vi.fn();
+            expect(await detectAndAnalyze('我想买一把新伞。', 'k', onError)).toBeNull(); expect(onError).toHaveBeenCalled();
+        }
+        answer(word({ word: '雨伞' })); expect(await detectAndAnalyze('雨伞', 'k')).toBeNull(); expect(await getAIContent('雨伞', 'de', 'k')).toBeNull();
+        answer(word({ word: 'Schirm', partOfSpeech: 'noun' })); expect((await getAIContent('雨伞', 'de', 'k'))?.corrected).toBe('Schirm');
+    });
+
     it('英语单词不套用德语的大小写规则', async () => {
         answer(word({ language: 'en', word: 'house', partOfSpeech: 'noun' }));
         expect((await detectAndAnalyze('house', 'k'))?.corrected).toBeUndefined();

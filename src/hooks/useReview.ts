@@ -11,6 +11,13 @@ import { learningRequest, learningErrorMessage, LearningApiError, type ApiReview
 import { useNewSentences } from './useNewSentences';
 import { useToday } from './useToday';
 
+/** 今天已经开始过的话，本机记下的模式和练过的题。 */
+function startedPlan(userId: string | undefined, day: string): { mode?: DailyPlan['mode']; practised?: Set<string> } {
+    if (!userId) return {};
+    const { mode, repeats } = loadTodayRecord(userId, day);
+    return { mode, practised: new Set(repeats.map(({ key }) => key)) };
+}
+
 function deviceTimezone(): string { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
 
 /** 一道题。attempt 从 1 开始，大于 1 的是当次末尾的重复，只在本机进行。 */
@@ -272,8 +279,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     /** 按当前内存中的数据出题，不等下一次渲染。 */
     const currentPlan = useCallback((extra = false) => {
         const zone = timezoneRef.current.timezone, day = dayFormatter(zone)(new Date());
-        const mode = userRef.current ? loadTodayRecord(userRef.current, day).mode : undefined;
-        return buildDailyPlan({ ...materials.current, states: statesRef.current, today: day, timezone: zone, mode, extra });
+        return buildDailyPlan({ ...materials.current, states: statesRef.current, today: day, timezone: zone, ...startedPlan(userRef.current, day), extra });
     }, []);
     const updateRecord = useCallback((day: string, change: Partial<Pick<TodayRecord, 'done' | 'mode' | 'repeats'>>) => {
         const owner = userRef.current;
@@ -422,7 +428,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     }, [states, words, sentences]);
     const todayView = useMemo((): ReviewToday => {
         const record = userId ? loadTodayRecord(userId, today) : null;
-        const input = { words, sentences, pendingWordIds, states, today, timezone, mode: record?.mode };
+        const input = { words, sentences, pendingWordIds, states, today, timezone, ...startedPlan(userId, today) };
         const plan = buildDailyPlan(input);
         const keys = new Set([...words.map((word) => wordKey(word.id)), ...sentences.map((sentence) => sentenceKey(sentence.id))]);
         const repeats = record?.repeats.filter((entry) => keys.has(entry.key)).length || 0;
@@ -441,7 +447,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         // 只是在刷新：正在写的接着写，刷新完再按新的计划来
         if (loading || wordsLoading) return;
         const input = { words, sentences, pendingWordIds, states, timezone };
-        const plans = [buildDailyPlan({ ...input, today, mode: loadTodayRecord(userId, today).mode }), buildDailyPlan({ ...input, today: addDays(today, 1) })];
+        const plans = [buildDailyPlan({ ...input, today, ...startedPlan(userId, today) }), buildDailyPlan({ ...input, today: addDays(today, 1) })];
         const items = plans.flatMap((plan) => [...plan.practice, ...plan.triage]);
         const stateById = new Map(states.map((state) => [state.wordId, state]));
         const targets = new Map<string, Word>();

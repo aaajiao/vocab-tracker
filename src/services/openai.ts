@@ -116,9 +116,13 @@ function readEtymology(data: Fields): string {
     return GARBLED.test(etymology) ? '' : etymology;
 }
 
+/** 整段都是中文，没有一个外文字母。 */
+export const isChinese = (value: string) => /\p{Script=Han}/u.test(value) && !/\p{Script=Latin}/u.test(value);
+
 function readContent(data: Fields, input: string, language: 'en' | 'de' | null): AIContent | null {
     const word = readWord(data, language), translation = readMeaning(data, language);
-    if (!translation) return null;
+    // 输入中文时要的是外语说法；没有给出来就不能用，否则会把中文当成外语词存进去。
+    if (!translation || isChinese(word || input)) return null;
     return {
         ...readCorrection(word, input), translation, example: text(data.example), exampleCn: text(data.exampleCn),
         category: sanitizeCategory(data.category), etymology: readEtymology(data)
@@ -239,6 +243,13 @@ const WORD_RULES = `- word: the input with ONLY its mistakes corrected: spelling
 
 const WORD_SHAPE = '"word":"","partOfSpeech":"noun|proper noun|verb|adjective|adverb|phrase|...","nounWithArticle":"","translation":"","example":"","exampleCn":"","category":"","etymology":""';
 
+// 输入的是中文：用户想知道外语怎么说
+const chineseInput = (input: string, target: string) => {
+    if (!isChinese(input)) return '';
+    const name = getLanguageName(target);
+    return `The input is Chinese: the learner wants to know how to say it in ${name}. So language is "${target}", and wherever the rules below say "the input", use the most natural ${name} way to say it. "word" or "corrected" holds this ${name} text, never Chinese; "translation" holds the Chinese.\n`;
+};
+
 // Get translation and contextual example
 export async function getAIContent(input: string, sourceLang: string, apiKey: string, onError?: (message: string) => void): Promise<AIContent | null> {
     const langName = getLanguageName(sourceLang);
@@ -249,7 +260,7 @@ export async function getAIContent(input: string, sourceLang: string, apiKey: st
             {
                 role: "user",
                 content: `Explain this ${langName} word or phrase to a learner: "${input}"
-
+${chineseInput(input, sourceLang)}
 Rules:
 ${WORD_RULES}
 
@@ -265,7 +276,8 @@ Respond in this exact JSON format only, no other text:
 }
 
 // 单次调用完成「分类 + 分析」：判断输入是单词还是句子，并返回对应的结构化结果
-export async function detectAndAnalyze(input: string, apiKey: string, onError?: (message: string) => void): Promise<DetectResult | null> {
+// target：输入中文时译成哪种语言，用界面上当前选中的语言
+export async function detectAndAnalyze(input: string, apiKey: string, onError?: (message: string) => void, target: 'en' | 'de' = 'en'): Promise<DetectResult | null> {
     return callOpenAI<DetectResult>(
         [
             {
@@ -281,7 +293,7 @@ STEP 1 — Classify inputType:
 - "sentence": a complete sentence or clause with a subject and predicate, OR text ending with sentence-final punctuation, OR 5+ words.
 
 STEP 2 — Detect language: "en" (English) or "de" (German).
-
+${chineseInput(input, target)}
 STEP 3 — Produce output based on inputType.
 
 If inputType is "word", respond EXACTLY in this shape:
@@ -311,7 +323,7 @@ Respond with the single matching JSON object only, no other text.`
                 const content = readContent(data, input, language);
                 return content && { inputType: 'word', language, ...content };
             }
-            if (data.inputType !== 'sentence' || !text(data.translation)) return null;
+            if (data.inputType !== 'sentence' || !text(data.translation) || isChinese(text(data.corrected) || input)) return null;
             return {
                 inputType: 'sentence', language, sentence: input, ...readCorrection(text(data.corrected), input), translation: text(data.translation),
                 keywords: list(data.keywords, readKeyword), grammar: list(data.grammar, readGrammar),

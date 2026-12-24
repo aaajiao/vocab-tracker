@@ -70,6 +70,18 @@ describe('摸底期间的一份', () => {
         expect(ids(extra.triage).some((id) => Number(id.slice(4)) < 30)).toBe(false);
     });
 
+    it('练习里第一次忘的旧词不占新词的位置，换设备也不会多出题', () => {
+        const old = backlog(100), learned = [word('p-0'), word('p-1')], saved = sentence('s-0');
+        const before = [...old.states, solid('p-0', '2027-03-09'), solid('p-1', '2027-03-09'), missed('s-0', '2027-03-09')];
+        const answer = (count: number) => before.map((entry, i) => i < count || i >= 100 ? applyGrade(entry, entry.wordId === 'p-0' ? 'forgot' : 'known', TODAY, at(TODAY)) : entry);
+        const input = { words: [...old.words, ...learned], sentences: [saved], mode: 'triage' as const };
+        // 退出再继续：本机记得 p-0 还要再来一遍
+        expect(plan({ ...input, states: answer(5) }).triage).toHaveLength(24);
+        expect(plan({ ...input, states: answer(5), practised: new Set(['word:p-0']) })).toMatchObject({ practice: [], triage: { length: 25 } });
+        // 另一台设备没有这份记录，全部做完后也是做完
+        expect(all(plan({ ...input, states: answer(30) }))).toEqual([]);
+    });
+
     it('上线后存的词再多也不会重新进入摸底', () => {
         const words = many(80, (i) => word(`new-${i}`));
         expect(plan({ words, states: words.map(({ id }) => state(id)) }).mode).toBe('steady');
