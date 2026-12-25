@@ -13,12 +13,12 @@ import ToastContainer from './components/ToastContainer';
 import SentenceCard from './components/SentenceCard';
 import ReviewSession from './components/ReviewSession';
 import QuickQuestion from './components/QuickQuestion';
-import StorySection, { hasHomeStory } from './components/StorySection';
+import StorySection from './components/StorySection';
 import PracticeHistoryPanel from './components/PracticeHistoryPanel';
 import { PageSkeleton } from './components/Skeleton';
 
 // Constants
-import { DEBOUNCE_DELAY, AI_TYPING_DELAY, ANSWER_SYNC_QUIET, LOGOUT_FLUSH_MS, STORAGE_KEYS, CATEGORY_CONFIG, LANGUAGE_CONFIG, registerFromScene, sceneFromRegister } from './constants';
+import { DEBOUNCE_DELAY, AI_TYPING_DELAY, ANSWER_SYNC_QUIET, GRADE_GUARD, LOGOUT_FLUSH_MS, STORAGE_KEYS, TABS, CATEGORY_CONFIG, LANGUAGE_CONFIG, registerFromScene, sceneFromRegister, type TabId } from './constants';
 
 // Services
 import { getAIContent, detectAndAnalyze, hasChinese, isChinese, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
@@ -32,7 +32,7 @@ import { supabase } from './supabaseClient';
 import { getLegacyReviewBackup, discardLegacyReviewBackup } from './services/reviewCache';
 import { sendHeldDeletes } from './services/materialQueue';
 import { applyMaterialEdits, type MaterialEdit } from './services/materialEdit';
-import { givesAway, wordKey, type ReviewItem } from './services/dailyPlan';
+import { givesAway, type ReviewItem } from './services/dailyPlan';
 import { discardFailedReviewEvents, getReviewEvents, retryFailedReviewEvents } from './services/reviewEventQueue';
 
 // Hooks
@@ -42,7 +42,6 @@ import { useWords } from './hooks/useWords';
 import { useSentences } from './hooks/useSentences';
 import { useReview, type ReviewAnswer } from './hooks/useReview';
 import { useStory } from './hooks/useStory';
-import { useHomeSlot } from './hooks/useHomeSlot';
 import { useDebounce } from './hooks/useDebounce';
 import { useToast } from './hooks/useToast';
 import { useUndo } from './hooks/useUndo';
@@ -153,9 +152,13 @@ function App() {
     const storyView = useStory({ userId: user?.id, words, states: reviewStates, day: reviewDay, ready: materialsReady, apiKey, isOnline });
 
     // Local state
-    const [activeTab, setActiveTab] = useState<'all' | 'en' | 'de' | 'saved' | 'review'>('all');
+    const [activeTab, setActiveTab] = useState<TabId>('all');
+    // 复习和故事有自己的内容，不列词句
+    const listed = activeTab !== 'review' && activeTab !== 'story';
     const [searchQuery, setSearchQuery] = useState('');
     const debouncedSearchQuery = useDebounce(searchQuery, DEBOUNCE_DELAY);
+    // 读故事时查一个存过的词：先列出搜到的，清空以后故事还在原处
+    const lookingUp = activeTab === 'story' && searchQuery.trim() !== '' && debouncedSearchQuery.trim() !== '';
     // 「句子」这一页的语言过滤（本地状态，仅影响这一页的展示）
     const [savedLanguageFilter, setSavedLanguageFilter] = useState<SentenceLanguageFilter>('all');
     const [isAdding, setIsAdding] = useState(false);
@@ -182,7 +185,7 @@ function App() {
         setHomeQuestionOff(off);
         if (off) localStorage.setItem(STORAGE_KEYS.HOME_QUESTION_OFF, 'true'); else localStorage.removeItem(STORAGE_KEYS.HOME_QUESTION_OFF);
     }, []);
-    const quietForToday = useCallback(() => { quietHome(); showToast('info', '今天首页不再出题和故事，复习页里还能接着练。想一直关掉，可以到设置里'); }, [quietHome, showToast]);
+    const quietForToday = useCallback(() => { quietHome(); showToast('info', '今天首页不再出题，也不提故事，「复习」和「故事」里照常。想一直关掉，可以到设置里'); }, [quietHome, showToast]);
     // 在哪个标签下刚存完词句：那里也出一题，切走就收起
     const [savedOn, setSavedOn] = useState<typeof activeTab | null>(null);
     useEffect(() => { setSavedOn(previous => previous === activeTab ? previous : null); }, [activeTab]);
@@ -190,7 +193,7 @@ function App() {
     const [justSaved, setJustSaved] = useState(false);
     // 保存要等一会儿，期间可能已经切到别处
     const activeTabRef = useRef(activeTab); activeTabRef.current = activeTab;
-    const noteSaved = useCallback((tab: typeof activeTab) => { setSavedOn(tab); setJustSaved(true); }, []);
+    const noteSaved = useCallback((tab: TabId) => { setSavedOn(tab); setJustSaved(tab !== 'review' && tab !== 'story'); }, []);
     // 在首页每答一题都会同步：刚答完的几秒里先不出同步提示，免得页面跟着上下跳
     const [answering, setAnswering] = useState(false);
     const bannerShown = useRef(false);
@@ -284,6 +287,15 @@ function App() {
         setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
         setSentenceLoading(false); setExpansionLoading(false); dismissUndo();
     }, [user?.id, dismissUndo]);
+    /** 从首页那一句过来：原来的按钮没了，焦点交给选中的标签，页面从头看起。 */
+    const followTab = useRef(false);
+    // 答完一题换上下一题时，那一句会移到刚才的按钮底下：连点的第二下不算
+    const homeShown = useRef({ id: homeQuestion?.id, at: 0 });
+    useEffect(() => { if (homeShown.current.id !== homeQuestion?.id) homeShown.current = { id: homeQuestion?.id, at: homeShown.current.id === undefined ? 0 : Date.now() }; }, [homeQuestion?.id]);
+    const openStory = useCallback(() => {
+        if (Date.now() - homeShown.current.at < GRADE_GUARD) return;
+        followTab.current = true; setActiveTab('story');
+    }, []);
     // 标签栏放不下时会横向滚动：选中的标签要完整露出来
     useEffect(() => {
         const bar = tabBarRef.current;
@@ -292,6 +304,8 @@ function App() {
         const barBox = bar.getBoundingClientRect(), tabBox = tab.getBoundingClientRect();
         if (tabBox.left < barBox.left) bar.scrollLeft -= barBox.left - tabBox.left + 4;
         else if (tabBox.right > barBox.right) bar.scrollLeft += tabBox.right - barBox.right + 4;
+        if (followTab.current) { tab.focus({ preventScroll: true }); window.scrollTo(0, 0); }
+        followTab.current = false;
     }, [activeTab]);
 
     useEffect(() => { generationSeq.current++; setSentenceLoading(false); setExpansionLoading(false); }, [activeTab]);
@@ -421,7 +435,7 @@ function App() {
         const known = classifyInput(`${text}.`) === 'sentence' ? findSentence(savedSentences, text) : undefined;
         if (known) {
             if (activeTab === 'saved') setSavedLanguageFilter(previous => previous === known.language ? previous : 'all');
-            else if (activeTab !== known.language) setActiveTab('all');
+            else if (activeTab !== known.language && activeTab !== 'story') setActiveTab('all');
             setTodayFilter(false);
             showToast('info', '这句话已经存过了');
             return;
@@ -797,8 +811,8 @@ function App() {
 
     const today = useToday();
     // 当前标签下要列的单词和句子，按日期分段
-    const groups = useMemo(() => activeTab === 'review' ? [] : groupEntries(words, savedSentences, { tab: activeTab, sentenceLanguage: savedLanguageFilter, query: debouncedSearchQuery, todayOnly: todayFilter, today }),
-        [words, savedSentences, activeTab, savedLanguageFilter, debouncedSearchQuery, todayFilter, today]);
+    const groups = useMemo(() => !listed && !lookingUp ? [] : groupEntries(words, savedSentences, { tab: listed ? activeTab : 'all', sentenceLanguage: savedLanguageFilter, query: debouncedSearchQuery, todayOnly: todayFilter, today }),
+        [words, savedSentences, listed, lookingUp, activeTab, savedLanguageFilter, debouncedSearchQuery, todayFilter, today]);
     const counts = useMemo(() => countEntries(words, savedSentences, today), [words, savedSentences, today]);
     const wordCounts = useMemo(() => ({ en: words.filter(word => word.language === 'en').length, de: words.filter(word => word.language === 'de').length }), [words]);
 
@@ -936,7 +950,7 @@ function App() {
 
         setShowExpansion(false);
         setExpansionData(null);
-        noteSaved(activeTab);
+        if (activeTabRef.current === activeTab) noteSaved(activeTab);
     };
 
     const toggleWordSelection = (index: number) => {
@@ -950,27 +964,21 @@ function App() {
     };
 
     // 首页上的一题。正在添加、搜索或筛选时让开；存完词句后，在当前标签下也出现
-    const showQuickQuestion = !homeQuestionOff && (activeTab === 'all' || (savedOn === activeTab && activeTab !== 'review')) && !isAdding && !searchQuery.trim() && !todayFilter;
+    const showQuickQuestion = !homeQuestionOff && (activeTab === 'all' || (savedOn === activeTab && listed)) && !isAdding && !searchQuery.trim() && !todayFilter;
     useEffect(() => { if (!showQuickQuestion) setJustSaved(false); }, [showQuickQuestion]);
-    // 今天这一集故事也放在这里，只在「全部」下；词表读好之前不知道哪些词已经删掉，先等一等
-    // 排期记录也一样：填空要记进去，新设备第一次打开时先等这几个词的记录
+    // 词表读好之前不知道哪些词已经删掉，故事先等一等。排期记录也一样：填空要记进去，新设备第一次打开时先等这几个词的记录
     const storyRecorded = useMemo(() => {
         const tracked = new Set(reviewStates.map(({ wordId }) => wordId)), saved = new Set(words.map(({ id }) => id));
         return (storyView.episode?.content.gaps ?? []).every(({ wordId }) => tracked.has(wordId) || !saved.has(wordId));
     }, [reviewStates, words, storyView.episode]);
-    const storyReady = words.length > 0 && !wordsLoading && (storyRecorded || !reviewLoading);
-    const storyHere = activeTab === 'all' && !reviewToday.quiet && storyReady;
-    const { storyOpen, storyFirst, openStory } = useHomeSlot({ visible: showQuickQuestion, place: activeTab, hasStory: storyHere && hasHomeStory(storyView), hasEpisode: storyHere && storyView.phase === 'reading', hasQuestion: homeQuestion !== null, held: homeQuestion?.held === true });
-    // 列表里会露出答案的几条先遮住：正在问的题，或故事里还没填的空
+    const storyReady = !wordsLoading && (words.length > 0 || storyView.phase !== 'reading') && (storyRecorded || !reviewLoading);
+    // 首页只提一句今天的故事，点了去「故事」里读
+    const storyWaiting = showQuickQuestion && activeTab === 'all' && !reviewToday.quiet && storyReady && storyView.episode !== null;
+    // 列表里会露出答案的几条先遮住：和正在问的题有关的
     const asked = useMemo((): ((entry: Word | SavedSentence) => boolean) | null => {
-        if (!showQuickQuestion) return null;
-        let items: ReviewItem[];
-        if (storyOpen) {
-            const open = new Set(storyView.episode?.content.gaps.filter((_, index) => !(index in storyView.answers)).map(({ wordId }) => wordId));
-            items = words.filter(({ id }) => open.has(id)).map((word) => ({ kind: 'recall', key: wordKey(word.id), word }));
-        } else items = homeQuestion && !homeQuestion.revealed ? homeQuestion.group.map(({ item }) => item) : [];
+        const items = showQuickQuestion && homeQuestion && !homeQuestion.revealed ? homeQuestion.group.map(({ item }) => item) : [];
         return items.length ? (entry) => items.some((item) => givesAway(item, entry)) : null;
-    }, [showQuickQuestion, storyOpen, storyView.episode, storyView.answers, words, homeQuestion]);
+    }, [showQuickQuestion, homeQuestion]);
     const isConcealed = useCallback((entry: Word | SavedSentence) => asked !== null && asked(entry), [asked]);
 
     // Show auth form if not logged in
@@ -986,42 +994,6 @@ function App() {
     const showSyncBanner = isOnline && !((inReview || answering) && failedCount === 0);
     bannerShown.current = showSyncBanner && pendingCount > 0;
     const showBanner = !isOnline || (showSyncBanner && (networkSyncing || pendingCount > 0));
-
-    const homeStory = showQuickQuestion && storyHere && <StorySection
-        key="story"
-        place="home"
-        view={storyView}
-        words={words}
-        gradeWord={gradeStoryWord}
-        folded={!storyOpen}
-        onOpen={openStory}
-        onQuiet={quietForToday}
-        speakingId={speakingId}
-        setSpeakingId={setSpeakingId}
-        apiKey={apiKey}
-        cachedKeys={cachedKeys}
-        setCachedKeys={setCachedKeys}
-    />;
-    const homeQuestionCard = !homeQuestionOff && <QuickQuestion
-        key="question"
-        visible={showQuickQuestion && !storyOpen}
-        home={homeQuestion}
-        today={reviewToday}
-        justSaved={justSaved}
-        gradeGroup={gradeHome}
-        onProgress={holdHome}
-        onSkip={skipHome}
-        onQuiet={quietForToday}
-        onEdit={editReviewItem}
-        onReject={rejectSentence}
-        speakingId={speakingId}
-        setSpeakingId={setSpeakingId}
-        apiKey={apiKey}
-        cachedKeys={cachedKeys}
-        setCachedKeys={setCachedKeys}
-        getCategoryClass={getCategoryClass}
-        getCategoryLabel={getCategoryLabel}
-    />;
 
     const empty = debouncedSearchQuery.trim() ? { icon: '🔍', title: '无匹配结果', hint: '换个搜索词试试，或点「添加」收进生词本' }
         : todayFilter ? { icon: '🔍', title: '今天还没有新增', hint: '再点一次「今日新增」可查看全部' }
@@ -1167,8 +1139,8 @@ function App() {
             </SettingsDialog>}
 
             {!inReview && <>
-            {/* Stats：复习页不显示，手机上不用滚动就能看到开始按钮；别处排成一行，首页的一题才露得出来 */}
-            {activeTab !== 'review' && <div className="grid grid-cols-[repeat(auto-fit,minmax(4rem,1fr))] gap-2 sm:gap-3 mb-6">
+            {/* Stats：复习和故事页不显示，手机上不用滚动就能看到开始按钮；别处排成一行，首页的一题才露得出来 */}
+            {listed && <div className="grid grid-cols-[repeat(auto-fit,minmax(4rem,1fr))] gap-2 sm:gap-3 mb-6">
                 <button
                     className={`bg-white dark:bg-slate-800 border rounded-xl px-2 py-2.5 sm:p-3 shadow-sm text-left transition-all hover:border-slate-400 dark:hover:border-slate-500 active:scale-95 ${activeTab === 'all' ? 'border-slate-400 dark:border-slate-500 ring-1 ring-slate-400/20' : 'border-slate-200 dark:border-slate-700'}`}
                     onClick={() => { setActiveTab('all'); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
@@ -1205,7 +1177,7 @@ function App() {
                     <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"><Icons.Search /></div>
                     <input
                         className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-slate-400 dark:focus:border-slate-500 text-slate-800 dark:text-slate-100 transition-colors"
-                        placeholder={activeTab === 'saved' ? '搜索或输入句子…' : activeTab === 'review' ? '输入新词或句子…' : '搜索或输入句子…'}
+                        placeholder={activeTab === 'review' ? '输入新词或句子…' : '搜索或输入句子…'}
                         aria-label={activeTab === 'saved' ? '搜索句子或输入新内容' : '搜索词汇或输入新内容'}
                         value={searchQuery}
                         onChange={e => setSearchQuery(e.target.value)}
@@ -1219,11 +1191,12 @@ function App() {
                 </button>
             </div>
 
-            {/* Tabs：窄窗口里不显示图标，五个标签才放得下；再窄就横向滚动，并把选中的滚进来。复习排在第二，手机上才看得到圆点 */}
-            <div ref={tabBarRef} className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-6 overflow-x-auto">
-                {[{ id: 'all' as const, icon: '', label: '全部' }, { id: 'review' as const, icon: '📖', label: '复习' }, { id: 'en' as const, icon: '🇬🇧', label: '英语' }, { id: 'de' as const, icon: '🇩🇪', label: '德语' }, { id: 'saved' as const, icon: '💬', label: '句子' }].map(t => {
-                    // 复习 tab 只用一个圆点提示今天的还没做，不显示欠了多少；其余 tab 显数量
-                    const badge = t.id === 'review' ? null : String(counts[t.id === 'all' ? 'total' : t.id]);
+            {/* Tabs：窄窗口里不显示图标，也不重复上面统计里已有的数量，六个标签才放得下；还放不下就横向滚动，并把选中的滚进来 */}
+            <div ref={tabBarRef} className="flex gap-0.5 sm:gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-6 overflow-x-auto">
+                {TABS.map(t => {
+                    // 复习和故事只用一个圆点提示今天的还没做、没读，不显示欠了多少；其余 tab 显数量
+                    const badge = t.id === 'review' || t.id === 'story' ? null : String(counts[t.id === 'all' ? 'total' : t.id]);
+                    const waiting = t.id === 'review' ? !reviewToday.done && reviewToday.remaining > 0 && '今天的还没做' : t.id === 'story' && storyView.episode !== null && '今天的还没读';
                     return (
                         <button
                             key={t.id}
@@ -1232,13 +1205,17 @@ function App() {
                                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm'
                                 : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'
                                 }`}
-                            onClick={() => { setActiveTab(t.id); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
+                            onClick={() => {
+                                setActiveTab(t.id); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
+                                // 点「故事」就是要读：在别处搜剩下的不留着把它挡住
+                                if (t.id === 'story') setSearchQuery('');
+                            }}
                         >
                             {t.icon && <span aria-hidden="true" className="hidden sm:inline">{t.icon} </span>}
                             {t.label}
-                            {badge !== null && <span className="ml-1 text-xs opacity-60">{badge}</span>}
-                            {t.id === 'review' && !reviewToday.done && reviewToday.remaining > 0 && (
-                                <span role="img" aria-label="今天的还没做" className="ml-1.5 inline-block w-2 h-2 rounded-full bg-amber-500 align-middle" />
+                            {badge !== null && <span className={`ml-1 text-xs opacity-60 ${t.id === 'saved' ? '' : 'hidden sm:inline'}`}>{badge}</span>}
+                            {waiting && (
+                                <span role="img" aria-label={waiting} className="ml-1.5 inline-block w-2 h-2 rounded-full bg-amber-500 align-middle" />
                             )}
                         </button>
                     );
@@ -1562,8 +1539,33 @@ function App() {
                 </div>
             )}
 
-            {/* 换位置时靠 key 保住各自的状态 */}
-            {storyFirst ? [homeStory, homeQuestionCard] : [homeQuestionCard, homeStory]}
+            {!homeQuestionOff && <QuickQuestion
+                visible={showQuickQuestion}
+                home={homeQuestion}
+                today={reviewToday}
+                justSaved={justSaved}
+                gradeGroup={gradeHome}
+                onProgress={holdHome}
+                onSkip={skipHome}
+                onQuiet={quietForToday}
+                onEdit={editReviewItem}
+                onReject={rejectSentence}
+                speakingId={speakingId}
+                setSpeakingId={setSpeakingId}
+                apiKey={apiKey}
+                cachedKeys={cachedKeys}
+                setCachedKeys={setCachedKeys}
+                getCategoryClass={getCategoryClass}
+                getCategoryLabel={getCategoryLabel}
+            />}
+            {storyWaiting && <button
+                type="button"
+                className="w-full mb-6 px-4 min-h-11 py-2.5 flex items-center gap-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-left text-sm text-slate-600 dark:text-slate-300 shadow-sm hover:border-amber-400 dark:hover:border-amber-500 active:scale-[0.99] transition-all"
+                onClick={openStory}
+            >
+                <span className="min-w-0">今天的故事：《{storyView.story!.script.title}》第 {storyView.episode!.number} 集</span>
+                <span className="ml-auto shrink-0 font-medium text-amber-700 dark:text-amber-400">去读</span>
+            </button>}
 
             </>}
 
@@ -1616,21 +1618,21 @@ function App() {
                     getCategoryClass={getCategoryClass}
                     getCategoryLabel={getCategoryLabel}
                 />
-                {/* 放在开始按钮下面：故事有一屏长，放上面会把按钮挤出去 */}
-                {!inReview && storyReady && <StorySection
-                    place="review"
-                    view={storyView}
-                    words={words}
-                    gradeWord={gradeStoryWord}
-                    speakingId={speakingId}
-                    setSpeakingId={setSpeakingId}
-                    apiKey={apiKey}
-                    cachedKeys={cachedKeys}
-                    setCachedKeys={setCachedKeys}
-                />}
                 {user && !inReview && <PracticeHistoryPanel userId={user.id} />}
                 </div>
             ) : <>
+                {activeTab === 'story' && <div hidden={lookingUp}>
+                    {storyReady ? <StorySection
+                        view={storyView}
+                        words={words}
+                        gradeWord={gradeStoryWord}
+                        speakingId={speakingId}
+                        setSpeakingId={setSpeakingId}
+                        apiKey={apiKey}
+                        cachedKeys={cachedKeys}
+                        setCachedKeys={setCachedKeys}
+                    /> : <div role="status" className="text-center py-16 text-sm text-slate-500 dark:text-slate-400">{wordsLoading || reviewLoading ? '正在读你的生词本…' : '没有读到你的生词，今天这一集要等它们读好了再看。'}</div>}
+                </div>}
                 {/* 「句子」页的语言过滤（样式对齐主 tab pills） */}
                 {activeTab === 'saved' && savedSentences.length > 0 && <div className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-4">
                     {[{ id: 'all' as const, label: '全部' }, { id: 'en' as const, label: '🇬🇧 英语' }, { id: 'de' as const, label: '🇩🇪 德语' }].map(f => (
@@ -1648,7 +1650,7 @@ function App() {
                     ))}
                 </div>}
                 {/* 列表要直接放在页面最外层：它上面的内容变高变矮时，靠外层的尺寸重新定位 */}
-                {groups.length > 0 ? <VirtualEntryList
+                {activeTab === 'story' && !lookingUp ? null : groups.length > 0 ? <VirtualEntryList
                     groups={groups}
                     formatDate={formatDate}
                     deleteWord={handleDeleteWord}

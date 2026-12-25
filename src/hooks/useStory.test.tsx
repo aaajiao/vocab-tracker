@@ -57,9 +57,13 @@ describe('useStory', () => {
     });
     it('没有 Key、离线或词太少时不写，并说明为什么', async () => {
         await show({ apiKey: '' }); expect(current.blocked).toBe('key'); await show({ isOnline: false }); expect(current.blocked).toBe('offline');
-        await show({ states: states.slice(1) }); await until(() => current.blocked === 'words'); await act(async () => current.choose(cat));
+        await show({ states: states.slice(1) }); await until(() => current.blocked === 'words'); await show({ states: states.slice(1), ready: false }); expect(current.blocked).toBe('words'); await act(async () => current.choose(cat));
         await rest(); expect(compose).not.toHaveBeenCalled(); expect(current.phase).toBe('writing');
         await show(); await until(() => count() === 2);
+    });
+    it('词到了、排期还没读完时不说词不够', async () => {
+        await show({ states: [], ready: false }); await rest(); expect(current.blocked).toBe('loading');
+        await show(); await rest(); expect(current.blocked).toBeNull();
     });
     it('云端连不上时不写：别的设备可能已经写好了', async () => {
         const online = request.getMockImplementation()!; request.mockRejectedValue(new TypeError('offline'));
@@ -93,7 +97,7 @@ describe('useStory', () => {
         script.mockImplementation(async (_wish: string, _key: string, onError: (message: string) => void) => { onError(AI_CONTENT_ERROR); return null; });
         await act(async () => current.wishFor('嗯')); await until(() => current.wishFailed);
         expect(script).toHaveBeenCalledTimes(2); expect(current).toMatchObject({ wish: null, phase: 'reading', story: { script: { key: cat.key } } });
-        act(() => current.dismiss()); expect(current).toMatchObject({ wishFailed: false, declined: false });
+        act(() => current.dismiss()); expect(current.wishFailed).toBe(false);
     });
     it('等那句话变成剧本时可以不等了；写好以后也不会冒出来', async () => {
         let finish!: (value: unknown) => void; script.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -193,8 +197,5 @@ describe('useStory', () => {
     it('换了账号就换成那个账号的，不写上一个的', async () => {
         await show({ apiKey: '' }); await act(async () => current.choose(cat)); await show({ userId: 'user-b' }); await rest();
         expect(current).toMatchObject({ phase: 'none', story: null }); expect(compose).not.toHaveBeenCalled();
-    });
-    it('点了以后再说就不再主动问', async () => {
-        await show(); act(() => current.dismiss()); expect(current.declined).toBe(true);
     });
 });
