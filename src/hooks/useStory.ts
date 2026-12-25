@@ -161,7 +161,11 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
             if (wish) {
                 // 写了这句以后，别的设备上换了故事：不能过几天又拿它把那边正在读的顶掉
                 if ((story?.id ?? null) !== wish.after) { dropWish(owner, false); continue; }
-                if (wish.script) return;
+                // 编好的等今天这一集读完：在哪台设备上读完都算。刚和云端对过，读完的日期已经记上了
+                if (wish.script) {
+                    if (storyToday(story, live.current.day).phase === 'reading') return;
+                    chooseStory(owner, wish.script); continue;
+                }
                 const waiting = () => wanted() && loadStory(owner).wish?.text === wish.text;
                 countStoryWriting(owner);
                 const script = await writeScript(wish.text, key, (reason) => { message = reason; }, waiting);
@@ -204,9 +208,10 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
     // 选了故事、读完一集、换了 Key 或恢复网络时，看看要不要接着写
     const { story = null, wish = null } = record ?? {};
     const unread = story?.episodes.filter(({ readOn }) => !readOn).length ?? 0;
+    const { phase, episode } = useMemo(() => storyToday(story, day), [story, day]);
     // 编好的那个只等今天这一集读完；这期间别的设备换了故事，就还要去作废它
     const waitingScript = wish?.script && wish.after === (story?.id ?? null) ? wish.script : null;
-    const missing = wish ? !waitingScript : (!!story && unread < AHEAD && story.episodes.length < story.script.beats.length);
+    const missing = wish ? !waitingScript || phase !== 'reading' : (!!story && unread < AHEAD && story.episodes.length < story.script.beats.length);
     useEffect(() => {
         if (!userId || !apiKey || !isOnline || !ready || !enough || !missing) return;
         if (pause.current.key !== apiKey) { pause.current = { until: 0, length: PAUSE_MS, key: apiKey }; setTrouble(null); }
@@ -226,7 +231,6 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
         return () => { clearTimeout(timer); clearTimeout(turn); };
     }, [userId, apiKey, isOnline, ready, missing, story?.id, unread, wish, retry, day, enough, work]);
 
-    const { phase, episode } = useMemo(() => storyToday(story, day), [story, day]);
     const progress = record?.progress;
     const answers = episode && progress && progress.storyId === story?.id && progress.number === episode.number ? progress.answers : NO_ANSWERS;
     const actions = useMemo(() => {
@@ -242,13 +246,7 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
     }, [userId, sync]);
     const number = episode?.number;
     const answer = useCallback((gap: number, right: boolean) => { if (userId && number) answerGap(userId, number, gap, right); }, [userId, number]);
-    const finish = useCallback(() => {
-        if (!userId || !number) return;
-        finishEpisode(userId, number, live.current.day);
-        const { story: now, wish: next } = loadStory(userId);
-        if (next?.script && next.after === now?.id) chooseStory(userId, next.script);
-        void sync();
-    }, [userId, number, sync]);
+    const finish = useCallback(() => { if (userId && number) { finishEpisode(userId, number, live.current.day); void sync(); } }, [userId, number, sync]);
     const past = record?.past ?? [], declined = record?.declined ?? false, wishFailed = record?.wishFailed ?? false, draft = record?.draft ?? '';
     const blocked: StoryView['blocked'] = !apiKey ? 'key' : !isOnline ? 'offline' : !checked ? (failures ? 'unreachable' : 'loading')
         // 切回窗口时会重新读一遍，这时词还是够的，不用改口说正在读

@@ -129,7 +129,18 @@ describe('useStory', () => {
         // 编好了也不把正在读的换掉，读完这一集才换
         script.mockResolvedValue({ ...colleague, key: '' }); await show({ apiKey: 'sk-new' }); await until(() => current.wishReady !== null); act(() => current.answer(0, true)); await rest();
         expect(current).toMatchObject({ trouble: null, wish: '电梯会说话', wishReady: colleague.title, phase: 'reading', answers: { 0: true }, story: { script: { key: cat.key } } }); expect(script).toHaveBeenCalledTimes(2);
-        await act(async () => current.finish()); expect(current).toMatchObject({ wish: null, wishReady: null, draft: '', phase: 'writing', story: { script: { title: colleague.title } } }); await until(() => count() === 2);
+        request.mockClear(); await act(async () => current.finish()); await until(() => current.wish === null); expect(current).toMatchObject({ wishReady: null, draft: '', story: { script: { title: colleague.title } } }); await until(() => count() === 2);
+        // 读完的日期先记上，再换
+        const sent = request.mock.calls.filter(([, options]) => options.method).map(([path, options]) => `${options.method} ${path}`); expect(sent[0]).toMatch(/^PATCH .*episodes\/1$/); expect(sent[1]).toBe('POST /stories');
+    });
+    it('编好以后在别的设备上读完也算；断网读完先不换，明天那一集还能读', async () => {
+        script.mockResolvedValue({ ...colleague, key: '' }); await show(); await act(async () => current.choose(cat)); await until(() => count() === 2);
+        await act(async () => current.wishFor('电梯会说话')); await until(() => current.wishReady !== null);
+        await show({ isOnline: false }); await act(async () => current.finish()); await rest(); expect(current).toMatchObject({ phase: 'tomorrow', wishReady: colleague.title, blocked: 'offline', story: { script: { key: cat.key } } });
+        await show({ isOnline: false, day: '2027-03-11' }); expect(current).toMatchObject({ phase: 'reading', episode: { number: 2 } });
+        // 云端说第 2 集在手机上读完了
+        const cloud = request.getMockImplementation()!; request.mockImplementation(async (...args: unknown[]) => { const result = await cloud(...args) as { data: { story?: { title: string; episodes: { read_on: string | null }[] } } }; if (result.data.story?.title === cat.title) for (const entry of result.data.story.episodes) entry.read_on ??= '2027-03-11'; return result; });
+        await show({ day: '2027-03-11' }); await until(() => current.wish === null); expect(current.story!.script.title).toBe(colleague.title);
     });
     it.each(['现在就换', '不要了', '别的设备换了'])('编好的那个还没换过去时：%s', async (then) => {
         script.mockResolvedValue({ ...colleague, key: '' });

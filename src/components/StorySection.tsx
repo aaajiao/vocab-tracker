@@ -49,17 +49,19 @@ function StorySection({ place, view, words, gradeWord, folded = false, onOpen, o
     useEffect(() => { setChanging(false); setLooking(false); setFinished(false); }, [storyId]);
 
     // 点过的按钮会跟着换掉，长长的一集读完也会收起来：让焦点落在换出来的内容上，开头在屏幕外时滚回来
-    const sectionRef = useRef<HTMLElement>(null), moved = useRef(false);
+    const sectionRef = useRef<HTMLElement>(null), moved = useRef<'scroll' | 'stay' | null>(null);
     useEffect(() => {
         const section = sectionRef.current, asked = moved.current;
         // 换完什么也不剩时就算了，不能留到以后把正在别处打字的焦点抢过来
-        moved.current = false;
+        moved.current = null;
         if (!asked || !section) return;
         section.focus({ preventScroll: true });
+        if (asked === 'stay') return;
         const { top } = section.getBoundingClientRect();
         if (top < 0 || top > window.innerHeight * 0.6) section.scrollIntoView?.({ block: 'start' });
     });
-    const move = (change: () => void) => { moved.current = true; change(); };
+    /** stay：上面摊开的内容没变，人还在读，页面不动。 */
+    const move = (change: () => void, how: 'scroll' | 'stay' = 'scroll') => { moved.current = how; change(); };
 
     const review = place === 'review', total = story?.script.beats.length ?? 0;
     const idle = phase === 'none' || phase === 'ended';
@@ -68,14 +70,15 @@ function StorySection({ place, view, words, gradeWord, folded = false, onOpen, o
     const choose = (script: StoryScript) => move(() => { setChanging(false); view.choose(script); });
 
     const stuck = blocked ? WAITING[blocked] : !trouble ? null : trouble.includes('Key') ? `${trouble}，在设置里换一个就接着写` : `${trouble.replace(/，请.*$/, '')}，过一会儿自动再试`;
-    const act = (label: string, change: () => void) => <button type="button" className={LINK} onClick={() => move(change)}>{label}</button>;
+    const act = (label: string, change: () => void, how?: 'stay' | false) => <button type="button" className={LINK} onClick={() => move(change, how || 'scroll')}>{label}</button>;
+    const stay = phase === 'reading' && 'stay';
     // 手上还有故事时不自己换，也不自己弹出卡片：人可能正读到一半，或正要点选项
     const wishLine = wish ? <>
-        <span className="min-w-0">{wishReady ? `《${wishReady}》编好了${phase === 'reading' ? '，读完今天这一集就换过去' : ''}。` : stuck ? `你写的那句还没变成故事，${stuck}。` : '正在把你那句变成故事，大约两分钟，不用等在这里。'}</span>
-        <span className="ml-auto -my-2 flex shrink-0">{wishReady && act('现在就换', view.startWish)}{act('算了', view.cancelWish)}</span>
+        <span className="min-w-0">{wishReady ? `《${wishReady}》编好了，${phase === 'reading' ? '读完今天这一集就换过去' : stuck ?? '马上换过去'}。` : stuck ? `你写的那句还没变成故事，${stuck}。` : '正在把你那句变成故事，要两三分钟，不用等在这里。'}</span>
+        <span className="ml-auto -my-2 flex shrink-0">{wishReady && !blocked && act('现在就换', view.startWish)}{act('算了', view.cancelWish, stay)}</span>
     </> : wishFailed && !blocked && !picking ? <>
         <span className="min-w-0">你写的那句没写成故事，换个说法再试一次吧。</span>
-        <span className="ml-auto -my-2 flex shrink-0">{act('改一改', () => setChanging(true))}{act('算了', view.dismiss)}</span>
+        <span className="ml-auto -my-2 flex shrink-0">{act('改一改', () => setChanging(true))}{act('算了', view.dismiss, stay)}</span>
     </> : null;
     const line = (() => {
         // 换故事的那句正在写，原来的故事不会接着写了
@@ -139,10 +142,10 @@ function StorySection({ place, view, words, gradeWord, folded = false, onOpen, o
                     : <button type="button" className={`${LINE} !mb-2 w-full text-left hover:border-amber-400 dark:hover:border-amber-500 transition-all`} onClick={() => move(() => setChanging(true))}>📖 {phase === 'ended' ? `《${story!.script.title}》讲完了，挑下一个` : '每天一集小故事，用你存过的词写，边读边填空'}</button>
             ) : null}
             {wishLine && <div role="status" className={`${LINE} flex-wrap ${review ? '!mb-2' : ''}`}>{wishLine}</div>}
-            {review && !picking && !wish && story && (
+            {review && !picking && story && (
                 <div className="flex justify-end gap-1">
                     {read.length > 0 && <button type="button" aria-expanded={looking} className={LINK} onClick={() => setLooking((now) => !now)}>{looking ? '收起前面几集' : '看前面几集'}</button>}
-                    {!idle && !blocked && <button type="button" className={LINK} onClick={() => move(() => setChanging(true))}>换个故事</button>}
+                    {!idle && !blocked && !wish && <button type="button" className={LINK} onClick={() => move(() => setChanging(true))}>换个故事</button>}
                 </div>
             )}
             {review && looking && !picking && (

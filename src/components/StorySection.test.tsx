@@ -119,7 +119,13 @@ describe('连载小故事', () => {
     });
     it('读到一半时那句话编好了或没编成，都只在下面说一声，不把正在读的换掉', async () => {
         await show({ view: { wish: '会说话的电梯', wishReady: '会说话的电梯' } }); expect(options()).toHaveLength(4); expect(host.textContent).toContain('《会说话的电梯》编好了，读完今天这一集就换过去。');
-        await click('现在就换'); expect(calls.startWish).toHaveBeenCalledOnce(); await click('算了'); expect(calls.cancelWish).toHaveBeenCalledOnce();
+        await click('现在就换'); expect(calls.startWish).toHaveBeenCalledOnce();
+        // 上面读到一半的没变，页面不动
+        const scroll = vi.fn(); host.querySelector('section')!.scrollIntoView = scroll; vi.spyOn(host.querySelector('section')!, 'getBoundingClientRect').mockReturnValue({ top: -500 } as DOMRect);
+        calls.cancelWish.mockImplementationOnce(() => root.render(<Harness />)); await click('算了'); expect(calls.cancelWish).toHaveBeenCalledOnce(); expect(document.activeElement).toBe(host.querySelector('section')); expect(scroll).not.toHaveBeenCalled();
+        await show({ place: 'review', view: { wish: '会说话的电梯', wishReady: '会说话的电梯' } }); expect(button('看前面几集')).toBeTruthy(); expect(button('换个故事')).toBeUndefined();
+        await show({ view: { phase: 'tomorrow', episode: null, wish: '会说话的电梯', wishReady: '会说话的电梯' } }); expect(host.textContent).toContain('《会说话的电梯》编好了，马上换过去。');
+        await show({ view: { phase: 'tomorrow', episode: null, wish: '会说话的电梯', wishReady: '会说话的电梯', blocked: 'offline' } }); expect(host.textContent).toBe('《会说话的电梯》编好了，联网以后接着写。算了');
         await show({ view: { wishFailed: true, draft: '会说话的电梯' } }); expect(options()).toHaveLength(4); expect(host.textContent).toContain('你写的那句没写成故事');
         await click('算了'); expect(calls.dismiss).toHaveBeenCalledOnce();
         await click('改一改'); expect(host.querySelector('textarea')!.value).toBe('会说话的电梯'); await click('不换了'); expect(options()).toHaveLength(4);
