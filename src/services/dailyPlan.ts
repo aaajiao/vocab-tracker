@@ -3,7 +3,8 @@
 import type { SavedSentence, Word } from '../types';
 import type { ReviewState } from './srs';
 import type { NewSentence } from './newSentences';
-import { findTargets } from './cloze';
+import { findTargets, stripArticle } from './cloze';
+import { sentenceIdentity } from './sameText';
 
 /** 平时一份的题数。欠下再多也只拿这么多。 */
 export const DAILY_SIZE = 10;
@@ -73,13 +74,20 @@ export const sentenceKey = (id: string) => `sentence:${id}`;
 export function itemId(item: ReviewItem): string { return contentOf(item).id; }
 const contentOf = (item: ReviewItem) => item.kind === 'sentence' ? item.sentence : item.word;
 const textOf = (item: Word | SavedSentence) => ('sentence' in item ? item.sentence : item.example).trim();
-/** 列表里的这一条会露出这道题的答案：就是它，或者用的是同一句例句。 */
+/** 列表里的这一条会露出这道题的答案：就是它，用的是同一句例句，同一个名词带冠词又存了一遍，或者是一句话的重点词、造句用的词里有这个词。 */
 export function givesAway(item: ReviewItem, other: Word | SavedSentence): boolean {
-    const text = textOf(contentOf(item));
-    return other.id === itemId(item) || (text !== '' && textOf(other) === text);
+    const text = sentenceIdentity(textOf(contentOf(item)));
+    if (other.id === itemId(item) || (text !== '' && sentenceIdentity(textOf(other)) === text)) return true;
+    if (item.kind === 'sentence' || other.language !== item.word.language) return false;
+    // 查词存的德语名词不带冠词，句子的重点词带冠词；宁可多遮一条
+    const bare = (word: string) => stripArticle(word.trim(), other.language).toLowerCase();
+    const asked = bare(item.word.word);
+    const shown = 'sentence' in other ? [...(other.keywords || []).map(({ word }) => word), ...(other.source_words || [])] : [other.word];
+    return shown.some((word) => bare(word) === asked);
 }
 
-export function dayFormatter(timezone: string): (time: string | number | Date) => string {
+/** 不传时区时按这台设备的。 */
+export function dayFormatter(timezone?: string): (time: string | number | Date) => string {
     // sv-SE 的日期就是 YYYY-MM-DD；复用同一个格式化对象，几百个词逐个新建会明显变慢。
     const format = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone });
     return (time) => {

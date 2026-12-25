@@ -127,7 +127,7 @@ export default function EditDialog({ target, words, sentences, apiKey, isOnline,
     const edits = useMemo(() => opened.kind === 'word' ? planWordEdit(opened.word, word!, words, sentences) : planSentenceEdit(opened.sentence, cleaned!, words), [opened, word, cleaned, words, sentences]);
     const others = edits.slice(1);
     const otherWords = others.filter(edit => edit.kind === 'word').length, otherSentences = others.length - otherWords;
-    const places = [otherWords && `${otherWords} 个词`, otherSentences && `收藏的 ${otherSentences} 句`].filter(Boolean).join('、');
+    const places = [otherWords && `${otherWords} 个词`, otherSentences && `${otherSentences} 个句子`].filter(Boolean).join('、');
     const corrected = opened.kind === 'word' ? isCorrection(opened.word.example, word!.example) : isCorrection(opened.sentence.sentence, sentence!.sentence);
     const followAll = follow ?? corrected;
 

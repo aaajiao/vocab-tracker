@@ -10,21 +10,22 @@ interface SentenceCardProps {
     needsConnection: boolean;         // 离线或 AI 失败 → 提示需联网
     speaking: boolean;                // 当前朗读中
     cached: boolean;                  // 该句音频是否已缓存
-    savingKeyword?: string | null;
+    savingKeywords: string[];          // 正在加进生词本的重点词
     onAnalyze?: () => void;
     saving: boolean;                  // 保存中
     onSpeak: () => void;
     onTranslationChange: (value: string) => void;
     onAddKeyword: (kw: SentenceKeyword) => void;
     keywordStatus: (word: string) => 'saved' | 'pending' | null;
+    alreadySaved: boolean;            // 生词本里已经有这一句
     onSave: () => void;
     onCancel: () => void;
 }
 
-// 句子输入卡片：展示原句、可编辑整句翻译、重点词（可加入生词本）、语法点，并提供收藏/取消
+// 句子输入卡片：展示原句、可编辑整句翻译、重点词（可加入生词本）、语法点，并提供保存/取消
 function SentenceCard({
-    draft, loading, needsConnection, speaking, cached, saving, savingKeyword, onAnalyze,
-    onSpeak, onTranslationChange, onAddKeyword, keywordStatus, onSave, onCancel
+    draft, loading, needsConnection, speaking, cached, saving, savingKeywords, onAnalyze,
+    onSpeak, onTranslationChange, onAddKeyword, keywordStatus, alreadySaved, onSave, onCancel
 }: SentenceCardProps) {
     const [grammarOpen, setGrammarOpen] = useState(true);
 
@@ -94,7 +95,7 @@ function SentenceCard({
                     <div className="space-y-2">
                         {draft.keywords.map((kw, i) => {
                             const status = keywordStatus(kw.word);
-                            const added = status === 'saved';
+                            const added = status === 'saved', adding = savingKeywords.includes(kw.word.trim());
                             return (
                                 <div
                                     key={`${kw.word}-${i}`}
@@ -115,9 +116,9 @@ function SentenceCard({
                                             : 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/50 active:scale-95'
                                             }`}
                                         onClick={() => { if (!added) onAddKeyword(kw); }}
-                                        disabled={added || !!savingKeyword}
+                                        disabled={added || adding}
                                     >
-                                        {savingKeyword === kw.word.trim() ? '保存中…' : added ? '已在生词本' : status === 'pending' ? '待同步' : (<><Icons.Plus /> 加入生词本</>)}
+                                        {adding ? '保存中…' : added ? '已在生词本' : status === 'pending' ? '待同步' : (<><Icons.Plus /> 加入生词本</>)}
                                     </button>
                                 </div>
                             );
@@ -154,9 +155,9 @@ function SentenceCard({
                 <button
                     className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-slate-800 text-white rounded-lg hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 active:scale-95 transition-all font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                     onClick={onSave}
-                    disabled={loading || saving || !draft.sentence.trim() || !draft.translation.trim()}
+                    disabled={loading || saving || alreadySaved || !draft.sentence.trim() || !draft.translation.trim()}
                 >
-                    <Icons.Star filled={false} /> {saving ? '保存中...' : '保存到收藏'}
+                    {saving ? '保存中...' : alreadySaved ? '这句话已经存过了' : '保存句子'}
                 </button>
                 <button
                     className="px-4 py-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors font-medium"

@@ -1,7 +1,7 @@
 // 例句挖空：在例句中定位目标词的纯函数，供出题与复习卡片共用。
 
 // 去掉德语名词的冠词前缀（der/die/das + 空格），英文原样返回，供整词匹配用。
-function stripArticle(word: string, language: 'en' | 'de'): string {
+export function stripArticle(word: string, language: 'en' | 'de'): string {
     if (language === 'de') return word.replace(/^(der|die|das)\s+/i, '').trim();
     return word.trim();
 }

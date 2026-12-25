@@ -207,11 +207,36 @@ describe('词句 hook 的账号与持久化边界', () => {
         await settle(() => review.totalTracked === 1);
         expect((await getReviewEvents(owner))[0].event.id).toBe(attempt); expect(words.words[0].id).toBe(value.id); expect(review.today).toMatchObject({ reviewed: 1, remaining: 0, done: true });
     });
-    it('搜索忽略首尾空格和大小写，手机输入法补的空格不会让已有的词消失', async () => {
-        const owner = crypto.randomUUID(); await setCachedWords([{ ...existingWord(), meaning: 'IT 术语; 房子' }], owner);
-        await render(owner, false); await settle(() => words.words.length === 1);
-        for (const query of ['haus ', ' HAUS', 'it 术语 ']) expect(words.getFilteredWords('all', query, false)).toHaveLength(1);
-        expect(words.getFilteredWords('all', '   ', false)).toHaveLength(1);
-        expect(words.getFilteredWords('all', 'zzz', false)).toHaveLength(0);
+    it('只差句号或大小写的同一句不会再存一条，例句旁的星标也认得；问句另存', async () => {
+        const owner = crypto.randomUUID(), saved = existingSentence(); await setCachedSentences([saved], owner);
+        const showToast = vi.fn();
+        function ToastProbe() { sentences = useSentences({ userId: owner, isOnline: false, showToast }); return null; }
+        await act(async () => root.render(<ToastProbe />)); await settle(() => sentences.savedSentences.length === 1);
+        for (const text of ['Ich suche ein Haus', 'ich suche ein Haus!']) {
+            await act(async () => { expect(await sentences.saveSentence({ ...input, sentence: text })).toBe(true); });
+            expect(showToast).toHaveBeenLastCalledWith('info', '这句话已经存过了');
+            expect(sentences.findSaved(text, 'de')?.id).toBe(saved.id); expect(sentences.findSaved(text, 'en')).toBeNull();
+        }
+        expect(await getMaterialOperations(owner)).toHaveLength(0); expect(sentences.savedSentences).toHaveLength(1);
+        await act(async () => { expect(await sentences.saveSentence({ ...input, sentence: 'Ich suche ein Haus?' })).toBe(true); });
+        await act(async () => { expect(await sentences.saveSentence({ ...input, language: 'en' })).toBe(true); });
+        expect(sentences.savedSentences).toHaveLength(3); expect(sentences.pendingSentenceIds.size).toBe(2); expect(sentences.loading).toBe(false);
+    });
+    it('没存上的那一份还在排队时，改过句号和译文的草稿不能当作存过了丢掉', async () => {
+        const owner = crypto.randomUUID(), showToast = vi.fn();
+        function ToastProbe() { sentences = useSentences({ userId: owner, isOnline: false, showToast }); return null; }
+        await act(async () => root.render(<ToastProbe />)); await settle(() => !sentences.loading);
+        await act(async () => { expect(await sentences.saveSentence({ ...input, sentence: 'Ich suche ein Haus', sentenceCn: '错译' })).toBe(true); });
+        await act(async () => { expect(await sentences.saveSentence({ ...input, sentenceCn: '改好的译文' })).toBe(false); });
+        expect(showToast).toHaveBeenLastCalledWith('error', '这句话已有不同的待同步版本，请先处理或丢弃该版本；当前草稿已保留。');
+        expect(await getMaterialOperations(owner)).toHaveLength(1); expect(sentences.savedSentences).toMatchObject([{ sentence: 'Ich suche ein Haus', sentence_cn: '错译' }]);
+    });
+    it('同一句既收藏过又自己存过：星标先对着收藏的那一条，不会对着自己存的', async () => {
+        const own = existingSentence(), starred: SavedSentence = { ...existingSentence(), sentence: 'Ich suche ein Haus', source_type: 'word' };
+        for (const order of [[own, starred], [starred, own]]) {
+            const owner = crypto.randomUUID(); await setCachedSentences(order.map((item, at) => ({ ...item, created_at: `2026-09-2${at}T10:00:00Z` })), owner);
+            await render(owner, false); await settle(() => sentences.savedSentences.length === 2);
+            expect(sentences.findSaved('Ich suche ein Haus!', 'de')?.id).toBe(starred.id);
+        }
     });
 });

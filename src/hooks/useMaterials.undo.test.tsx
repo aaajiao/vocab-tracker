@@ -165,7 +165,7 @@ describe('联网删除与撤销', () => {
         await act(async () => { await sentences.saveSentence({ ...input, sentenceCn: '另一种译法' }); });
         await act(async () => { await syncMaterialOperations(owner); });
         await act(async () => { expect(await sentences.restoreSentence(kept)).toBe(true); });
-        expect(showToast).toHaveBeenLastCalledWith('info', '收藏里已经有这句话了，删掉的那一条没有恢复。');
+        expect(showToast).toHaveBeenLastCalledWith('info', '生词本里已经有这句话了，删掉的那一条没有恢复。');
     });
 });
 
@@ -180,7 +180,7 @@ describe('云端已经有同样的内容', () => {
         await act(async () => { expect(await words.addWords([newWord, { ...newWord, meaning: '楼房' }], { onKept })).toBe(true); });
         expect(onKept).toHaveBeenCalledTimes(2); expect(showToast).not.toHaveBeenCalled();
         await act(async () => { expect(await sentences.saveSentence(input)).toBe(true); });
-        expect(showToast).toHaveBeenLastCalledWith('info', '这句话已经收藏，保留原来的内容'); expect(sentences.savedSentences.map(item => item.id)).toEqual([sentence.id]);
+        expect(showToast).toHaveBeenLastCalledWith('info', '这句话已经存过了，保留原来的内容'); expect(sentences.savedSentences.map(item => item.id)).toEqual([sentence.id]);
         // 第一次没存上、随后自动补发成功的，再存一次不算“已经有了”
         const retried = crypto.randomUUID(); await render(retried); const normal = request.getMockImplementation()!;
         request.mockImplementation(async (_path: string, options?: { method?: string }) => { if (options?.method) throw new LearningApiError('network_error', '连接失败'); return { data: [], meta: { has_more: false } }; });

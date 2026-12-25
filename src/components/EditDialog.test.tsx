@@ -47,7 +47,7 @@ describe('编辑框', () => {
     });
     it('同一句例句在别处也有：改正时默认一起改，换成另一句时默认不动，都可以自己选', async () => {
         await open({ kind: 'word', word }); await type('例句', 'Die Wand hat einen Riss.');
-        expect(dialog().textContent).toContain('另外 1 个词、收藏的 1 句里有同样的内容，一起改');
+        expect(dialog().textContent).toContain('另外 1 个词、1 个句子里有同样的内容，一起改');
         await click('保存'); expect(save.mock.lastCall![0].map((edit: { record: { id: string } }) => edit.record.id)).toEqual(['a', 'b', 's']);
         await type('例句', 'Ich sehe gestern etwas anderes hier.'); await click('保存'); expect(save.mock.lastCall![0]).toHaveLength(1);
         await act(async () => field('另外').click()); await click('保存'); expect(save.mock.lastCall![0]).toHaveLength(3);

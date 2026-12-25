@@ -1,11 +1,10 @@
-import { useState, useCallback, useMemo, useRef } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import type { Word } from '../types';
 import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
 import { addPendingWord, markWordDeleted, wordBody } from '../services/wordsCache';
 import { getMaterialOperations, readMaterials, cancelUnsentMaterial, enqueueMaterial, isHeld, materialConfirmed, materialOperation, confirmedRecordId, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, wordFromApi } from '../services/materialQueue';
 import { useMaterialCollection } from './useMaterialCollection';
-import { useToday } from './useToday';
 import { UNDO_HOLD } from '../constants';
 
 interface UseWordsProps { userId: string | undefined; isOnline?: boolean; onLoadComplete?: () => void; showToast?: (type: 'success' | 'error' | 'info', message: string) => void; onPendingChange?: () => void }
@@ -22,7 +21,6 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
     const intents = useRef(new Map<string, string>());
     // 撤销提示拿着删除那一刻的函数，期间可能已经断网，要看现在的网络状态
     const online = useRef(isOnline); online.current = isOnline;
-    const today = useToday();
     const pendingNotice = () => { if (isCurrent()) onPendingChange?.(); };
     const save = useCallback(async (input: NewWord, options: SaveOptions & { restoreId?: string; dependency?: string } = {}): Promise<boolean> => {
         if (!userId || !isCurrent()) return false;
@@ -148,16 +146,6 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             intents.current.delete(fingerprint); return true;
         } catch { if (isCurrent()) showToast?.('error', '更新例句失败，请重试。'); return false; }
     }, [userId, isCurrent, isOnline, loadLocal, onPendingChange, showToast]);
-    const getFilteredWords = useCallback((activeTab: string, searchQuery: string, todayFilter: boolean) => {
-        // 与收藏句搜索一致：忽略首尾空白（手机输入法常自动补空格）与大小写。
-        const query = searchQuery.trim().toLowerCase();
-        return words.filter(word =>
-            (activeTab === 'all' || activeTab === 'saved' || word.language === activeTab)
-            && (!query || word.word.toLowerCase().includes(query) || word.meaning.toLowerCase().includes(query))
-            && (!todayFilter || word.date === today));
-    }, [words, today]);
-    const getGroupedByDate = useCallback((items: Word[]) => items.reduce<Record<string, Word[]>>((groups, word) => { (groups[word.date] ||= []).push(word); return groups; }, {}), []);
-    const stats = useMemo(() => ({ total: words.length, en: words.filter(word => word.language === 'en').length, de: words.filter(word => word.language === 'de').length, today: words.filter(word => word.date === today).length }), [words, today]);
-    return { words, pendingWordIds, loading, syncing: busy.owner === userId && busy.count > 0, addWord, addWords, deleteWord, updateWordExample, restoreWord, getFilteredWords, getGroupedByDate, stats, refreshFromServer };
+    return { words, pendingWordIds, loading, syncing: busy.owner === userId && busy.count > 0, addWord, addWords, deleteWord, updateWordExample, restoreWord, refreshFromServer };
 }
 export default useWords;

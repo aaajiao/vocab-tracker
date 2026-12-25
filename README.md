@@ -18,13 +18,13 @@ A multi-language vocabulary learning app powered by AI. Enter a word and get Chi
 - **Bilingual Support** — English and German vocabulary
 - **Daily Review** — About ten questions a day: recall a word's meaning, fill the gap in its example, or say a saved sentence from its Chinese translation. Answer first, then reveal and grade; missed items come back at the end of the session
 - **Serial Story** — One short, funny episode a day, written from your own saved words: pick the missing word as you read, then come back tomorrow for the next part. Six stories to choose from, or describe your own
-- **Saved Sentences** — Bookmark favorite examples and combined sentences, synced to cloud
+- **Sentences** — Type in whole sentences with translation, key words and grammar notes, or bookmark examples and combined sentences. They live in the same list as your words, and their key words can be added with one tap
 - **Dark Mode** — Manual light/dark toggle with persistence
 - **Virtual Scrolling** — Smooth performance for large vocabulary lists
 - **Statistics** — Real-time vocabulary count by language and daily additions
-- **Search** — Filter by word or translation
-- **Date Grouping** — Vocabulary organized by addition date
-- **Markdown Export** — Export vocabulary data as Markdown
+- **Search** — Find words and sentences by original text, translation or key word
+- **Date Grouping** — Words and sentences organized by the day they were added
+- **Markdown Export** — Export words and sentences as Markdown
 - **Codex Practice** — Authenticated vocabulary API, personal review Skill, contextual conversations, saved practice history, and shared review scheduling
 - **Cloud Sync** — Supabase backend for cross-device sync
 - **PWA + Offline** — Full offline access via Service Worker + IndexedDB; offline edits auto-sync when back online

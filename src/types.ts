@@ -2,6 +2,7 @@
 
 // 复习功能类型：单一定义在 services/srs.ts，这里 re-export 供全局按 '../types' 引用
 export type { ReviewGrade, ReviewState } from './services/srs';
+import type { EntryGroup } from './services/entries';
 
 // Word type from database
 export interface Word {
@@ -140,14 +141,18 @@ export interface SwipeableCardProps {
     children: React.ReactNode;
     onDelete: () => void;
     onEdit: () => void;
+    /** 按钮上怎么称呼这一条。 */
+    noun?: '单词' | '句子';
+    deleteLabel?: string;
     className?: string;
 }
 
-export interface VirtualWordListProps {
-    groupedByDate: Record<string, Word[]>;
+export interface VirtualEntryListProps {
+    groups: EntryGroup[];
     formatDate: (d: string) => string;
     deleteWord: (id: string) => void;
     editWord: (word: Word) => void;
+    editSentence: (sentence: SavedSentence) => void;
     speakWord: (text: string, language: string, setSpeakingId: (id: string | null) => void, wordId: string, apiKey: string, onCacheUpdate?: (key: string) => void) => Promise<void>;
     setSpeakingId: (id: string | null) => void;
     speakingId: string | null;
@@ -158,14 +163,18 @@ export interface VirtualWordListProps {
     getCategoryLabel: (cat: string) => string;
     handleRegenerate: (wordId: string) => void;
     regeneratingId: string | null;
-    saveSentence: (sentenceObj: SentenceInput, successMessage?: string) => Promise<boolean>;
-    // 取消收藏走带撤销的删除流程（markDeleted → undo toast），与收藏 tab 行为一致
+    // 句子卡片上的删除和例句旁的取消收藏走同一个带撤销的流程（markDeleted → undo toast）
     deleteSentence: (id: string) => void;
-    isSentenceSaved: (sentence: string) => boolean;
-    getSavedSentenceId: (sentence: string) => string | null;
+    /** 例句旁的星标：这句话存过的那一条，以及点星标。 */
+    findSaved: (sentence: string, language: 'en' | 'de') => SavedSentence | null;
+    toggleStar: (sentence: SentenceInput) => void;
     savingId: string | null;
     /** 正在上面问的那道题会从这一条里看到答案，答完再显示。 */
-    isConcealed: (word: Word) => boolean;
+    isConcealed: (entry: Word | SavedSentence) => boolean;
+    /** 句子卡片上的重点词：是否已在生词本，点一下加进去。 */
+    keywordStatus: (word: string, language: 'en' | 'de') => 'saved' | 'pending' | null;
+    addKeyword: (keyword: SentenceKeyword, sentence: SavedSentence) => void;
+    savingKeywords: string[];
 }
 
 export interface SentenceInput {
