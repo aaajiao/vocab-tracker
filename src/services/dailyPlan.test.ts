@@ -358,7 +358,7 @@ it('时间按练习和摸底分别估算', () => {
     expect(estimateMinutes(1, 0)).toBe(1);
 });
 
-it('列表里会露出答案的：题目本身，和用同一句例句的', () => {
+it('列表里会露出答案的：题目本身，用同一句例句的，和重点词里写着这个词的句子', () => {
     const asked = word('a', { example: 'Das Haus ist groß.' }), item = { key: 'word:a', kind: 'cloze' as const, word: asked };
     expect(givesAway(item, asked)).toBe(true);
     expect(givesAway(item, word('b', { example: ' Das Haus ist groß. ' }))).toBe(true);
@@ -366,4 +366,10 @@ it('列表里会露出答案的：题目本身，和用同一句例句的', () =
     expect(givesAway(item, word('c'))).toBe(false);
     // 都没有例句不算同一句
     expect(givesAway({ ...item, word: word('a', { example: '' }) }, word('d', { example: '' }))).toBe(false);
+    // 句子卡片上直接写着重点词的意思
+    const listed = sentence('k', { sentence: 'Wir suchen ein Haus.', language: asked.language, keywords: [{ word: ` ${asked.word.toUpperCase()}`, meaning: '房子' }] });
+    expect(givesAway(item, listed)).toBe(true);
+    expect(givesAway(item, { ...listed, language: asked.language === 'de' ? 'en' : 'de' })).toBe(false);
+    expect(givesAway(item, { ...listed, keywords: undefined })).toBe(false);
+    expect(givesAway({ key: 'sentence:x', kind: 'sentence', sentence: sentence('x', { sentence: 'Ein anderer Satz.' }) }, listed)).toBe(false);
 });

@@ -3,7 +3,7 @@ import { Icons } from './Icons';
 import type { SwipeableCardProps } from '../types';
 
 // Swipeable Card Component - touch swipe on mobile, hover delete on desktop
-function SwipeableCard({ children, onDelete, onEdit, className }: SwipeableCardProps) {
+function SwipeableCard({ children, onDelete, onEdit, noun = '单词', deleteLabel = `删除${noun}`, className }: SwipeableCardProps) {
     const [offset, setOffset] = useState(0);
     const [swiping, setSwiping] = useState(false);
     const [swipeDirection, setSwipeDirection] = useState<'horizontal' | 'vertical' | null>(null);
@@ -98,8 +98,8 @@ function SwipeableCard({ children, onDelete, onEdit, className }: SwipeableCardP
                             type="button"
                             className="p-2.5 rounded-lg text-slate-300 dark:text-slate-600 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-900/20 active:scale-90 transition-all focus-visible:ring-2 focus-visible:ring-blue-400"
                             onClick={(e) => { e.stopPropagation(); onEdit(); }}
-                            title="编辑单词"
-                            aria-label="编辑单词"
+                            title={`编辑${noun}`}
+                            aria-label={`编辑${noun}`}
                         >
                             <Icons.Edit />
                         </button>
@@ -107,8 +107,8 @@ function SwipeableCard({ children, onDelete, onEdit, className }: SwipeableCardP
                             type="button"
                             className="p-2.5 rounded-lg text-slate-300 dark:text-slate-600 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 active:scale-90 transition-all focus-visible:ring-2 focus-visible:ring-red-400"
                             onClick={(e) => { e.stopPropagation(); onDelete(); }}
-                            title="删除单词"
-                            aria-label="删除单词"
+                            title={deleteLabel}
+                            aria-label={deleteLabel}
                         >
                             <Icons.Trash />
                         </button>

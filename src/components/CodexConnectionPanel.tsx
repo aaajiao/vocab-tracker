@@ -7,7 +7,7 @@ const scopeLabels: Record<LearningScope, string> = {
     'vocabulary:read': '读取生词本和学习记录',
     'practice:write': '保存练习结果',
     'vocabulary:write': '添加新单词',
-    'sentences:write': '收藏新句子',
+    'sentences:write': '保存新句子',
 };
 const defaultScopes: LearningScope[] = ['vocabulary:read', 'practice:write', 'vocabulary:write', 'sentences:write'];
 
@@ -136,7 +136,7 @@ function AccountConnectionPanel({ userId }: { userId: string }) {
                     <h3 id="codex-connection-title" className="text-sm font-semibold text-slate-800 dark:text-slate-100">Codex 练习</h3>
                     <button type="button" onClick={() => void load()} disabled={loading || !!busy} className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50 px-2 py-1 rounded">{loading ? '刷新中…' : '刷新连接'}</button>
                 </div>
-                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">按记忆曲线优先复习到期单词，结合收藏句子，自动安排 10 项练习。德语和英语一起练，练法和语境随对话变化。</p>
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">按记忆曲线优先复习到期单词，结合存过的句子，自动安排 10 项练习。德语和英语一起练，练法和语境随对话变化。</p>
                 <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 mt-1">连接后直接说“开始复习”，也可以用语音。想调整练习时，在对话中告诉 Codex 就好。</p>
             </div>
             {error && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</p>}

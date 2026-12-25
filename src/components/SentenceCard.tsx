@@ -17,14 +17,15 @@ interface SentenceCardProps {
     onTranslationChange: (value: string) => void;
     onAddKeyword: (kw: SentenceKeyword) => void;
     keywordStatus: (word: string) => 'saved' | 'pending' | null;
+    alreadySaved: boolean;            // 生词本里已经有这一句
     onSave: () => void;
     onCancel: () => void;
 }
 
-// 句子输入卡片：展示原句、可编辑整句翻译、重点词（可加入生词本）、语法点，并提供收藏/取消
+// 句子输入卡片：展示原句、可编辑整句翻译、重点词（可加入生词本）、语法点，并提供保存/取消
 function SentenceCard({
     draft, loading, needsConnection, speaking, cached, saving, savingKeyword, onAnalyze,
-    onSpeak, onTranslationChange, onAddKeyword, keywordStatus, onSave, onCancel
+    onSpeak, onTranslationChange, onAddKeyword, keywordStatus, alreadySaved, onSave, onCancel
 }: SentenceCardProps) {
     const [grammarOpen, setGrammarOpen] = useState(true);
 
@@ -154,9 +155,9 @@ function SentenceCard({
                 <button
                     className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-slate-800 text-white rounded-lg hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 active:scale-95 transition-all font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                     onClick={onSave}
-                    disabled={loading || saving || !draft.sentence.trim() || !draft.translation.trim()}
+                    disabled={loading || saving || alreadySaved || !draft.sentence.trim() || !draft.translation.trim()}
                 >
-                    <Icons.Star filled={false} /> {saving ? '保存中...' : '保存到收藏'}
+                    {saving ? '保存中...' : alreadySaved ? '这句话已经存过了' : '保存句子'}
                 </button>
                 <button
                     className="px-4 py-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors font-medium"

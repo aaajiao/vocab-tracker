@@ -1,15 +1,16 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import type { SavedSentence, SentenceInput } from '../types';
 import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
 import { addPendingSentence, markSentenceDeleted, sentenceBody, withSentenceDefaults } from '../services/sentencesCache';
 import { cancelUnsentMaterial, enqueueMaterial, getMaterialOperations, isHeld, materialConfirmed, materialOperation, confirmedRecordId, readMaterials, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, sentenceFromApi } from '../services/materialQueue';
+import { findSentence, sentenceIdentity } from '../services/entries';
 import { useMaterialCollection } from './useMaterialCollection';
 import { UNDO_HOLD } from '../constants';
-const NOT_RESTORED = '收藏里已经有这句话了，删掉的那一条没有恢复。';
+const NOT_RESTORED = '生词本里已经有这句话了，删掉的那一条没有恢复。';
 interface Props { userId: string | undefined; isOnline?: boolean; showToast?: (type: 'success' | 'error' | 'info', message: string) => void; onPendingChange?: () => void }
 export function useSentences({ userId, isOnline = true, showToast, onPendingChange }: Props) {
-    const { values: savedSentences, valuesRef, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<SavedSentence>({ userId, isOnline, kind: 'sentence', decode: sentenceFromApi, onError: message => showToast?.('error', message) });
+    const { values: savedSentences, valuesRef, pendingIds: pendingSentenceIds, loading, isCurrent, loadLocal, refreshFromServer, sendAfterUndo } = useMaterialCollection<SavedSentence>({ userId, isOnline, kind: 'sentence', decode: sentenceFromApi, onError: message => showToast?.('error', message) });
     const [saving, setSaving] = useState<{ owner?: string; id: string | null }>({ owner: userId, id: null });
     const intents = useRef(new Map<string, SavedSentence>());
     // 撤销提示拿着删除那一刻的函数，期间可能已经断网，要看现在的网络状态
@@ -45,8 +46,8 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             const requested = withSentenceDefaults({ ...sentence, sentence: input.sentence, sentence_cn: input.sentenceCn, language: input.language,
                 scene: input.scene, source_type: input.sourceType, source_words: input.sourceWords, keywords: input.keywords, grammar: input.grammar });
             if (queued && JSON.stringify(sentenceBody(requested)) !== JSON.stringify(queued.body)) { if (isCurrent()) showToast?.('error', '这句话已有不同的待同步版本，请先处理或丢弃该版本；当前草稿已保留。'); return false; }
-            if (!queued && !restored && (await readMaterials<SavedSentence>(userId, 'sentence')).some(existing => existing.sentence === input.sentence && existing.language === input.language)) {
-                if (isCurrent()) showToast?.('info', '这句话已经收藏'); return isCurrent();
+            if (!queued && !restored && findSentence(await readMaterials<SavedSentence>(userId, 'sentence'), input.sentence, input.language)) {
+                if (isCurrent()) showToast?.('info', '这句话已经存过了'); return isCurrent();
             }
             if (!isCurrent()) return false;
             if (deletion || restored) await enqueueMaterial({ id: sentence.id, user_id: userId, kind: 'sentence', action: 'add', record_id: sentence.id, record: sentence, body: sentenceBody(sentence), depends_on: deletion?.id, restore_of: restored?.id });
@@ -66,8 +67,8 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             if (!saved && restored && (await materialOperation(userId, sentence.id))?.status === 'pending' && !await refused()) { if (isCurrent()) showToast?.('info', '已恢复到本机，稍后自动同步'); return isCurrent(); }
             if (!saved) { showToast?.('error', result.errors[0] || '尚未确认保存，草稿和原请求已保留，可重试。'); return false; }
             intents.current.delete(fingerprint);
-            // 另一台设备已经收藏过同一句：云端保留原来那一条。
-            if (saved === sentence.id) showToast?.('success', message); else showToast?.('info', restored ? NOT_RESTORED : '这句话已经收藏，保留原来的内容');
+            // 另一台设备已经存过同一句：云端保留原来那一条。
+            if (saved === sentence.id) showToast?.('success', message); else showToast?.('info', restored ? NOT_RESTORED : '这句话已经存过了，保留原来的内容');
             return true;
         } catch { if (isCurrent()) showToast?.('error', '保存未完成，草稿已保留，请重试或检查本机存储。'); return false; }
         finally { setSaving(old => old.owner === userId ? { owner: userId, id: null } : old); }
@@ -101,8 +102,10 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
                 sourceType: sentence.source_type, sourceWords: sentence.source_words, keywords: sentence.keywords, grammar: sentence.grammar }, '已恢复，复习进度重新开始', sentence);
         } catch { if (isCurrent()) showToast?.('error', '恢复未完成，请重试。'); return false; }
     }, [userId, isCurrent, loadLocal, onPendingChange, save, showToast]);
-    const isSentenceSaved = useCallback((sentence: string) => savedSentences.some(item => item.sentence === sentence), [savedSentences]);
-    const getSavedSentenceId = useCallback((sentence: string) => savedSentences.find(item => item.sentence === sentence)?.id || null, [savedSentences]);
-    return { savedSentences, savingId: saving.owner === userId ? saving.id : null, saveSentence, unsaveSentence, restoreSentence, isSentenceSaved, getSavedSentenceId, refreshFromServer };
+    // 与保存时的查重一致：只差句号的一句已经存过，例句旁的星标也要是亮的
+    const savedIds = useMemo(() => new Map(savedSentences.map(item => [sentenceIdentity(item.sentence), item.id])), [savedSentences]);
+    const isSentenceSaved = useCallback((sentence: string) => savedIds.has(sentenceIdentity(sentence)), [savedIds]);
+    const getSavedSentenceId = useCallback((sentence: string) => (savedSentences.find(item => item.sentence === sentence)?.id ?? savedIds.get(sentenceIdentity(sentence))) || null, [savedSentences, savedIds]);
+    return { savedSentences, pendingSentenceIds, loading, savingId: saving.owner === userId ? saving.id : null, saveSentence, unsaveSentence, restoreSentence, isSentenceSaved, getSavedSentenceId, refreshFromServer };
 }
 export default useSentences;

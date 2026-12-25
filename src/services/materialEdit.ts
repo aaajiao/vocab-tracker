@@ -1,6 +1,7 @@
 import type { GrammarPoint, SavedSentence, SentenceKeyword, Word } from '../types';
 import { deleteCachedAudio, generateCacheKey } from './audioCache';
 import { findTargets } from './cloze';
+import { sentenceIdentity } from './entries';
 import { applyChanges, discardMaterialOperation, enqueueMaterial, getMaterialOperations, materialOperation, readMaterials, releaseMaterial } from './materialStore';
 import { notifyMaterialsChanged, syncMaterialOperations } from './materialQueue';
 
@@ -60,7 +61,7 @@ export function isCorrection(from: string, to: string): boolean {
     const kept = after.filter(token => { const index = rest.indexOf(token); if (index < 0) return false; rest.splice(index, 1); return true; }).length;
     return kept * 2 >= Math.max(before.length, after.length);
 }
-/** 第一项是正在改的词，其余是别处出现的同样内容：同一句例句，以及收藏的句子里记着的旧写法。没有改动时返回空数组。 */
+/** 第一项是正在改的词，其余是别处出现的同样内容：同一句例句，以及存过的句子里记着的旧写法。没有改动时返回空数组。 */
 export function planWordEdit(word: Word, draft: WordDraft, words: Word[], sentences: SavedSentence[]): MaterialEdit[] {
     const body = wordBody(word, draft);
     if (isEmpty(body)) return [];
@@ -117,7 +118,7 @@ async function conflict(owner: string, { kind, record, body }: MaterialEdit): Pr
         const taken = (await readMaterials<Word>(owner, 'word')).find(item => item.id !== record.id && item.language === record.language && sameSpelling(item.word, body.word as string));
         if (taken) return `生词本里已经有「${taken.word}」了，换个写法再保存。`;
     }
-    if (kind === 'sentence' && typeof body.sentence === 'string' && changed(body.sentence, (record as SavedSentence).sentence) && (await readMaterials<SavedSentence>(owner, 'sentence')).some(item => item.id !== record.id && item.language === record.language && tidy(item.sentence) === body.sentence)) return '收藏里已经有这句话了。';
+    if (kind === 'sentence' && typeof body.sentence === 'string' && changed(body.sentence, (record as SavedSentence).sentence) && (await readMaterials<SavedSentence>(owner, 'sentence')).some(item => item.id !== record.id && item.language === record.language && sentenceIdentity(item.sentence) === sentenceIdentity(body.sentence as string))) return '生词本里已经有这句话了。';
     return undefined;
 }
 async function enqueue(owner: string, edit: MaterialEdit, partOf?: string): Promise<string> {

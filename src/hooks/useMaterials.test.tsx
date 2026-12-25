@@ -207,11 +207,19 @@ describe('词句 hook 的账号与持久化边界', () => {
         await settle(() => review.totalTracked === 1);
         expect((await getReviewEvents(owner))[0].event.id).toBe(attempt); expect(words.words[0].id).toBe(value.id); expect(review.today).toMatchObject({ reviewed: 1, remaining: 0, done: true });
     });
-    it('搜索忽略首尾空格和大小写，手机输入法补的空格不会让已有的词消失', async () => {
-        const owner = crypto.randomUUID(); await setCachedWords([{ ...existingWord(), meaning: 'IT 术语; 房子' }], owner);
-        await render(owner, false); await settle(() => words.words.length === 1);
-        for (const query of ['haus ', ' HAUS', 'it 术语 ']) expect(words.getFilteredWords('all', query, false)).toHaveLength(1);
-        expect(words.getFilteredWords('all', '   ', false)).toHaveLength(1);
-        expect(words.getFilteredWords('all', 'zzz', false)).toHaveLength(0);
+    it('只差句号或大小写的同一句不会再存一条，例句旁的星标也认得；问句另存', async () => {
+        const owner = crypto.randomUUID(), saved = existingSentence(); await setCachedSentences([saved], owner);
+        const showToast = vi.fn();
+        function ToastProbe() { sentences = useSentences({ userId: owner, isOnline: false, showToast }); return null; }
+        await act(async () => root.render(<ToastProbe />)); await settle(() => sentences.savedSentences.length === 1);
+        for (const text of ['Ich suche ein Haus', 'ich suche ein Haus!']) {
+            await act(async () => { expect(await sentences.saveSentence({ ...input, sentence: text })).toBe(true); });
+            expect(showToast).toHaveBeenLastCalledWith('info', '这句话已经存过了');
+            expect(sentences.isSentenceSaved(text)).toBe(true); expect(sentences.getSavedSentenceId(text)).toBe(saved.id);
+        }
+        expect(await getMaterialOperations(owner)).toHaveLength(0); expect(sentences.savedSentences).toHaveLength(1);
+        await act(async () => { expect(await sentences.saveSentence({ ...input, sentence: 'Ich suche ein Haus?' })).toBe(true); });
+        await act(async () => { expect(await sentences.saveSentence({ ...input, language: 'en' })).toBe(true); });
+        expect(sentences.savedSentences).toHaveLength(3); expect(sentences.pendingSentenceIds.size).toBe(2); expect(sentences.loading).toBe(false);
     });
 });

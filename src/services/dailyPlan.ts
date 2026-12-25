@@ -69,13 +69,17 @@ export const sentenceKey = (id: string) => `sentence:${id}`;
 export function itemId(item: ReviewItem): string { return contentOf(item).id; }
 const contentOf = (item: ReviewItem) => item.kind === 'sentence' ? item.sentence : item.word;
 const textOf = (item: Word | SavedSentence) => ('sentence' in item ? item.sentence : item.example).trim();
-/** 列表里的这一条会露出这道题的答案：就是它，或者用的是同一句例句。 */
+/** 列表里的这一条会露出这道题的答案：就是它，用的是同一句例句，或者是一句话的重点词里写着这个词的意思。 */
 export function givesAway(item: ReviewItem, other: Word | SavedSentence): boolean {
     const text = textOf(contentOf(item));
-    return other.id === itemId(item) || (text !== '' && textOf(other) === text);
+    if (other.id === itemId(item) || (text !== '' && textOf(other) === text)) return true;
+    if (item.kind === 'sentence' || !('sentence' in other) || other.language !== item.word.language) return false;
+    const asked = item.word.word.trim().toLowerCase();
+    return (other.keywords || []).some(({ word }) => word.trim().toLowerCase() === asked);
 }
 
-export function dayFormatter(timezone: string): (time: string | number | Date) => string {
+/** 不传时区时按这台设备的。 */
+export function dayFormatter(timezone?: string): (time: string | number | Date) => string {
     // sv-SE 的日期就是 YYYY-MM-DD；复用同一个格式化对象，几百个词逐个新建会明显变慢。
     const format = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone });
     return (time) => {
