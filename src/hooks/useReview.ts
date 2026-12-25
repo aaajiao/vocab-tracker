@@ -59,7 +59,7 @@ export interface ReviewToday {
     /** 今天已经答过的词和句子数。 */
     reviewed: number;
     done: boolean;
-    /** 点了「今天不练了」：首页今天不再出题，也不出故事。 */
+    /** 点了「今天不练了」：首页今天不再出题，也不提故事。 */
     quiet: boolean;
     /** 今天的做完或没有到期内容时，是否还能多练一份。 */
     canPractiseMore: boolean;

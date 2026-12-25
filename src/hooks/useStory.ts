@@ -246,9 +246,12 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
     const answer = useCallback((gap: number, right: boolean) => { if (userId && number) answerGap(userId, number, gap, right); }, [userId, number]);
     const finish = useCallback(() => { if (userId && number) { finishEpisode(userId, number, live.current.day); void sync(); } }, [userId, number, sync]);
     const past = record?.past ?? [], wishFailed = record?.wishFailed ?? false, draft = record?.draft ?? '';
+    /** 这个账号的词和排期都读好过一次。 */
+    const settled = useRef<string>(undefined);
+    if (ready && words.length > 0) settled.current = userId;
     const blocked: StoryView['blocked'] = !apiKey ? 'key' : !isOnline ? 'offline' : !checked ? (failures ? 'unreachable' : 'loading')
-        // 切回窗口时会重新读一遍，这时词还是够的，不用改口说正在读
-        : !enough ? (ready || words.length > 0 ? 'words' : 'loading') : userId && !mayWriteStory(userId) ? 'limit' : null;
+        // 还没读完时不说词不够；读好过以后，切回窗口重新读一遍时也不用改口说正在读
+        : !enough ? (ready || settled.current === userId ? 'words' : 'loading') : userId && !mayWriteStory(userId) ? 'limit' : null;
     return useMemo(() => ({ phase, story, episode, answers, wish: wish?.text ?? null, wishReady: waitingScript?.title ?? null, wishFailed, draft, past, blocked, trouble, ...actions, answer, finish }), [record, phase, story, episode, answers, wish, blocked, trouble, actions, answer, finish]);
 }
 

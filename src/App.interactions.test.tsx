@@ -764,12 +764,20 @@ describe('App draft and save recovery', () => {
             expect(host.querySelector('[data-index]')).toBeNull(); expect(host.textContent).not.toContain('今日新增');
             mocks.addWord.mockResolvedValue(true); await act(async () => button('添加').click()); await input('单词、短语或句子原文', 'Zaun'); await input('中文翻译', '篱笆'); expect(headings()).toEqual(['今天的故事《猫的工资》']);
             await act(async () => button('保存').click()); expect(mocks.addWord).toHaveBeenCalledOnce(); expect(headings()).toEqual(['今天的故事《猫的工资》']);
+            // 搜存过的词：列出搜到的，故事先收起；清空以后还在原处
+            const card = host.querySelector('section[aria-label=连载小故事]')!; await input('搜索词汇或输入新内容', 'renn'); await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
+            expect(host.querySelectorAll('[data-index]').length).toBeGreaterThan(0); expect(card.closest('[hidden]')).toBeTruthy(); await input('搜索词汇或输入新内容', ''); expect(host.querySelector('[data-index]')).toBeNull(); expect(card.isConnected && !card.closest('[hidden]')).toBe(true);
             // 选项刚出来时点了不算，免得误触
             await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
             await act(async () => find('klopfen')!.click()); expect(mocks.gradeWord).toHaveBeenCalledWith('a', 'known');
             // 复习页里没有故事；读完以后首页不再提
             await act(async () => button('📖 复习').click()); expect(headings()).not.toContain('今天的故事《猫的工资》');
             await act(async () => host.querySelector<HTMLButtonElement>('.overflow-x-auto button')!.click()); expect(line()).toBeTruthy();
+            // 在故事页存的词，回到首页时不再说「存好了」
+            expect(headings()).toEqual(['顺手练一题']);
+            // 答完一题换上下一题，那一句移到了刚才的按钮底下：连点的第二下不算
+            mocks.home = { ...mocks.home!, id: 2 }; await act(async () => root.render(<App />)); await act(async () => line()!.click()); expect(headings()).toEqual(['顺手练一题']);
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); }); await act(async () => line()!.click()); expect(headings()).toEqual(['今天的故事《猫的工资》']); await act(async () => host.querySelector<HTMLButtonElement>('.overflow-x-auto button')!.click());
             mocks.story = { ...mocks.story, phase: 'tomorrow', episode: null }; await act(async () => root.render(<App />)); expect(line()).toBeUndefined(); expect(unread()).toBeNull(); expect(headings()).toEqual(['顺手练一题']);
             // 今天不练了以后首页也不提，标签上的圆点还在
             mocks.today = { ...mocks.today, quiet: true }; mocks.home = null; mocks.story = { ...mocks.story, phase: 'reading', episode: story.episodes[0] }; await act(async () => root.render(<App />)); expect(line()).toBeUndefined(); expect(unread()).toBeTruthy();

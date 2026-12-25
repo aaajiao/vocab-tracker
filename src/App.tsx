@@ -18,7 +18,7 @@ import PracticeHistoryPanel from './components/PracticeHistoryPanel';
 import { PageSkeleton } from './components/Skeleton';
 
 // Constants
-import { DEBOUNCE_DELAY, AI_TYPING_DELAY, ANSWER_SYNC_QUIET, LOGOUT_FLUSH_MS, STORAGE_KEYS, TABS, CATEGORY_CONFIG, LANGUAGE_CONFIG, registerFromScene, sceneFromRegister, type TabId } from './constants';
+import { DEBOUNCE_DELAY, AI_TYPING_DELAY, ANSWER_SYNC_QUIET, GRADE_GUARD, LOGOUT_FLUSH_MS, STORAGE_KEYS, TABS, CATEGORY_CONFIG, LANGUAGE_CONFIG, registerFromScene, sceneFromRegister, type TabId } from './constants';
 
 // Services
 import { getAIContent, detectAndAnalyze, hasChinese, isChinese, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
@@ -157,6 +157,8 @@ function App() {
     const listed = activeTab !== 'review' && activeTab !== 'story';
     const [searchQuery, setSearchQuery] = useState('');
     const debouncedSearchQuery = useDebounce(searchQuery, DEBOUNCE_DELAY);
+    // 读故事时查一个存过的词：先列出搜到的，清空以后故事还在原处
+    const lookingUp = activeTab === 'story' && searchQuery.trim() !== '' && debouncedSearchQuery.trim() !== '';
     // 「句子」这一页的语言过滤（本地状态，仅影响这一页的展示）
     const [savedLanguageFilter, setSavedLanguageFilter] = useState<SentenceLanguageFilter>('all');
     const [isAdding, setIsAdding] = useState(false);
@@ -183,7 +185,7 @@ function App() {
         setHomeQuestionOff(off);
         if (off) localStorage.setItem(STORAGE_KEYS.HOME_QUESTION_OFF, 'true'); else localStorage.removeItem(STORAGE_KEYS.HOME_QUESTION_OFF);
     }, []);
-    const quietForToday = useCallback(() => { quietHome(); showToast('info', '今天首页不再出题和故事，复习页里还能接着练。想一直关掉，可以到设置里'); }, [quietHome, showToast]);
+    const quietForToday = useCallback(() => { quietHome(); showToast('info', '今天首页不再出题，也不提故事，「复习」和「故事」里照常。想一直关掉，可以到设置里'); }, [quietHome, showToast]);
     // 在哪个标签下刚存完词句：那里也出一题，切走就收起
     const [savedOn, setSavedOn] = useState<typeof activeTab | null>(null);
     useEffect(() => { setSavedOn(previous => previous === activeTab ? previous : null); }, [activeTab]);
@@ -191,7 +193,7 @@ function App() {
     const [justSaved, setJustSaved] = useState(false);
     // 保存要等一会儿，期间可能已经切到别处
     const activeTabRef = useRef(activeTab); activeTabRef.current = activeTab;
-    const noteSaved = useCallback((tab: typeof activeTab) => { setSavedOn(tab); setJustSaved(true); }, []);
+    const noteSaved = useCallback((tab: TabId) => { setSavedOn(tab); setJustSaved(tab !== 'review' && tab !== 'story'); }, []);
     // 在首页每答一题都会同步：刚答完的几秒里先不出同步提示，免得页面跟着上下跳
     const [answering, setAnswering] = useState(false);
     const bannerShown = useRef(false);
@@ -287,7 +289,13 @@ function App() {
     }, [user?.id, dismissUndo]);
     /** 从首页那一句过来：原来的按钮没了，焦点交给选中的标签，页面从头看起。 */
     const followTab = useRef(false);
-    const openStory = useCallback(() => { followTab.current = true; setActiveTab('story'); }, []);
+    // 答完一题换上下一题时，那一句会移到刚才的按钮底下：连点的第二下不算
+    const homeShown = useRef({ id: homeQuestion?.id, at: 0 });
+    useEffect(() => { if (homeShown.current.id !== homeQuestion?.id) homeShown.current = { id: homeQuestion?.id, at: homeShown.current.id === undefined ? 0 : Date.now() }; }, [homeQuestion?.id]);
+    const openStory = useCallback(() => {
+        if (Date.now() - homeShown.current.at < GRADE_GUARD) return;
+        followTab.current = true; setActiveTab('story');
+    }, []);
     // 标签栏放不下时会横向滚动：选中的标签要完整露出来
     useEffect(() => {
         const bar = tabBarRef.current;
@@ -427,7 +435,7 @@ function App() {
         const known = classifyInput(`${text}.`) === 'sentence' ? findSentence(savedSentences, text) : undefined;
         if (known) {
             if (activeTab === 'saved') setSavedLanguageFilter(previous => previous === known.language ? previous : 'all');
-            else if (activeTab !== known.language) setActiveTab('all');
+            else if (activeTab !== known.language && activeTab !== 'story') setActiveTab('all');
             setTodayFilter(false);
             showToast('info', '这句话已经存过了');
             return;
@@ -803,8 +811,8 @@ function App() {
 
     const today = useToday();
     // 当前标签下要列的单词和句子，按日期分段
-    const groups = useMemo(() => !listed ? [] : groupEntries(words, savedSentences, { tab: activeTab, sentenceLanguage: savedLanguageFilter, query: debouncedSearchQuery, todayOnly: todayFilter, today }),
-        [words, savedSentences, listed, activeTab, savedLanguageFilter, debouncedSearchQuery, todayFilter, today]);
+    const groups = useMemo(() => !listed && !lookingUp ? [] : groupEntries(words, savedSentences, { tab: listed ? activeTab : 'all', sentenceLanguage: savedLanguageFilter, query: debouncedSearchQuery, todayOnly: todayFilter, today }),
+        [words, savedSentences, listed, lookingUp, activeTab, savedLanguageFilter, debouncedSearchQuery, todayFilter, today]);
     const counts = useMemo(() => countEntries(words, savedSentences, today), [words, savedSentences, today]);
     const wordCounts = useMemo(() => ({ en: words.filter(word => word.language === 'en').length, de: words.filter(word => word.language === 'de').length }), [words]);
 
@@ -1169,7 +1177,7 @@ function App() {
                     <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"><Icons.Search /></div>
                     <input
                         className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:border-slate-400 dark:focus:border-slate-500 text-slate-800 dark:text-slate-100 transition-colors"
-                        placeholder={listed ? '搜索或输入句子…' : '输入新词或句子…'}
+                        placeholder={activeTab === 'review' ? '输入新词或句子…' : '搜索或输入句子…'}
                         aria-label={activeTab === 'saved' ? '搜索句子或输入新内容' : '搜索词汇或输入新内容'}
                         value={searchQuery}
                         onChange={e => setSearchQuery(e.target.value)}
@@ -1608,17 +1616,19 @@ function App() {
                 />
                 {user && !inReview && <PracticeHistoryPanel userId={user.id} />}
                 </div>
-            ) : activeTab === 'story' ? (storyReady ? <StorySection
-                view={storyView}
-                words={words}
-                gradeWord={gradeStoryWord}
-                speakingId={speakingId}
-                setSpeakingId={setSpeakingId}
-                apiKey={apiKey}
-                cachedKeys={cachedKeys}
-                setCachedKeys={setCachedKeys}
-            /> : <div role="status" className="text-center py-16 text-sm text-slate-500 dark:text-slate-400">{wordsLoading || reviewLoading ? '正在读你的生词本…' : '没有读到你的生词，今天这一集要等它们读好了再看。'}</div>
             ) : <>
+                {activeTab === 'story' && <div hidden={lookingUp}>
+                    {storyReady ? <StorySection
+                        view={storyView}
+                        words={words}
+                        gradeWord={gradeStoryWord}
+                        speakingId={speakingId}
+                        setSpeakingId={setSpeakingId}
+                        apiKey={apiKey}
+                        cachedKeys={cachedKeys}
+                        setCachedKeys={setCachedKeys}
+                    /> : <div role="status" className="text-center py-16 text-sm text-slate-500 dark:text-slate-400">{wordsLoading || reviewLoading ? '正在读你的生词本…' : '没有读到你的生词，今天这一集要等它们读好了再看。'}</div>}
+                </div>}
                 {/* 「句子」页的语言过滤（样式对齐主 tab pills） */}
                 {activeTab === 'saved' && savedSentences.length > 0 && <div className="flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-4">
                     {[{ id: 'all' as const, label: '全部' }, { id: 'en' as const, label: '🇬🇧 英语' }, { id: 'de' as const, label: '🇩🇪 德语' }].map(f => (
@@ -1636,7 +1646,7 @@ function App() {
                     ))}
                 </div>}
                 {/* 列表要直接放在页面最外层：它上面的内容变高变矮时，靠外层的尺寸重新定位 */}
-                {groups.length > 0 ? <VirtualEntryList
+                {activeTab === 'story' && !lookingUp ? null : groups.length > 0 ? <VirtualEntryList
                     groups={groups}
                     formatDate={formatDate}
                     deleteWord={handleDeleteWord}
