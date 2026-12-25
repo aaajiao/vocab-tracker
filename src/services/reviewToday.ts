@@ -16,6 +16,10 @@ export interface TodayRecord {
     later: string[];
     /** 点了「今天不练了」：今天不再主动出题，复习页照常。 */
     quiet: boolean;
+    /** 今天已经问过一个记牢的。 */
+    solidAsked?: boolean;
+    /** 以前一直答得上、今天第一次没想起来的。只看状态和刚学的新词一样，靠它区分。 */
+    practised?: string[];
 }
 
 const KINDS: readonly string[] = ['recall', 'cloze', 'sentence', 'gap', 'say'] satisfies QuestionKind[];
@@ -27,6 +31,7 @@ function isRepeat(value: unknown): value is RepeatEntry {
 
 export function loadTodayRecord(userId: string, day: string): TodayRecord {
     const empty: TodayRecord = { userId, day, done: false, repeats: [], later: [], quiet: false };
+    const keysOf = (value: unknown) => Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : [];
     try {
         const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEYS.REVIEW_TODAY) || 'null');
         if (typeof saved !== 'object' || saved === null) return empty;
@@ -35,7 +40,8 @@ export function loadTodayRecord(userId: string, day: string): TodayRecord {
         if (record.userId !== userId || record.day !== day) return empty;
         const mode = record.mode === 'triage' || record.mode === 'steady' ? record.mode : undefined;
         return { userId, day, done: record.done === true, mode, repeats: Array.isArray(record.repeats) ? record.repeats.filter(isRepeat) : [],
-            later: Array.isArray(record.later) ? record.later.filter((key): key is string => typeof key === 'string') : [], quiet: record.quiet === true };
+            later: keysOf(record.later), quiet: record.quiet === true,
+            ...(record.solidAsked === true ? { solidAsked: true } : {}), ...(record.practised ? { practised: keysOf(record.practised) } : {}) };
     } catch { return empty; }
 }
 

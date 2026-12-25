@@ -63,7 +63,11 @@ export interface DailyPlanInput {
     later?: string[];
     /** 做完之后再来一份：不扣除今天做过的数量；没有到期内容时提前拿后面的。 */
     extra?: boolean;
+    /** 今天在本机已经问过一个记牢的。答了「模糊」以后，只看状态认不出来。 */
+    solidAsked?: boolean;
 }
+/** 记牢了的：答对过，没忘过，也没答过「模糊」。 */
+export const isSolid = ({ reps, lapses, ease }: ReviewState) => reps > 0 && lapses === 0 && ease >= INITIAL_EASE;
 
 export const wordKey = (id: string) => `word:${id}`;
 export const sentenceKey = (id: string) => `sentence:${id}`;
@@ -111,12 +115,12 @@ export function newSentenceKind(item: ReviewItem, state: ReviewState | undefined
     return state.reps >= SAY_AFTER ? 'say' : 'gap';
 }
 
-export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, practised, later = [], extra = false }: DailyPlanInput): DailyPlan {
+export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, practised, later = [], extra = false, solidAsked = false }: DailyPlanInput): DailyPlan {
     const dayOf = dayFormatter(timezone);
     const stateById = new Map(states.map((state) => [state.wordId, state]));
     const reviewedToday = (state: ReviewState) => state.lastReviewedAt !== null && dayOf(state.lastReviewedAt) === today;
     const done = { sentences: 0, words: 0, fresh: 0 };
-    let backlog = 0, unsureBacklog = 0;
+    let backlog = 0, unsureBacklog = 0, solidDone = 0;
     // 今天第一次答又没想起来的词，各道练习题的作答时间，第一个答上来的旧词的时间。
     const unsure: { at: number; old: boolean }[] = [], practisedAt: number[] = [];
     let firstKnown = Infinity, knownToday = 0;
@@ -142,6 +146,8 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         if (reviewedToday(state)) {
             noteText(word);
             if (firstReviewedToday) done.fresh++; else { done.words++; practisedAt.push(Date.parse(state.lastReviewedAt!)); }
+            // 答之前是记牢了的：今天以前没忘过，难度也没降过（今天忘了降 0.2）。今天答「模糊」的和以前模糊过、今天答对的分不清，靠本机记下的 solidAsked。
+            if (!firstReviewedToday && (state.reps === 0 ? state.lapses === 1 && state.ease > INITIAL_EASE - 0.21 : state.lapses === 0 && state.reps > 1 && state.ease >= INITIAL_EASE)) solidDone++;
             continue;
         }
         const candidate: Candidate = { item: wordItem(word, state), language: word.language, state, createdAt: word.timestamp || 0 };
@@ -150,8 +156,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
             if (dayOf(word.timestamp) < today) fresh.push({ ...candidate, item: { key: wordKey(word.id), kind: 'triage', word } });
         } else if (state.due > today) ahead.push(candidate);
         else if (state.reps === 0) missed.push(candidate);
-        else if (state.lapses > 0 || state.ease < INITIAL_EASE) shaky.push(candidate);
-        else solid.push(candidate);
+        else (isSolid(state) ? solid : shaky).push(candidate);
     }
     for (const sentence of sentences) {
         const state = stateById.get(sentence.id);
@@ -213,6 +218,8 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const mode = startedMode ?? (triageDay ? 'triage' : 'steady');
     const past = extra ? { sentences: 0, words: 0, fresh: 0 } : done;
     let sentenceSlots: number, freshSlots: number, wordSlots: number;
+    // 今天真能问的句子有几句：同一段原文答过或排进来了的不能再问。只给它们留位置，不然每答一题重新排，空着的位置会一直占着新词的名额，或者没完没了。
+    const askable = () => new Set([...dueSentences, ...newSentences].filter(({ item }) => !used.has(item.key)).map(({ item }) => textOf(contentOf(item))).filter((text) => !texts.has(text))).size;
     // 再来一份时旧词已经过完的，按平时的一份来
     const triaging = mode === 'triage' && (!extra || oldFresh.length >= TRIAGE_MIN_BACKLOG);
     if (triaging) {
@@ -221,16 +228,20 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         const answered = Math.min(past.sentences + past.words + missedToday, TRIAGE_PRACTICE);
         const left = Math.max(0, TRIAGE_PRACTICE + TRIAGE_FRESH - answered - (past.fresh - missedToday));
         const practiceSlots = Math.min(left, TRIAGE_PRACTICE - answered);
-        sentenceSlots = Math.min(practiceSlots, Math.max(0, TRIAGE_SENTENCES - past.sentences));
+        sentenceSlots = Math.min(practiceSlots, Math.max(0, TRIAGE_SENTENCES - past.sentences), askable());
         wordSlots = practiceSlots - sentenceSlots;
         // 剩下的旧词不到 30 个时，这一份只过旧词；之后存的词从第二天起按平时的一份来。
         freshSlots = Math.min(left - practiceSlots, oldFresh.length);
     } else {
         const left = Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh);
-        sentenceSlots = Math.min(left, Math.max(0, DAILY_SENTENCES - past.sentences));
+        sentenceSlots = Math.min(left, Math.max(0, DAILY_SENTENCES - past.sentences), askable());
         freshSlots = Math.min(left - sentenceSlots, Math.max(0, DAILY_FRESH - past.fresh));
         wordSlots = left - sentenceSlots - freshSlots;
     }
+
+    // 小故事里填的也是练习，可以一道句子都没有就把名额用完：还有句子可问时仍留一句。
+    const spare = triaging && !extra && sentenceSlots === 0 && past.sentences === 0 && askable() > 0;
+    if (spare) sentenceSlots = 1;
 
     const onlyOld = triaging && freshSlots === oldFresh.length;
     // 换到最后的题先占好位置，不然每答一题重新排的时候会被别的挤掉。
@@ -244,6 +255,8 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         else if (item.kind === 'sentence' ? sentenceSlots > 0 : wordSlots === 0) sentenceSlots--;
         else wordSlots--;
     }
+    // 换到最后的那个词和这句话是同一段原文：多出来的位置不转给别的。
+    if (spare) sentenceSlots = Math.min(sentenceSlots, askable());
 
     // 到期的句子和没问过的句子轮流来；一天只有一句时按日期轮换。
     const sentenceTurn = triaging ? dayNumber : past.sentences;
@@ -251,8 +264,11 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         ? take(dueSentences) || take(newSentences) : take(newSentences) || take(dueSentences);
     const learning = [recentMisses, shaky, oldMisses, shaky];
     // 平时每份的第一个词是已经记牢的，其余都给还在学的。
-    const solidSlot = !triaging && past.words === 0;
-    let turn = Math.max(0, past.words - (!triaging ? 1 : 0));
+    // 按答过的是哪一类来算，不按次序：先在小故事里答了几个还在学的，这个位置也还在。
+    // 换到最后的就是记牢了的那个，也算有了：不然换一题又是一个，记牢了的越占越多。
+    const solidOver = solidDone > 0 || solidAsked, solidLater = solid.some(({ item }) => postponed.some(({ key }) => key === item.key));
+    const solidSlot = !triaging && (extra || !(solidOver || solidLater));
+    let turn = Math.max(0, past.words - (!triaging && !extra && solidOver ? 1 : 0));
     const nextLearning = () => {
         for (let step = 0; step < learning.length; step++) {
             const item = take(learning[(turn + step) % learning.length]);
@@ -291,7 +307,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     return { mode, practice, triage, reviewedToday: reviewed, knownToday };
 }
 
-/** 练习题约半分钟一道，摸底约 8 秒一个。 */
+/** 练习题约半分钟一道；没问过的词一屏几个，约 4 秒一个。 */
 export function estimateMinutes(practice: number, triage: number): number {
-    return Math.max(1, Math.round(practice * 0.55 + triage * 0.14));
+    return Math.max(1, Math.round(practice * 0.55 + triage * 0.06));
 }

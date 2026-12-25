@@ -2,7 +2,7 @@
 // 丢了会重新写；写不出来或没有网络时，照旧用存词时的例句。
 import type { ReviewSentenceDraft, Word } from '../types';
 import { STORAGE_KEYS } from '../constants';
-import { findTargets, locateParts } from './cloze';
+import { findTargets, inLatinText, locateParts } from './cloze';
 import { AI_CONTENT_ERROR, checkReviewSentences, writeReviewSentences } from './openai';
 import { createConnection } from './indexedDb';
 
@@ -76,12 +76,6 @@ export function offerWords(word: Word, words: Word[], exclude: Set<string>, rand
         [pool[index], pool[swap]] = [pool[swap], pool[index]];
     }
     return pool.slice(0, OFFERED_WORDS);
-}
-
-/** 中文里夹着的外文词。汉字也算字母，不能按整词边界找。 */
-function inLatinText(sentenceCn: string, text: string): boolean {
-    const wanted = text.toLowerCase();
-    return (sentenceCn.toLowerCase().match(/[\p{Script=Latin}\p{N}]+(?:[ '’-][\p{Script=Latin}\p{N}]+)*/gu) || []).some((found) => ` ${found} `.includes(` ${wanted} `));
 }
 
 type Accepted = Pick<NewSentence, 'sentence' | 'sentenceCn' | 'target' | 'targetCn' | 'others'>;

@@ -18,7 +18,7 @@ const fresh: NewSentence = { id: 'fresh-a', userId: 'user-a', wordId: 'a', basis
 const ask = (kind: ReviewItem['kind'], attempt = 1, id = 'a'): ReviewQuestion => ({ id: `${kind}:${id}#${attempt}`, attempt,
     item: kind === 'sentence' ? { key: `sentence:${id}`, kind, sentence: { ...sentence, id } }
         : kind === 'gap' || kind === 'say' ? { key: `word:${id}`, kind, word: { ...word, id }, fresh, others: [other] } : { key: `word:${id}`, kind, word: { ...word, id } } });
-const idle: ReviewToday = { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 };
+const idle: ReviewToday = { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, quiet: false, canPractiseMore: false, knownAlready: 0 };
 
 describe('复习页面', () => {
     let host: HTMLDivElement;
@@ -39,15 +39,15 @@ describe('复习页面', () => {
     const wait = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(400); }); };
     const answer = async (text: string) => { await wait(); await click('看答案'); await wait(); await click(text); };
 
-    function Harness({ questions, saved = async () => true }: { questions: ReviewQuestion[]; saved?: () => Promise<boolean> }) {
+    function Harness({ questions, saved = async () => true, size = 1 }: { questions: ReviewQuestion[]; saved?: () => Promise<boolean>; size?: number }) {
         const [index, setIndex] = useState(0);
-        return <ReviewSession loading={false} totalTracked={2} today={idle} session={{ id: 1, day: '2027-03-10', extra: false, questions, index }} currentQuestion={questions[index] ?? null}
-            startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async (id, value) => { grade(id, value); const ok = await saved(); if (ok) setIndex((old) => old + 1); return ok; }} onEdit={edit} onReject={reject}
+        return <ReviewSession loading={false} totalTracked={2} today={idle} session={{ id: 1, day: '2027-03-10', extra: false, questions, index, page: questions.slice(index, index + size).map(({ id }) => id) }} currentGroup={questions.slice(index, index + size)}
+            startSession={start} startExtraSession={extra} endSession={end} gradeGroup={async (answers) => { answers.forEach(({ questionId, grade: value }) => grade(questionId, value)); const ok = await saved(); if (ok) setIndex((old) => old + answers.length); return ok; }} onEdit={edit} onReject={reject}
             speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => '日常'} />;
     }
     const session = async (...questions: ReviewQuestion[]) => { await act(async () => root.render(<Harness questions={questions} />)); };
-    const page = async (today: Partial<ReviewToday>, totalTracked = 5) => { await act(async () => root.render(<ReviewSession loading={false} totalTracked={totalTracked} today={{ ...idle, ...today }} session={null} currentQuestion={null}
-        startSession={start} startExtraSession={extra} endSession={end} gradeQuestion={async () => true} onEdit={edit} onReject={reject} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />)); };
+    const page = async (today: Partial<ReviewToday>, totalTracked = 5) => { await act(async () => root.render(<ReviewSession loading={false} totalTracked={totalTracked} today={{ ...idle, ...today }} session={null} currentGroup={[]}
+        startSession={start} startExtraSession={extra} endSession={end} gradeGroup={async () => true} onEdit={edit} onReject={reject} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => ''} />)); };
 
     describe('先作答再看答案', () => {
         it.each([

@@ -49,6 +49,7 @@ export const STORAGE_KEYS = {
     THEME: 'theme',
     REVIEW_TODAY: 'vocab-review-today',  // 今天这一份复习的本机进度
     HOME_QUESTION_OFF: 'vocab-home-question-off',  // 关掉了首页上的复习题
+    STORY: 'vocab-story',  // 连载小故事：选了哪个、写好的几集、读到哪里
     SENTENCE_WRITING: 'vocab-sentence-writing'  // 今天写了几次新句子，防止反复请求
 } as const;
 

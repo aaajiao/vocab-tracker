@@ -1,28 +1,25 @@
 import { useCallback, memo } from 'react';
 import type { ReviewGrade } from '../types';
 import ReviewCard from './ReviewCard';
+import WordGrid from './WordGrid';
+import type { SpeechProps } from './SpeakButton';
 import type { ReviewItem } from '../services/dailyPlan';
-import type { ReviewQuestion, ReviewSessionData, ReviewToday } from '../hooks/useReview';
+import type { ReviewAnswer, ReviewQuestion, ReviewSessionData, ReviewToday } from '../hooks/useReview';
 
 // props 接口就近定义：形状来自 useReview（避免 types.ts 反向依赖 hooks）
-interface ReviewSessionProps {
+interface ReviewSessionProps extends SpeechProps {
     loading: boolean;
     totalTracked: number;
     today: ReviewToday;
     session: ReviewSessionData | null;
-    currentQuestion: ReviewQuestion | null;
+    /** 这一屏一起问的：练习题一次一道，旧词一次几个。 */
+    currentGroup: ReviewQuestion[];
     startSession: () => void;
     startExtraSession: () => void;
     endSession: () => void;
-    gradeQuestion: (questionId: string, grade: ReviewGrade) => Promise<boolean>;
+    gradeGroup: (answers: ReviewAnswer[]) => Promise<boolean>;
     onEdit: (item: ReviewItem) => void;
     onReject: (sentenceId: string) => void;
-    // TTS 三件套
-    speakingId: string | null;
-    setSpeakingId: (id: string | null) => void;
-    apiKey: string;
-    cachedKeys: Set<string>;
-    setCachedKeys: React.Dispatch<React.SetStateAction<Set<string>>>;
     getCategoryClass: (cat: string) => string;
     getCategoryLabel: (cat: string) => string;
 }
@@ -37,13 +34,13 @@ function describeToday({ mode, practice, triage, repeats, remaining, minutes, re
 
 // 复习主视图：开始 · 进行中 · 做完了 · 没有要练的
 function ReviewSession({
-    loading, totalTracked, today, session, currentQuestion,
-    startSession, startExtraSession, endSession, gradeQuestion, onEdit, onReject,
-    speakingId, setSpeakingId, apiKey, cachedKeys, setCachedKeys,
-    getCategoryClass, getCategoryLabel,
+    loading, totalTracked, today, session, currentGroup,
+    startSession, startExtraSession, endSession, gradeGroup, onEdit, onReject,
+    getCategoryClass, getCategoryLabel, ...speech
 }: ReviewSessionProps) {
+    const currentQuestion = currentGroup[0];
     const questionId = currentQuestion?.id;
-    const handleGrade = useCallback(async (grade: ReviewGrade) => questionId ? gradeQuestion(questionId, grade) : false, [questionId, gradeQuestion]);
+    const handleGrade = useCallback(async (grade: ReviewGrade) => questionId ? gradeGroup([{ questionId, grade }]) : false, [questionId, gradeGroup]);
 
     // ---- 进行中 ----
     if (session && currentQuestion) {
@@ -51,6 +48,7 @@ function ReviewSession({
         const total = session.questions.filter((entry) => entry.attempt === 1).length;
         const repeating = currentQuestion.attempt > 1;
         const position = session.questions.slice(0, session.index).filter((entry) => entry.attempt === 1).length + 1;
+        const last = position + currentGroup.length - 1;
         const progress = repeating ? 100 : ((position - 1) / total) * 100;
         return (
             <div className="flex-1 flex flex-col">
@@ -63,27 +61,23 @@ function ReviewSession({
                         ✕ 退出
                     </button>
                     <div className="text-sm font-medium text-slate-500 dark:text-slate-400">
-                        {repeating ? `再看一遍，还剩 ${session.questions.length - session.index} 个` : `${position} / ${total}`}
+                        {repeating ? `再看一遍，还剩 ${session.questions.length - session.index} 个` : `${last > position ? `${position}–${last}` : position} / ${total}`}
                     </div>
                 </div>
                 <div className="h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mb-4 overflow-hidden">
                     <div className="h-full bg-amber-500 dark:bg-amber-400 rounded-full transition-all duration-300" style={{ width: `${progress}%` }} />
                 </div>
-                <ReviewCard
+                {session.page.length > 1 ? <WordGrid key={`${session.id}:${session.page[0]}`} questions={currentGroup} onGrade={gradeGroup} {...speech} /> : <ReviewCard
                     key={`${session.id}:${currentQuestion.id}`}
                     item={currentQuestion.item}
                     repeat={repeating}
                     onGrade={handleGrade}
                     onEdit={onEdit}
                     onReject={onReject}
-                    speakingId={speakingId}
-                    setSpeakingId={setSpeakingId}
-                    apiKey={apiKey}
-                    cachedKeys={cachedKeys}
-                    setCachedKeys={setCachedKeys}
                     getCategoryClass={getCategoryClass}
                     getCategoryLabel={getCategoryLabel}
-                />
+                    {...speech}
+                />}
             </div>
         );
     }

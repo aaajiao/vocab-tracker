@@ -62,6 +62,28 @@ describe('摸底期间的一份', () => {
         expect([next.mode, next.triage.length]).toEqual(['triage', 15]);
     });
 
+    it('小故事里答的词占满了练习的名额，还有句子可问时仍留一句，答完就没有了', () => {
+        const { words: old, states } = backlog(200), told = many(3, (i) => word(`told-${i}`)), sentences = many(4, (i) => sentence(`s-${i}`));
+        const input = { words: [...old, ...told], sentences, states: [...states, ...sentences.map(({ id }) => state(id)), ...told.map(({ id }) => applyGrade(missed(id, '2027-03-05'), 'known', TODAY, at(TODAY)))] };
+        expect(plan(input).practice.map((item) => item.kind)).toEqual(['sentence']);
+        const [asked] = plan(input).practice;
+        expect(plan({ ...input, states: input.states.map((entry) => entry.wordId === itemId(asked) ? applyGrade(entry, 'known', TODAY, at(TODAY, '10:05')) : entry) }).practice).toEqual([]);
+    });
+    it('唯一一句能问的和答过的词是同一段原文：不再另留位置，照样做得完', () => {
+        const { words: old, states } = backlog(200), line = 'Der Zug kommt gleich.', told = many(3, (i) => word(`told-${i}`, i ? {} : { example: line }));
+        const run = (later: string[] = []) => {
+            let current = [...states, state('s'), ...told.map(({ id }, i) => later.length && !i ? missed(id, '2027-03-05') : applyGrade(missed(id, '2027-03-05'), 'known', TODAY, at(TODAY)))], asked = 0;
+            for (; asked < 60; asked++) {
+                const next = all(plan({ words: [...old, ...told], sentences: [sentence('s', { sentence: line })], states: current, later }))[0];
+                if (!next) break;
+                current = current.map((entry) => entry.wordId === itemId(next) ? applyGrade(entry, 'known', TODAY, at(TODAY, '10:05')) : entry);
+            }
+            return asked;
+        };
+        expect(run()).toBe(30);
+        // 同一段原文的那个词换到了最后：两道练习做完了，它占第三个位置
+        expect(run(['word:told-0'])).toBe(31);
+    });
     it('没有可练习的内容时用旧词补足，答完当天就不再出', () => {
         const old = backlog(100);
         expect(plan(old)).toMatchObject({ practice: [], triage: { length: 33 } });
@@ -189,6 +211,16 @@ describe('平时的一份', () => {
         expect(ids(all(plan({ words, sentences, states, later: ['word:miss-1'], extra: true })))).toEqual(ids(all(plan({ words, sentences, states, extra: true }))));
     });
 
+    it('记牢的那个嫌太容易换掉，接着问还在学的，不会再来一个记牢的', () => {
+        const later: string[] = [];
+        for (let skip = 0; skip < 4; skip++) {
+            const result = plan({ words, sentences: [], states, later });
+            expect(all(result)).toHaveLength(DAILY_SIZE); expect(ids(all(result)).filter((id) => id.startsWith('solid'))).toHaveLength(1);
+            later.push(all(result)[0].key);
+        }
+        expect(later.filter((key) => key.startsWith('word:solid'))).toHaveLength(1);
+    });
+
     it('10 题：3 个新词、2 个整句、1 个记牢的，其余给还在学的', () => {
         const result = plan({ words, sentences, states });
         expect(all(result)).toHaveLength(DAILY_SIZE);
@@ -203,6 +235,30 @@ describe('平时的一份', () => {
         expect(ids(result.practice).filter((id) => id.startsWith('miss'))).toHaveLength(4);
     });
 
+    it('先在小故事里答了几个还在学的，记牢的那一个今天还会出；答过它就不再出第二个', () => {
+        const isSolid = (id: string) => id.startsWith('solid');
+        const after = (answered: string[], grade: ReviewGrade = 'known') => states.map((entry) => answered.includes(entry.wordId) ? applyGrade(entry, grade, TODAY, at(TODAY)) : entry);
+        const learning = states.map(({ wordId }) => wordId).filter((id) => id.startsWith('miss')).slice(0, 4);
+        expect(ids(plan({ words, sentences, states: after(learning) }).practice).filter(isSolid)).toHaveLength(1);
+        const first = ids(plan({ words, sentences, states }).practice).find(isSolid)!;
+        for (const grade of ['known', 'forgot'] as const) expect(ids(plan({ words, sentences, states: after([first], grade), practised: new Set([`word:${first}`]) }).practice).filter(isSolid)).toEqual([]);
+    });
+    it('首页一题一题地问，没有句子可问时新词也照样轮得到；记牢的每次都答「模糊」也只问一个', () => {
+        const ask = (saved: SavedSentence[], grade: ReviewGrade) => {
+            const seen: string[] = [];
+            let current = states, solidAsked = false;
+            for (;;) {
+                const next = all(plan({ words, sentences: saved, states: current, solidAsked }))[0];
+                if (!next || seen.length > 20) return seen;
+                const id = itemId(next); seen.push(id);
+                solidAsked ||= id.startsWith('solid');
+                current = current.map((entry) => entry.wordId === id ? applyGrade(entry, grade, TODAY, at(TODAY)) : entry);
+            }
+        };
+        const kinds = (seen: string[]) => ['solid', 'miss', 'fresh', 's-'].map((kind) => seen.filter((id) => id.startsWith(kind)).length);
+        expect(kinds(ask([], 'known'))).toEqual([1, 6, 3, 0]); expect(kinds(ask(sentences.slice(0, 1), 'known'))).toEqual([1, 5, 3, 1]);
+        for (const grade of ['fuzzy', 'known'] as const) expect(kinds(ask(sentences, grade))).toEqual([1, 4, 3, 2]);
+    });
     it('一边做一边重新出题，合计仍是 10 题且不重复', () => {
         const seen: string[] = [];
         let current = states;
@@ -353,7 +409,7 @@ describe('长期表现', () => {
 });
 
 it('时间按练习和摸底分别估算', () => {
-    expect(estimateMinutes(3, 30)).toBe(6);
+    expect(estimateMinutes(3, 30)).toBe(3);
     expect(estimateMinutes(7, 3)).toBe(4);
     expect(estimateMinutes(1, 0)).toBe(1);
 });

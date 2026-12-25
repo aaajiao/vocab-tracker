@@ -6,6 +6,9 @@ export function stripArticle(word: string, language: 'en' | 'de'): string {
     return word.trim();
 }
 
+/** 去掉写在前面的冠词和不定式的 to。 */
+export const withoutArticle = (word: string) => word.trim().replace(/^(der|die|das|to|an?)\s+/i, '');
+
 export interface Span { start: number; end: number }
 
 /** 忽略大小写的整词匹配（按出现顺序逐个找）。整词边界用 Unicode 字母/数字断言，兼顾德语变元音 ä ö ü ß。 */
@@ -31,8 +34,14 @@ export function findTargets(example: string, word: string, language: 'en' | 'de'
     return Array.from(example.matchAll(wholeWord(core)), (match) => ({ start: match.index, end: match.index + match[0].length }));
 }
 
+/** 中文里夹着的外文词。汉字也算字母，不能按整词边界找。 */
+export function inLatinText(chinese: string, text: string): boolean {
+    const wanted = text.toLowerCase();
+    return (chinese.toLowerCase().match(/[\p{Script=Latin}\p{N}]+(?:[ '’-][\p{Script=Latin}\p{N}]+)*/gu) || []).some((found) => ` ${found} `.includes(` ${wanted} `));
+}
+
 /** 后面是标点、句末或并列连词：可分前缀就站在这样的位置。 */
-const CLAUSE_END = /^(?:\s*$|\s*[^\p{L}\p{N}\s]|\s+(?:und|oder|aber|sondern|denn)(?!\p{L}))/iu;
+export const CLAUSE_END = /^(?:\s*$|\s*[^\p{L}\p{N}\s]|\s+(?:und|oder|aber|sondern|denn)(?!\p{L}))/iu;
 
 /**
  * 按顺序找出每一段在句子里的位置，有一段找不到就返回空数组。紧挨着的几段并成一处，「pass auf dich auf」不会挖成四个空。
