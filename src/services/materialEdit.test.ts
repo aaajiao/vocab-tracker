@@ -108,7 +108,7 @@ describe('保存修改', () => {
 
     it('联网时确认后才算改好，编号和其余内容不变，旧写法的录音删掉', async () => {
         const value = word(), other = word({ word: 'Wand' }), saved = sentence(); await seed([value, other], [saved]);
-        const audio = generateCacheKey('de', 'Riß'); await setCachedAudio(audio, new Blob(['x']));
+        const audio = generateCacheKey('de', 'Riß', 'word'); await setCachedAudio(audio, new Blob(['x']));
         const edits = editWord(value, { word: 'Riss', example: 'Die Wand hat einen Riss.' }, [value, other], [saved]);
         expect(await applyMaterialEdits(owner, edits, true)).toEqual({ status: 'saved', missed: 0 });
         const pair = { example: 'Die Wand hat einen Riss.', example_cn: '墙上有条缝。' };

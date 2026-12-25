@@ -1,5 +1,5 @@
 import type { GrammarPoint, SavedSentence, SentenceKeyword, Word } from '../types';
-import { deleteCachedAudio, generateCacheKey } from './audioCache';
+import { forgetAudio, generateCacheKey } from './audioCache';
 import { findTargets } from './cloze';
 import { sentenceIdentity } from './sameText';
 import { applyChanges, discardMaterialOperation, enqueueMaterial, getMaterialOperations, materialOperation, readMaterials, releaseMaterial } from './materialStore';
@@ -162,8 +162,7 @@ export async function applyMaterialEdits(owner: string, [main, ...others]: Mater
         }
         // 旧写法的录音不会再用到；只改大小写时录音是同一份，留着。
         const { language } = main.record, before = main.kind === 'word' ? main.record.word : main.record.sentence, after = main.body[main.kind];
-        const audio = generateCacheKey(language, before);
-        if (typeof after === 'string' && generateCacheKey(language, after) !== audio) void deleteCachedAudio(audio).catch(() => {});
+        if (typeof after === 'string' && generateCacheKey(language, after, main.kind) !== generateCacheKey(language, before, main.kind)) void forgetAudio(language, before, main.kind).catch(() => {});
         return result;
     } finally { notifyMaterialsChanged(owner); }
 }

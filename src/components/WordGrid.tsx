@@ -66,7 +66,7 @@ function WordGrid({ questions, onGrade, inline = false, takeFocus = !inline, onP
                                 {revealed && <span className="block mt-1 text-sm text-slate-600 dark:text-slate-300 break-words line-clamp-3">{word.meaning}</span>}
                                 {marked && <span className="block mt-1 text-xs text-red-600 dark:text-red-400">不认识</span>}
                             </button>
-                            {revealed && <span className="shrink-0"><SpeakButton id={`review-${item.key}`} text={word.word} language={word.language} label={`朗读 ${word.word}`} {...speech} /></span>}
+                            {revealed && <span className="shrink-0"><SpeakButton id={`review-${item.key}`} text={word.word} language={word.language} kind="word" label={`朗读 ${word.word}`} {...speech} /></span>}
                         </li>
                     );
                 })}

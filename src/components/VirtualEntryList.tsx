@@ -137,9 +137,9 @@ function VirtualEntryList({
                                     sentence={sentence}
                                     onDelete={() => deleteSentence(sentence.id)}
                                     onEdit={() => editSentence(sentence)}
-                                    onSpeak={() => speakWord(sentence.sentence, sentence.language, setSpeakingId, sentence.id, apiKey, cacheKey)}
+                                    onSpeak={() => speakWord(sentence.sentence, sentence.language, 'sentence', setSpeakingId, sentence.id, apiKey, cacheKey)}
                                     speakingId={speakingId}
-                                    cached={cachedKeys.has(generateCacheKey(sentence.language, sentence.sentence))}
+                                    cached={cachedKeys.has(generateCacheKey(sentence.language, sentence.sentence, 'sentence'))}
                                     keywordStatus={keywordStatus}
                                     onAddKeyword={(keyword) => { keepInPlace(listRef.current?.querySelector(`[data-index="${virtualRow.index}"]`)); addKeyword(keyword, sentence); }}
                                     savingKeywords={savingKeywords}
@@ -151,9 +151,9 @@ function VirtualEntryList({
                     }
 
                     const { word } = row;
-                    // 缓存 key 必须与 audioCache.generateCacheKey 生成的一致（如 en_hello），
+                    // 缓存 key 必须与 audioCache.generateCacheKey 生成的一致（如 word_en_hello），
                     // 否则「已缓存」喇叭指示永远不会亮
-                    const wordCacheKey = generateCacheKey(word.language, word.word);
+                    const wordCacheKey = generateCacheKey(word.language, word.word, 'word');
                     const saved = word.example ? findSaved(word.example, word.language) : null;
                     return (
                         <div
@@ -172,7 +172,7 @@ function VirtualEntryList({
                                         {word.language === 'en' ? '🇬🇧' : '🇩🇪'}
                                     </span>
                                     {word.category && <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${getCategoryClass(word.category)}`}>{getCategoryLabel(word.category)}</span>}
-                                    <button type="button" aria-label={`朗读 ${word.word}`} className="min-w-0 max-w-full text-left text-lg font-bold text-slate-800 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1 transition-colors" onClick={() => speakWord(word.word, word.language, setSpeakingId, word.id, apiKey, cacheKey)}>
+                                    <button type="button" aria-label={`朗读 ${word.word}`} className="min-w-0 max-w-full text-left text-lg font-bold text-slate-800 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1 transition-colors" onClick={() => speakWord(word.word, word.language, 'word', setSpeakingId, word.id, apiKey, cacheKey)}>
                                         <span className="min-w-0 wrap-anywhere">{word.word}</span>
                                         <span aria-hidden="true" className={`shrink-0 p-1.5 rounded-full hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 active:scale-90 transition-all ${speakingId === word.id ? 'text-blue-600 bg-blue-50 dark:bg-blue-900/30 animate-pulse-ring' : (cachedKeys.has(wordCacheKey) ? 'text-blue-400/80 dark:text-blue-400/60' : 'text-slate-400')}`}>
                                             <Icons.Speaker playing={speakingId === word.id} cached={cachedKeys.has(wordCacheKey)} />

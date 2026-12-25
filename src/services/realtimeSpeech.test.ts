@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { generateSpeech, SpeechGenerationError } from './realtimeSpeech';
+import { generateSpeech, saidAsWritten, SpeechGenerationError } from './realtimeSpeech';
 
 class MockWebSocket extends EventTarget {
     static instances: MockWebSocket[] = [];
@@ -39,8 +39,8 @@ const tokenResponse = () => new Response(JSON.stringify({ value: 'ek-test-token'
 const fetchMock = vi.fn<typeof fetch>();
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 
-async function start(text = 'Hallo, Welt!', language = 'de', signal?: AbortSignal) {
-    const promise = generateSpeech(text, language, 'sk-user-key', signal);
+async function start(text = 'Hallo, Welt!', language = 'de', signal?: AbortSignal, kind: 'word' | 'sentence' = 'sentence') {
+    const promise = generateSpeech(text, language, kind, 'sk-user-key', signal);
     await flush();
     expect(MockWebSocket.instances).toHaveLength(1);
     return { promise, socket: MockWebSocket.instances[0] };
@@ -96,7 +96,8 @@ describe('Realtime speech generation', () => {
         socket.audio('\xff\x7f');
         socket.done();
 
-        const blob = await promise;
+        const { audio: blob, said } = await promise;
+        expect(said).toBe('');
         expect(blob.type).toBe('audio/wav');
         const buffer = await blob.arrayBuffer();
         const bytes = new Uint8Array(buffer);
@@ -116,6 +117,18 @@ describe('Realtime speech generation', () => {
         expect(remove).toHaveBeenCalledTimes(3);
         expect(vi.getTimerCount()).toBe(0);
         expect(options!.signal!.aborted).toBe(true);
+    });
+
+    it('单词用完整版模型，并交回模型自己报告的内容', async () => {
+        const { promise, socket } = await start('Schüssel', 'de', undefined, 'word');
+        expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).session.model).toBe('gpt-realtime-2.1');
+        expect(socket.url).toBe('wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1');
+        socket.begin(); socket.audio();
+        socket.emit({ type: 'response.output_audio_transcript.delta', response_id: 'response-1', delta: 'Schl' });
+        socket.emit({ type: 'response.output_audio_transcript.done', response_id: 'another', transcript: 'nicht dieser' });
+        socket.emit({ type: 'response.output_audio_transcript.done', response_id: 'response-1', transcript: 'Schlüssel' });
+        socket.done();
+        expect(await promise).toEqual({ audio: expect.any(Blob), said: 'Schlüssel' });
     });
 
     it('preserves English input and waits for response.done rather than audio.done', async () => {
@@ -158,14 +171,14 @@ describe('Realtime speech generation', () => {
 
     it.each([{ status: 401, retryable: false }, { status: 403, retryable: false }, { status: 429, retryable: true }, { status: 500, retryable: true }])('classifies token HTTP $status without opening a socket', async ({ status, retryable }) => {
         fetchMock.mockResolvedValueOnce(new Response('upstream body is not exposed', { status }));
-        await expect(generateSpeech('hello', 'en', 'sk-user-key')).rejects.toMatchObject({ status, retryable });
+        await expect(generateSpeech('hello', 'en', 'sentence', 'sk-user-key')).rejects.toMatchObject({ status, retryable });
         expect(MockWebSocket.instances).toHaveLength(0);
         expect(vi.getTimerCount()).toBe(0);
     });
 
     it('rejects malformed credentials without exposing the body or opening a socket', async () => {
         fetchMock.mockResolvedValueOnce(new Response('{"value":"bad token secret"}', { status: 200 }));
-        const error = await generateSpeech('hello', 'en', 'sk-user-key').catch(error => error);
+        const error = await generateSpeech('hello', 'en', 'sentence', 'sk-user-key').catch(error => error);
         expect(error).toMatchObject({ name: 'SpeechGenerationError', retryable: false });
         expect(error.message).not.toContain('secret');
         expect(MockWebSocket.instances).toHaveLength(0);
@@ -176,7 +189,7 @@ describe('Realtime speech generation', () => {
         let finishFetch!: (response: Response) => void;
         fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishFetch = resolve; }));
         const controller = new AbortController();
-        const promise = generateSpeech('hello', 'en', 'sk-user-key', controller.signal);
+        const promise = generateSpeech('hello', 'en', 'sentence', 'sk-user-key', controller.signal);
         const rejected = expect(promise).rejects.toMatchObject({ name: 'AbortError' });
         controller.abort();
         await rejected;
@@ -207,7 +220,7 @@ describe('Realtime speech generation', () => {
     it('uses one 25s deadline across token fetching and audio generation', async () => {
         let finishFetch!: (response: Response) => void;
         fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishFetch = resolve; }));
-        const promise = generateSpeech('hello', 'en', 'sk-user-key');
+        const promise = generateSpeech('hello', 'en', 'sentence', 'sk-user-key');
         const rejected = expect(promise).rejects.toMatchObject({ retryable: true, message: '语音生成超时' });
         await vi.advanceTimersByTimeAsync(10000);
         finishFetch(tokenResponse());
@@ -224,7 +237,7 @@ describe('Realtime speech generation', () => {
 
     it('bounds token fetching even when fetch ignores its abort signal', async () => {
         fetchMock.mockImplementationOnce(() => new Promise(() => {}));
-        const promise = generateSpeech('hello', 'en', 'sk-user-key');
+        const promise = generateSpeech('hello', 'en', 'sentence', 'sk-user-key');
         const rejected = expect(promise).rejects.toMatchObject({ retryable: true });
         await vi.advanceTimersByTimeAsync(25000);
         await rejected;
@@ -270,12 +283,23 @@ describe('Realtime speech generation', () => {
     });
 
     it('rejects invalid input and pre-cancellation without contacting OpenAI', async () => {
-        await expect(generateSpeech(' ', 'en', 'key')).rejects.toMatchObject({ retryable: false });
-        await expect(generateSpeech('a'.repeat(4097), 'en', 'key')).rejects.toMatchObject({ retryable: false });
+        await expect(generateSpeech(' ', 'en', 'sentence', 'key')).rejects.toMatchObject({ retryable: false });
+        await expect(generateSpeech('a'.repeat(4097), 'en', 'sentence', 'key')).rejects.toMatchObject({ retryable: false });
         const controller = new AbortController();
         controller.abort();
-        await expect(generateSpeech('hello', 'en', 'key', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(generateSpeech('hello', 'en', 'sentence', 'key', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
         expect(fetchMock).not.toHaveBeenCalled();
         expect(vi.getTimerCount()).toBe(0);
     });
+});
+
+describe('报告念的和原文是否一样', () => {
+    it.each([
+        ['Schüssel', 'schüssel.'], ['blaumachen', 'blau machen'], ['EU integration', 'E U integration'], ['Straße', 'Strasse'],
+        ['non-exclusive', 'Non-exclusive'], ['T-shirt', 'T shirt'], ['wie wär’s mit 10 Minuten', "Wie wär's mit 10 Minuten?"], ['über', 'u\u0308ber'], ['laufen', ' ']
+    ])('%s 和 %s 算一样', (text, said) => expect(saidAsWritten(text, said)).toBe(true));
+    it.each([
+        ['Schüssel', 'Schlüssel'], ['schon', 'schön'], ['wie oft soll ich das nehmen?', 'Wie oft soll ich das einnehmen?'], ['humble', 'HUM-bull'],
+        ['complexion', 'com-plex-ion'], ['günstige', 'Alles klar, ich spreche es kurz laut vor. günstige']
+    ])('%s 和 %s 不一样', (text, said) => expect(saidAsWritten(text, said)).toBe(false));
 });

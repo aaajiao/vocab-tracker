@@ -1,6 +1,6 @@
 import { useState, useCallback, useMemo, useRef } from 'react';
 import type { SavedSentence, SentenceInput } from '../types';
-import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
+import { forgetAudio } from '../services/audioCache';
 import { addPendingSentence, markSentenceDeleted, sentenceBody, withSentenceDefaults } from '../services/sentencesCache';
 import { cancelUnsentMaterial, enqueueMaterial, getMaterialOperations, isHeld, materialConfirmed, materialOperation, confirmedRecordId, readMaterials, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, sentenceFromApi } from '../services/materialQueue';
@@ -87,8 +87,8 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             const operation = await markSentenceDeleted(id, userId, UNDO_HOLD); if (!isCurrent()) return null;
             for (const fingerprint of intents.current.keys()) if (fingerprint.startsWith(`${userId}:`)) intents.current.delete(fingerprint);
             await loadLocal(); onPendingChange?.();
-            const forgetAudio = () => { void deleteCachedAudio(generateCacheKey(sentence.language, sentence.sentence)).catch(() => {}); };
-            if (operation) sendAfterUndo(operation, forgetAudio); else forgetAudio();
+            const forget = () => { void forgetAudio(sentence.language, sentence.sentence, 'sentence').catch(() => {}); };
+            if (operation) sendAfterUndo(operation, forget); else forget();
             return sentence;
         } catch { if (isCurrent()) showToast?.('error', '无法保存删除操作，句子仍保留。'); return null; }
     }, [userId, isCurrent, loadLocal, sendAfterUndo, onPendingChange, showToast]);

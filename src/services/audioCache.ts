@@ -3,12 +3,15 @@
 
 import { createConnection } from './indexedDb';
 
+/** 单词和句子用不同的模型朗读，录音分开存。 */
+export type SpeechKind = 'word' | 'sentence';
+
 const DB_NAME = 'vocab-tracker-audio-cache';
 const DB_VERSION = 1;
 const STORE_NAME = 'audio';
 
 interface CachedAudio {
-    key: string;           // "en_hello" or "de_Hallo"
+    key: string;           // "word_en_hello" or "de_das ist gut"
     audioBlob: Blob;       // Audio binary data
     size: number;          // Blob size in bytes
     createdAt: number;     // Creation timestamp
@@ -153,7 +156,22 @@ export async function isAudioCached(key: string): Promise<boolean> {
     }
 }
 
-// Generate cache key from language and text
-export function generateCacheKey(language: string, text: string): string {
-    return `${language}_${text.toLowerCase().trim()}`;
+// 单词带前缀：换成完整版模型以前的单词录音没有前缀，不会再当成现成的来用
+export function generateCacheKey(language: string, text: string, kind: SpeechKind): string {
+    const key = `${language}_${text.toLowerCase().trim()}`;
+    return kind === 'word' ? `word_${key}` : key;
+}
+
+/** 换模型以前的单词录音，和句子用同一种写法。只在生成不了新录音时拿来用。 */
+export const oldWordKey = (language: string, text: string) => generateCacheKey(language, text, 'sentence');
+
+/** 新的单词录音确实存下了，才删换模型以前的那一份。 */
+export async function dropOldWordAudio(language: string, text: string): Promise<void> {
+    if (await isAudioCached(generateCacheKey(language, text, 'word'))) await deleteCachedAudio(oldWordKey(language, text));
+}
+
+/** 这个词或句子不再用到时，删掉它的录音。 */
+export async function forgetAudio(language: string, text: string, kind: SpeechKind): Promise<void> {
+    await deleteCachedAudio(generateCacheKey(language, text, kind));
+    if (kind === 'word') await deleteCachedAudio(oldWordKey(language, text));
 }

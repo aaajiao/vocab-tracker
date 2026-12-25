@@ -692,7 +692,7 @@ function App() {
     const handleSpeakSentenceInput = useCallback(() => {
         const d = sentenceDraft;
         if (!d || !textToSave) return;
-        speakWord(textToSave, d.language, setSpeakingId, 'input-sentence', apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)));
+        speakWord(textToSave, d.language, 'sentence', setSpeakingId, 'input-sentence', apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)));
     }, [sentenceDraft, textToSave, apiKey]);
 
     // 存的是外语。还没译出来（翻译失败，或没有网页 AI）时不能把中文当成外语存进去
@@ -1297,9 +1297,9 @@ function App() {
                                     <div className="flex gap-2">
                                         <button
                                             className="flex-1 flex items-center justify-center gap-2 px-3 py-2 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 active:scale-95 transition-all text-sm font-medium"
-                                            onClick={() => speakWord(sentenceData.sentence, activeTab, setSpeakingId, 'sentence', apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)))}
+                                            onClick={() => speakWord(sentenceData.sentence, activeTab, 'sentence', setSpeakingId, 'sentence', apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)))}
                                         >
-                                            <Icons.Speaker playing={speakingId === 'sentence'} cached={cachedKeys.has(generateCacheKey(activeTab, sentenceData.sentence))} /> 朗读
+                                            <Icons.Speaker playing={speakingId === 'sentence'} cached={cachedKeys.has(generateCacheKey(activeTab, sentenceData.sentence, 'sentence'))} /> 朗读
                                         </button>
                                         <button
                                             className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg active:scale-95 transition-all text-sm font-medium ${sentenceStarred
@@ -1487,7 +1487,7 @@ function App() {
                             loading={sentenceAiLoading}
                             needsConnection={sentenceNeedsConnection}
                             speaking={speakingId === 'input-sentence'}
-                            cached={cachedKeys.has(generateCacheKey(sentenceDraft?.language ?? newWord.language, textToSave))}
+                            cached={cachedKeys.has(generateCacheKey(sentenceDraft?.language ?? newWord.language, textToSave, 'sentence'))}
                             saving={savingId !== null}
                             savingKeywords={savingKeywords}
                             onAnalyze={apiKey && isOnline ? () => void handleSwitchInputMode('sentence', true) : undefined}
