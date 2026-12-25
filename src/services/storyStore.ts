@@ -10,8 +10,8 @@ export interface StoryRecord {
     story: Story | null;
     /** 以前看过的，挑下一个时标出来。 */
     past: { key: string; title: string }[];
-    /** 自己写的一句话，还没变成剧本。after 是写的时候手上那个故事。 */
-    wish: { text: string; after: string | null } | null;
+    /** 自己写的一句话。after 是写的时候手上那个故事；script 是编好的剧本，等今天这一集读完再换过去。 */
+    wish: { text: string; after: string | null; script?: StoryScript } | null;
     /** 上一句没写成，请用户换一句。 */
     wishFailed: boolean;
     /** 输入框里的那句。没写成、不等了或去查了个词，回来还在。 */
@@ -68,6 +68,10 @@ export function chooseStory(userId: string, script: StoryScript): void {
 }
 export function wishStory(userId: string, text: string): void {
     updateStory(userId, (record) => ({ ...record, wish: { text, after: record.story?.id ?? null }, draft: text, wishFailed: false, declined: false }));
+}
+/** 剧本编好了，可是今天这一集还摊开着：先留着，不把读到一半的换掉。 */
+export function keepScript(userId: string, script: StoryScript): void {
+    updateStory(userId, (record) => record.wish ? { ...record, wish: { ...record.wish, script } } : record);
 }
 /** 一句话没写成故事（failed），或用户不等了。原来正在读的故事还在，那句话也留着。 */
 export function dropWish(userId: string, failed: boolean): void {

@@ -22,7 +22,7 @@ const story: Story = { id: 'story-a', script, episodes: [
 
 describe('连载小故事', () => {
     let host: HTMLDivElement, root: Root;
-    const calls = { choose: vi.fn(), wishFor: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), dismiss: vi.fn(), keepDraft: vi.fn() }, grade = vi.fn(async () => true);
+    const calls = { choose: vi.fn(), wishFor: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), dismiss: vi.fn(), keepDraft: vi.fn() }, grade = vi.fn(async () => true);
     beforeEach(() => {
         vi.clearAllMocks(); vi.useFakeTimers();
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,7 +31,7 @@ describe('连载小故事', () => {
     afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
     function Harness({ view = {}, library = words, place = 'home', folded, onOpen, onQuiet }: { view?: Partial<StoryView>; library?: Word[]; place?: 'home' | 'review'; folded?: boolean; onOpen?: () => void; onQuiet?: () => void }) {
         const [answers, setAnswers] = useState<Record<number, boolean>>({});
-        const full: StoryView = { phase: 'reading', story, episode: story.episodes[1], answers, wish: null, wishFailed: false, draft: '', past: [], declined: false, blocked: null, trouble: null, ...calls, answer: (gap, right) => setAnswers((before) => ({ ...before, [gap]: right })), ...view };
+        const full: StoryView = { phase: 'reading', story, episode: story.episodes[1], answers, wish: null, wishReady: null, wishFailed: false, draft: '', past: [], declined: false, blocked: null, trouble: null, ...calls, answer: (gap, right) => setAnswers((before) => ({ ...before, [gap]: right })), ...view };
         return <StorySection place={place} view={full} words={library} gradeWord={grade} folded={folded} onOpen={onOpen} onQuiet={onQuiet} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} />;
     }
     const show = async (props: Parameters<typeof Harness>[0] = {}) => { await act(async () => root.render(<Harness {...props} />)); };
@@ -114,6 +114,23 @@ describe('连载小故事', () => {
         // 按钮没了，焦点交给刚出现的第一个
         expect(document.activeElement).toBe(host.querySelectorAll('li button')[3]);
         await click('自己写一句'); expect(document.activeElement).toBe(host.querySelector('textarea'));
+        // 点正在读的那个等于不换：不会从第 1 集重来
+        await click(script.title); expect(calls.choose).not.toHaveBeenCalled(); expect(host.querySelector('[role=group]')).toBeTruthy();
+    });
+    it('读到一半时那句话编好了或没编成，都只在下面说一声，不把正在读的换掉', async () => {
+        await show({ view: { wish: '会说话的电梯', wishReady: '会说话的电梯' } }); expect(options()).toHaveLength(4); expect(host.textContent).toContain('《会说话的电梯》编好了，读完今天这一集就换过去。');
+        await click('现在就换'); expect(calls.startWish).toHaveBeenCalledOnce(); await click('算了'); expect(calls.cancelWish).toHaveBeenCalledOnce();
+        await show({ view: { wishFailed: true, draft: '会说话的电梯' } }); expect(options()).toHaveLength(4); expect(host.textContent).toContain('你写的那句没写成故事');
+        await click('算了'); expect(calls.dismiss).toHaveBeenCalledOnce();
+        await click('改一改'); expect(host.querySelector('textarea')!.value).toBe('会说话的电梯'); await click('不换了'); expect(options()).toHaveLength(4);
+    });
+    it('读完以后焦点到接着出现的内容上，只移一次；什么也不剩时不会留到以后再抢', async () => {
+        const typing = document.createElement('input'); document.body.append(typing); const section = () => host.querySelector('section[aria-label=连载小故事]');
+        const last = { ...story.episodes[1], content: { ...story.episodes[1].content, gaps: [] } };
+        await show({ view: { episode: last } }); calls.finish.mockImplementationOnce(() => root.render(<Harness view={{ phase: 'ended', episode: null }} />)); await click('读完了'); expect(host.textContent).toContain('下一个想看哪个'); expect(document.activeElement).toBe(section());
+        typing.focus(); await show({ view: { phase: 'writing', episode: null, story: { ...story, id: 'other', episodes: [] } } }); expect(host.textContent).toContain('第 1 集正在写'); expect(document.activeElement).toBe(typing);
+        await show({ view: { ...none } }); calls.dismiss.mockImplementationOnce(() => root.render(<Harness view={{ ...none, declined: true }} />)); await click('以后再说'); expect(host.innerHTML).toBe('');
+        typing.focus(); await show({ folded: true }); expect(host.textContent).toContain('写好了'); expect(document.activeElement).toBe(typing); typing.remove();
     });
     it('写了一半的那句留着；没写成的那句还在输入框里，改一改就能再试', async () => {
         await show({ view: { ...none, draft: '会说话的' } }); const area = () => host.querySelector('textarea')!; expect(area().value).toBe('会说话的');

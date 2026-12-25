@@ -9,7 +9,7 @@ interface StoryPickerProps {
     ended?: string;
     /** 上次自己写的那句没写成。 */
     wishFailed: boolean;
-    /** 正在读的故事讲到第几集（0 是还没开始读），换掉之后不能接着看。 */
+    /** 正在读的故事讲到第几集（0 是还没开始读），换掉之后不能接着看。点它等于不换，不会从头再来。 */
     reading?: { key: string; title: string; number: number };
     /** 上次写了一半的，或没写成的那句。 */
     draft: string;
@@ -51,7 +51,7 @@ function StoryPicker({ past, ended, wishFailed, reading, draft, onDraft, onChoos
             <ul ref={listRef} className="mt-3 space-y-2">
                 {shown.map((script) => (
                     <li key={script.key}>
-                        <button type="button" className="w-full text-left px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-amber-400 dark:hover:border-amber-500 active:scale-[0.99] transition-all" onClick={() => onChoose(script)}>
+                        <button type="button" className="w-full text-left px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-amber-400 dark:hover:border-amber-500 active:scale-[0.99] transition-all" onClick={() => reading?.key === script.key ? onClose() : onChoose(script)}>
                             <span className="font-medium text-slate-800 dark:text-slate-100">{script.title}</span>
                             {seen.has(script.key) && <span className="ml-2 text-xs text-slate-400 dark:text-slate-500">{reading?.key === script.key ? '正在读' : '看过'}</span>}
                             <span className="block mt-0.5 text-sm leading-relaxed text-slate-500 dark:text-slate-400">{script.tease}</span>

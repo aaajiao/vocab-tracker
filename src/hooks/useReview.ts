@@ -3,7 +3,7 @@ import type { SavedSentence, Word, ReviewGrade } from '../types';
 import { REPEAT_LIMIT } from '../constants';
 import { getAll as getAllReviewStates, getPending as getLegacyPending, upsert as saveCanonicalState, fromReviewRow, getReviewTimezone, saveReviewTimezone, type CachedReviewState } from '../services/reviewCache';
 import { enqueueReviewEvent, getReviewEvents, getUnsettledReviews, projectReviewStates, syncReviewEvents, type ReviewEventInput } from '../services/reviewEventQueue';
-import { buildDailyPlan, dayFormatter, estimateMinutes, itemId, newSentenceKind, sentenceKey, wordKey, type DailyPlan, type ReviewItem } from '../services/dailyPlan';
+import { buildDailyPlan, dayFormatter, estimateMinutes, itemId, isSolid, newSentenceKind, sentenceKey, wordKey, type DailyPlan, type DailyPlanInput, type ReviewItem } from '../services/dailyPlan';
 import { addDays } from '../services/srs';
 import { loadTodayRecord, saveTodayRecord, type RepeatEntry, type TodayRecord } from '../services/reviewToday';
 import type { NewSentence } from '../services/newSentences';
@@ -11,11 +11,11 @@ import { learningRequest, learningErrorMessage, LearningApiError, type ApiReview
 import { useNewSentences } from './useNewSentences';
 import { useToday } from './useToday';
 
-/** 今天已经开始过的话，本机记下的模式、练过的题和换到最后的题。 */
-function startedPlan(userId: string | undefined, day: string): { mode?: DailyPlan['mode']; practised?: Set<string>; later?: string[] } {
+/** 今天已经开始过的话，本机记下的模式、练过的题、换到最后的题，和问没问过记牢的。 */
+function startedPlan(userId: string | undefined, day: string): Pick<DailyPlanInput, 'mode' | 'practised' | 'later' | 'solidAsked'> {
     if (!userId) return {};
-    const { mode, repeats, later } = loadTodayRecord(userId, day);
-    return { mode, practised: new Set(repeats.map(({ key }) => key)), later };
+    const { mode, repeats, later, solidAsked } = loadTodayRecord(userId, day);
+    return { mode, practised: new Set(repeats.map(({ key }) => key)), later, solidAsked };
 }
 
 function deviceTimezone(): string { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
@@ -482,6 +482,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
                 if (!mountedRef.current || userRef.current !== owner || generation !== accountGeneration.current) return false;
                 // 事务已提交，此时才能显示已完成；预测仅留在内存，不把它写回权威缓存。
                 localWrites.current++;
+                if (statesRef.current.some((state) => state.wordId === event.word_id && event.kind !== 'sentence' && isSolid(state))) updateRecord(dayFormatter(zone)(now), { solidAsked: true });
                 statesRef.current = projectReviewStates(statesRef.current, [{ sequence: 0, user_id: owner, event, status: 'pending' }]);
             }
         } finally {
@@ -492,7 +493,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
             }
         }
         return true;
-    }, []);
+    }, [updateRecord]);
     const answeredToday = useCallback((id: string, now: Date, zone: string) => {
         const last = statesRef.current.find((state) => state.wordId === id)?.lastReviewedAt, dayOf = dayFormatter(zone);
         return !!last && dayOf(last) === dayOf(now);

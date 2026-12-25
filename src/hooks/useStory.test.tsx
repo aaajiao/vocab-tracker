@@ -83,8 +83,9 @@ describe('useStory', () => {
         expect(compose.mock.calls.slice(1).every(([story]) => story.script.key === colleague.key)).toBe(true);
     });
     it('自己写的一句先变成剧本，再接着写第一集', async () => {
-        script.mockResolvedValue({ ...cat, key: '', title: '会说话的电梯' });
-        await show(); await act(async () => current.wishFor('电梯会说话')); expect(current).toMatchObject({ phase: 'none', wish: '电梯会说话' });
+        let finish!: (value: unknown) => void; script.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+        await show(); await act(async () => current.wishFor('电梯会说话')); await until(() => script.mock.calls.length > 0); expect(current).toMatchObject({ phase: 'none', wish: '电梯会说话' });
+        await act(async () => finish({ ...cat, key: '', title: '会说话的电梯' }));
         await until(() => count() === 2); expect(script).toHaveBeenCalledOnce(); expect(current).toMatchObject({ wish: null, phase: 'reading', story: { script: { title: '会说话的电梯' } } });
     });
     it('那句话两次都变不成剧本就请用户换一句，原来的故事还在', async () => {
@@ -125,7 +126,34 @@ describe('useStory', () => {
         script.mockImplementation(async (_wish: string, _key: string, onError: (message: string) => void) => { onError('API Key 无效或已过期'); return null; });
         await act(async () => current.wishFor('电梯会说话')); await until(() => current.trouble !== null);
         expect(current).toMatchObject({ wish: '电梯会说话', phase: 'reading', trouble: 'API Key 无效或已过期', blocked: null }); expect(loadStory('user-a').writing.count).toBe(2);
-        script.mockResolvedValue({ ...colleague, key: '' }); await show({ apiKey: 'sk-new' }); await until(() => current.wish === null); expect(current).toMatchObject({ trouble: null, draft: '' });
+        // 编好了也不把正在读的换掉，读完这一集才换
+        script.mockResolvedValue({ ...colleague, key: '' }); await show({ apiKey: 'sk-new' }); await until(() => current.wishReady !== null); act(() => current.answer(0, true)); await rest();
+        expect(current).toMatchObject({ trouble: null, wish: '电梯会说话', wishReady: colleague.title, phase: 'reading', answers: { 0: true }, story: { script: { key: cat.key } } }); expect(script).toHaveBeenCalledTimes(2);
+        await act(async () => current.finish()); expect(current).toMatchObject({ wish: null, wishReady: null, draft: '', phase: 'writing', story: { script: { title: colleague.title } } }); await until(() => count() === 2);
+    });
+    it.each(['现在就换', '不要了', '别的设备换了'])('编好的那个还没换过去时：%s', async (then) => {
+        script.mockResolvedValue({ ...colleague, key: '' });
+        const wait = async () => { await act(async () => current.choose(cat)); await until(() => count() === 2); await act(async () => current.wishFor('电梯会说话')); await until(() => current.wishReady !== null); };
+        await show(); await wait();
+        if (then === '现在就换') { await act(async () => current.startWish()); expect(current).toMatchObject({ wish: null, story: { script: { title: colleague.title } } }); await until(() => count() === 2); return; }
+        if (then === '不要了') { act(() => current.cancelWish()); await rest(); expect(current).toMatchObject({ wish: null, wishReady: null, phase: 'reading', story: { script: { key: cat.key } } }); return; }
+        const { key, title, ...rest_ } = colleague; request.mockResolvedValue({ data: { story: { id: 'elsewhere', key, title, script: rest_, episodes: [1, 2].map((number) => ({ ...episode(number), read_on: null })) }, past: [] } });
+        await act(async () => { vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000); window.dispatchEvent(new Event('focus')); }); await until(() => current.wish === null); vi.mocked(Date.now).mockRestore();
+        expect(current).toMatchObject({ wishReady: null, story: { id: 'elsewhere' } });
+    });
+    it('剧本编好时正好连不上云端，写好的不丢', async () => {
+        const online = request.getMockImplementation()!; await show(); await until(() => current.blocked === null);
+        script.mockImplementation(async () => { request.mockRejectedValue(new TypeError('offline')); return { ...cat, key: '', title: '会说话的电梯' }; });
+        await act(async () => current.wishFor('电梯会说话')); await until(() => current.trouble !== null);
+        expect(current).toMatchObject({ wish: null, phase: 'writing', trouble: '暂时连不上', story: { script: { title: '会说话的电梯' } } });
+        request.mockImplementation(online); await act(async () => { vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000); window.dispatchEvent(new Event('focus')); }); vi.mocked(Date.now).mockRestore();
+        // 一对上就接着写，不用等
+        await until(() => count() === 2); expect(script).toHaveBeenCalledOnce(); expect(current.trouble).toBeNull();
+    });
+    it('写的时候换了 Key：旧 Key 出的错不算到新的头上，马上用新的再写', async () => {
+        let fail!: () => void; compose.mockImplementationOnce((_story, _input, _key, _wanted, onError: (message: string) => void) => new Promise((resolve) => { fail = () => { onError('API Key 无效或已过期'); resolve('unavailable'); }; }));
+        await show(); await act(async () => current.choose(cat)); await until(() => compose.mock.calls.length > 0); await show({ apiKey: 'sk-new' });
+        await act(async () => fail()); expect(current.trouble).toBeNull(); await until(() => count() === 2); expect(compose.mock.calls[1][2]).toBe('sk-new');
     });
     it('写到一半关掉页面的也算一回', async () => {
         compose.mockReturnValueOnce(new Promise(() => {})); await show(); await act(async () => current.choose(cat)); await until(() => compose.mock.calls.length > 0);

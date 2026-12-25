@@ -16,10 +16,12 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 describe('写一集', () => {
     it('读出句子和空，去掉汉字中间多出来的空格；给出的词、前情和上集末句都在提示词里', async () => {
-        const { prompt } = reply({ title: '敲门', sentences: [{ text: 'Es ist neun.', cn: '九点 了。' }, { text: 'Er klopft an.', cn: '他敲 Milo 的门。' }], gaps: [{ word: 'anklopfen', sentence: 2, text: ['klopft', 'an'], cn: '敲门' }, { word: 'zuverlässig', sentence: '?', text: 'x' }, { word: '', sentence: 1, text: 'neun' }] });
+        const { send, prompt } = reply({ title: '敲门', sentences: [{ text: 'Es ist neun.', cn: '九点 了。' }, { text: 'Er klopft an.', cn: '他敲 Milo 的门。' }], gaps: [{ word: 'anklopfen', sentence: 2, text: ['klopft', 'an'], cn: '敲门' }, { word: 'zuverlässig', sentence: '?', text: 'x' }, { word: '', sentence: 1, text: 'neun' }] });
         expect(await writeEpisode(request, 'sk-test')).toEqual({ title: '敲门', sentences: [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft an.', cn: '他敲 Milo 的门。' }], gaps: [{ word: 'anklopfen', sentence: 1, parts: ['klopft', 'an'], cn: '敲门' }] });
         for (const part of ['zuverlässig = 可靠的', '上一集的末句。', STORY_SCRIPTS[0].beats[0], `THIS EPISODE: ${STORY_SCRIPTS[0].beats[1]}`]) expect(prompt()).toContain(part);
         expect(prompt()).not.toContain(STORY_SCRIPTS[0].beats[2]);
+        // 思考也算在里面，默认的上限有时不够用，整集就白写了
+        expect(JSON.parse(String(send.mock.calls[0][1]!.body)).max_completion_tokens).toBe(16_384);
     });
     it('有一句读不出来就整集不要，免得空对错句子', async () => {
         reply({ title: '', sentences: [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft an.' }], gaps: [] });
@@ -29,6 +31,9 @@ describe('写一集', () => {
         const sentences = [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft an.', cn: '他敲门。' }];
         reply({ title: '《“九点”见》', sentences, gaps: [{ word: 'Anklopfen = 敲门', sentence: 2, text: ['klopft', 'an'], cn: '敲门' }, { word: 'neun', sentence: 1, text: ['neun'], cn: '九' }] });
         expect(await writeEpisode(request, 'sk-test')).toMatchObject({ title: '“九点”见', gaps: [{ word: 'anklopfen' }] });
+        // 编号数错了一句，照句子里真有的来；哪句都没有的留给后面核对
+        vi.restoreAllMocks(); reply({ title: 'x', sentences, gaps: [{ word: 'anklopfen', sentence: 1, text: ['klopft', 'an'], cn: '敲门' }, { word: 'zuverlässig', sentence: 2, text: ['zuverlässig'], cn: '可靠' }] });
+        expect((await writeEpisode(request, 'sk-test'))!.gaps.map(({ sentence }) => sentence)).toEqual([1, 1]);
         for (const [title, kept] of [['“九点”和“十点”', '“九点”和“十点”'], ['「回家」', '回家'], ['《》', '《》']]) { vi.restoreAllMocks(); reply({ title, sentences, gaps: [] }); expect((await writeEpisode(request, 'sk-test'))!.title).toBe(kept); }
     });
 });

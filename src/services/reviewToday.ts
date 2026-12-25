@@ -16,6 +16,8 @@ export interface TodayRecord {
     later: string[];
     /** 点了「今天不练了」：今天不再主动出题，复习页照常。 */
     quiet: boolean;
+    /** 今天已经问过一个记牢的。 */
+    solidAsked?: boolean;
 }
 
 const KINDS: readonly string[] = ['recall', 'cloze', 'sentence', 'gap', 'say'] satisfies QuestionKind[];
@@ -35,7 +37,7 @@ export function loadTodayRecord(userId: string, day: string): TodayRecord {
         if (record.userId !== userId || record.day !== day) return empty;
         const mode = record.mode === 'triage' || record.mode === 'steady' ? record.mode : undefined;
         return { userId, day, done: record.done === true, mode, repeats: Array.isArray(record.repeats) ? record.repeats.filter(isRepeat) : [],
-            later: Array.isArray(record.later) ? record.later.filter((key): key is string => typeof key === 'string') : [], quiet: record.quiet === true };
+            later: Array.isArray(record.later) ? record.later.filter((key): key is string => typeof key === 'string') : [], quiet: record.quiet === true, ...(record.solidAsked === true ? { solidAsked: true } : {}) };
     } catch { return empty; }
 }
 

@@ -70,7 +70,25 @@ describe('写好的一集能不能用', () => {
         const mean = make('d', 'klopfen', '敲'), sentences = draft().sentences.slice(), gaps = [draft().gaps[0], { word: 'klopfen', sentence: 1, parts: ['klopft'], cn: '敲' }];
         const said = (index: number, text: string, cn = '他说话。') => accept({ gaps, sentences: sentences.map((entry, at) => at === index ? { text, cn } : entry) }, [mean, quiet]);
         expect(said(0, 'Er klopfte schon gestern.')).toBeNull(); expect(said(3, 'Er klopfte schon gestern.')!.gaps).toHaveLength(2); expect(said(0, 'Der Klub ist zu.')!.gaps).toHaveLength(2);
+        // 只是开头几个字母一样的不算
+        const stare = make('e', 'to stare', '盯着看', 'en'), sit = make('f', 'to whisper', '低声说', 'en');
+        expect(acceptEpisode({ title: '目光', sentences: [{ text: 'Dr. Stark comes in.', cn: '施塔克博士进来了。' }, { text: 'He stares at the cup.', cn: '他盯着杯子。' }, { text: 'Then he whispers something.', cn: '然后他低声说了什么。' }, { text: 'I nod.', cn: '我点头。' }],
+            gaps: [{ word: 'to stare', sentence: 1, parts: ['stares'], cn: '盯着看' }, { word: 'to whisper', sentence: 2, parts: ['whispers'], cn: '低声说' }] }, [stare, sit])!.gaps).toHaveLength(2);
         expect(said(1, 'Jemand klopft bei mir an.', '有人 klopft。')).toBeNull(); expect(accept({ gaps, title: 'Klopfen 的人' }, [mean, quiet])).toBeNull();
+    });
+    it('认得出过去分词、拆开写的可分动词和变元音的复数，不把长得像的虚词算进去', () => {
+        const rest = [{ text: 'Es bleibt still.', cn: '一直很安静。' }, { text: 'Ich warte.', cn: '我等着。' }], filler = [make('x', 'still', '安静的'), make('y', 'warten', '等')];
+        // before 在前一句里出现过，word 还能不能考
+        const asks = (word: string, meaning: string, before: string, language: 'en' | 'de' = 'de') => {
+            const asked = make('d', word, meaning, language), content = acceptEpisode({ title: '小事', sentences: [{ text: before, cn: '前一句。' }, { text: `Dann sehe ich ${word}.`, cn: '后一句。' }, ...rest],
+                gaps: [{ word, sentence: 1, parts: [word], cn: '意思' }, { word: 'still', sentence: 2, parts: ['still'], cn: '安静的' }, { word: 'warten', sentence: 3, parts: ['warte'], cn: '等' }] }, [asked, ...filler]);
+            return content!.gaps.some(({ wordId }) => wordId === 'd');
+        };
+        for (const [word, before] of [['klopfen', 'Es hat geklopft.'], ['anklopfen', 'Er klopfte leise an.'], ['anklopfen', 'Er hat angeklopft.'], ['anrufen', 'Sie hat mich angerufen.'], ['aufmachen', 'Er hat die Tür aufgemacht.'], ['aufmachen', 'Ich versuche, sie aufzumachen.'],
+            ['Haus', 'Die Häuser sind alt.'], ['dunkel', 'Die dunkle Straße ist leer.'], ['meinen', 'Was meinst du?'], ['holen', 'Er holt Brot.'], ['trödeln', 'Ich trödle gern.']]) expect([word, asks(word, '意思', before)]).toEqual([word, false]);
+        for (const [word, before] of [['sicher', 'Er dreht sich um.'], ['meinen', 'Ich sitze an meinem Tisch.'], ['Seite', 'Er wohnt hier seit Mai.'], ['Weile', 'Ich gehe, weil es spät ist.'], ['schwer', 'Das Auto ist schwarz.'], ['aufmachen', 'Das macht nichts.'], ['schonen', 'Er ist schon da.']]) expect([word, asks(word, '意思', before)]).toEqual([word, true]);
+        for (const [word, before] of [['stop', 'He stopped.'], ['story', 'He loves stories.'], ['quick', 'He quickly left.'], ['to stare', 'He was staring.']]) expect([word, asks(word, '意思', before, 'en')]).toEqual([word, false]);
+        for (const [word, before] of [['evening', 'He is even older.'], ['store', 'He tells a story.'], ['story', 'He is in a store.'], ['number', 'My hand is numb.']]) expect([word, asks(word, '意思', before, 'en')]).toEqual([word, true]);
     });
     it('太短、没有中文的一集不要', () => {
         expect(accept({ sentences: draft().sentences.slice(0, 3) })).toBeNull();

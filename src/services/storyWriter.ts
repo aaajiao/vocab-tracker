@@ -1,11 +1,11 @@
 // 连载小故事的提示词：每天一集，另外请求一次校对；用户自己写一句想看的时，先把它变成剧本。
 import type { StoryGap, StoryScript, StorySentence, Word } from '../types';
-import { withoutArticle } from './cloze';
+import { locateParts, withoutArticle } from './cloze';
 import { callOpenAI, getLanguageName, list, text } from './openai';
 import { STORY_SCRIPTS } from './storyScripts';
 
-/** 都在后台写，不让人等；手机上连一集也要二三十秒，比平时的请求宽一些。 */
-const WRITING_TIMEOUT = 180_000;
+/** 都在后台写，不让人等；一集要半分钟以上。推理的字数也算在上限里，平时四千，偶尔翻倍，按平时的上限会半途断掉、白写一回。 */
+const WRITING = { timeout: 180_000, tokens: 16_384 };
 const WRITER = 'You are an experienced author of short, funny serial fiction for adult native Chinese speakers who learn German and English. Always respond with valid JSON only. All Chinese output must be Simplified Chinese.';
 const EDITOR = 'You are a strict native-level editor for English and German who also reads Chinese. Always respond with valid JSON only.';
 /** 文风样子。没有它时写出来像课文。 */
@@ -76,9 +76,15 @@ JSON: {"title":"","sentences":[{"text":"","cn":""}],"gaps":[{"word":"","sentence
         // 有一句读不出来就对不上编号了，整集不要
         if (!Array.isArray(data.sentences) || !sentences.length || sentences.length !== data.sentences.length) return null;
         // 名字对不上的不是拿给它的词；对得上的一律用存着的写法，后面按这个名字核对
-        const gaps = list(data.gaps, readGap).flatMap((gap) => { const word = findOffered(gap.word, offered); return word ? [{ ...gap, word: word.word }] : []; });
+        const gaps = list(data.gaps, readGap).flatMap((gap) => {
+            const word = findOffered(gap.word, offered);
+            if (!word) return [];
+            // 句子的编号偶尔数错：说的那句里没有这几个字，而只有另一句里有，就是那一句
+            const at = sentences.flatMap(({ text: sentence }, index) => locateParts(sentence, gap.parts, word.word).length ? [index] : []);
+            return [{ ...gap, word: word.word, sentence: at.length === 1 ? at[0] : gap.sentence }];
+        });
         return { title: readTitle(data.title), sentences, gaps };
-    }, onError, WRITING_TIMEOUT);
+    }, onError, WRITING);
 }
 
 /** 另外请求一次校对，返回改好的句子，以及真正用对了的词。 */
@@ -104,7 +110,7 @@ A word that is ok must stay in its sentence.
 Go through every sentence. Look for:
 - grammar: gender, case, endings, tense, verb form and position, prepositions, spelling, capitalisation, punctuation.
 - natural: a wrong collocation, a phrase no native speaker would say, a word-for-word copy of another language.
-- story: a sentence that contradicts the plot, does not follow from the one before, repeats it, or leaves unclear who or what is meant.
+- story: a sentence that contradicts the plot, does not follow from the one before, repeats it, leaves unclear who or what is meant, or brings in a person the reader does not know yet without a word on who that is.
 - translation: the Chinese says something else, leaves something out, adds something, gives a word a meaning it does not have, uses another name, or does not sound like natural Chinese.
 Report only real defects that a careful editor would correct, not matters of taste; the dry, simple voice is intended. For each one give the whole corrected sentence and its corrected Chinese, changing as little as possible.
 
@@ -120,7 +126,7 @@ JSON: {"words":[{"word":"","usual":"","here":"","ok":true,"hint":""}],"defects":
         const verdicts = new Map(list(data.words, (item) => ({ word: findOffered(text(item.word), offered)?.word ?? '', ok: item.ok !== false, hint: text(item.hint) })).map((entry) => [entry.word, entry]));
         const gaps = draft.gaps.filter(({ word }) => verdicts.get(word)?.ok !== false).map((gap) => ({ ...gap, cn: verdicts.get(gap.word)?.hint || gap.cn }));
         return { sentences, gaps };
-    }, onError, WRITING_TIMEOUT);
+    }, onError, WRITING);
 }
 
 const EPISODES = 10;
@@ -155,7 +161,7 @@ What makes them work:
 
 title: 中文剧名，4 到 10 个字，不剧透。tease: 一到两句中文，像书封底，说出第一集那件怪事，30 到 45 个字。narrator, setting, cast (each "Name (中文名): who, one habit"), truth and beats (exactly ${EPISODES}, 30 to 60 words each) in English.
 
-JSON: ${SCRIPT_SHAPE}` }], apiKey, 'medium', readScript, onError, WRITING_TIMEOUT);
+JSON: ${SCRIPT_SHAPE}` }], apiKey, 'medium', readScript, onError, WRITING);
     if (!draft || !wanted()) return null;
     const better = await callOpenAI<StoryScript>([{ role: 'system', content: 'You are a demanding script editor. Always respond with valid JSON only.' }, { role: 'user', content: `This is the plan of a serial story of ${EPISODES} very short episodes. The reader's wish was: ${wish}
 
@@ -164,6 +170,6 @@ ${asPlan(draft)}
 Read it as a reader who gets one beat a day and does not know "truth". Look for: a beat that needs knowledge the reader does not have; something strange that is never explained, or explained in a way that does not fit; two beats with the same kind of surprise; a beat without a scene one can see; a beat whose last line is flat; anything too complicated for 8 simple sentences; a finale that does not pay back episode 1.
 Then return the whole plan, improved where it needs it and otherwise unchanged, in the same form (title and tease in Chinese, the rest in English).
 
-JSON: ${SCRIPT_SHAPE}` }], apiKey, 'medium', readScript, undefined, WRITING_TIMEOUT);
+JSON: ${SCRIPT_SHAPE}` }], apiKey, 'medium', readScript, undefined, WRITING);
     return better ?? draft;
 }

@@ -99,8 +99,8 @@ export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered:
         const elsewhere = [...sentences.filter((other) => other !== sentence).map(({ text }) => text), without(sentence.text, spans)];
         if (elsewhere.some((text) => findTargets(text, withoutArticle(word.word), word.language).length || findTargets(text, longest, 'en').length)) continue;
         // 变了形的也一样：前面讲过 klopft，就不用想 klopfen 了。后面的句子要等填完才出现
-        const stem = stemOf(word), shown = [...sentences.slice(0, gap.sentence).map(({ text }) => text), without(sentence.text, spans)].join(' ').toLowerCase();
-        if (stem && (shown.match(/\p{L}+/gu) || []).some((token) => token.startsWith(stem) && token.length <= stem.length + 4)) continue;
+        const given = inflected(word);
+        if (sentences.slice(0, gap.sentence).some(({ text }) => given(text)) || given(without(sentence.text, spans))) continue;
         const cn = gap.cn.length <= MAX_CN && /\p{Script=Han}/u.test(gap.cn) ? gap.cn : shortMeaning(word);
         // 中文里照写的外文词也会露出答案
         if ([title, sentence.cn, cn].some((text) => inLatinText(text, withoutArticle(word.word)) || inLatinText(text, longest))) continue;
@@ -109,12 +109,38 @@ export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered:
     if (accepted.length < MIN_GAPS) return null;
     return { title: title.slice(0, 40) || '无题', sentences, gaps: accepted.sort((a, b) => a.sentence - b.sentence) };
 }
-/** 去掉词尾，用来认出同一个词的别的形式。太短的认不准，返回空。 */
-function stemOf({ word, language }: Word): string {
-    const text = withoutArticle(word).toLowerCase().replace(/^sich\s+/, '');
-    if (/\s/.test(text)) return '';
-    const stem = text.replace(language === 'de' ? /(?:en|ern|eln|e|n|er)$/ : /(?:ing|ed|es|e|y|s)$/, (ending) => ending === 'ern' ? 'er' : ending === 'eln' ? 'el' : '');
-    return stem.length >= 4 ? stem : '';
+/** 可分前缀，长的在前。后面剩下的还得像个动词。 */
+const SEPARABLE = /^(?:zusammen|zurück|weiter|heraus|herein|herum|hinaus|hinein|herunter|hinunter|vorbei|nieder|statt|durch|fest|fort|teil|nach|über|unter|auf|aus|bei|ein|her|hin|los|mit|vor|weg|ab|an|um|zu)(?=\p{L}{4})/u;
+/** 碰巧和动词变形同形的虚词：mein 不是 meinen，schon 不是 schonen。 */
+const NOT_VERBS = /^(?:mein(?:e[nrsm]?)?|weil|schon|mehr|während)$/;
+/** 一句话里有没有这个词的别的形式。按词类各用各的词尾，免得把 sich 当成 sicher、把 store 当成 story。太短的认不准，不查。 */
+function inflected(word: Word): (text: string) => boolean {
+    const base = withoutArticle(word.word).toLowerCase().replace(/^sich\s+/, '');
+    if (base.length < 3 || /\P{L}/u.test(base)) return () => false;
+    const test = (forms: string, skip?: RegExp) => {
+        const whole = new RegExp(`^(?:${forms})$`, 'u');
+        return (text: string) => (text.toLowerCase().match(/\p{L}+/gu) || []).some((token) => whole.test(token) && !skip?.test(token));
+    };
+    if (word.language === 'en') {
+        if (/[^aeiou]y$/.test(base)) return test(`${base.slice(0, -1)}(?:y|ies|ied|ier|iest|ily|ying)`);
+        if (base.endsWith('e')) return test(`${base.slice(0, -1)}(?:e|es|ed|er|ers|est|ing|ings|ely)`);
+        return test(`${base}(?:s|es|${base.at(-1)}?(?:ed|er|ers|est|ing|ings)|ly)?`);
+    }
+    const kind = wordClass(word);
+    // 复数常常变元音：Haus, Häuser
+    if (kind === 'noun') {
+        const plain = (text: string) => text.toLowerCase().normalize('NFD').replace(/\u0308/g, ''), found = test(`${plain(base)}(?:e|en|er|ern|ens|es|n|ns|s|se|sen|nen)?`);
+        return (text) => found(plain(text));
+    }
+    if (kind !== 'verb') return test(`(?:${base}|${base.replace(/e(?=[lr]$)|e$/, '')})(?:(?:er|e?st)?(?:e[nrsm]?)?)`);
+    const prefix = SEPARABLE.exec(base)?.[0] ?? '', root = base.slice(prefix.length).replace(/e?n$/, '');
+    if (root.length < 3) return () => false;
+    // trödeln：ich trödle
+    const stem = /e[lr]$/.test(root) ? `(?:${root}|${root.slice(0, -2)}${root.at(-1)})` : root;
+    const finite = `${stem}(?:e|en|n|st|est|t|et|e?te|e?ten|e?test|e?tet)?`, joined = test(`${prefix}(?:${finite}|(?:ge|zu)?${stem}(?:e?t|e?n)(?:e[nrsm]?)?|${stem}e?nd(?:e[nrsm]?)?)`, NOT_VERBS);
+    // 拆开写的：「klopfte … an」
+    const apart = prefix && new RegExp(`(?<!\\p{L})${finite}(?!\\p{L})[^.!?…]*(?<!\\p{L})${prefix}(?!\\p{L})`, 'iu');
+    return (text) => joined(text) || (!!apart && apart.test(text));
 }
 function without(text: string, spans: Span[]): string {
     let rest = '', cursor = 0;
