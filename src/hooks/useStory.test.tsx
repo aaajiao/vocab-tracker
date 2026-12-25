@@ -93,7 +93,7 @@ describe('useStory', () => {
         script.mockImplementation(async (_wish: string, _key: string, onError: (message: string) => void) => { onError(AI_CONTENT_ERROR); return null; });
         await act(async () => current.wishFor('嗯')); await until(() => current.wishFailed);
         expect(script).toHaveBeenCalledTimes(2); expect(current).toMatchObject({ wish: null, phase: 'reading', story: { script: { key: cat.key } } });
-        act(() => current.dismiss()); expect(current).toMatchObject({ wishFailed: false, declined: false });
+        act(() => current.dismiss()); expect(current.wishFailed).toBe(false);
     });
     it('等那句话变成剧本时可以不等了；写好以后也不会冒出来', async () => {
         let finish!: (value: unknown) => void; script.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -193,8 +193,5 @@ describe('useStory', () => {
     it('换了账号就换成那个账号的，不写上一个的', async () => {
         await show({ apiKey: '' }); await act(async () => current.choose(cat)); await show({ userId: 'user-b' }); await rest();
         expect(current).toMatchObject({ phase: 'none', story: null }); expect(compose).not.toHaveBeenCalled();
-    });
-    it('点了以后再说就不再主动问', async () => {
-        await show(); act(() => current.dismiss()); expect(current.declined).toBe(true);
     });
 });

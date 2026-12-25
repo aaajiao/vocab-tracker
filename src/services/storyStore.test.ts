@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { LearningApiError } from './learningApi';
-import { addEpisode, answerGap, chooseStory, countStoryWriting, dismissStories, draftWish, dropWish, finishEpisode, loadStory, mayWriteStory, syncStory, watchStory, wishStory } from './storyStore';
+import { addEpisode, answerGap, chooseStory, countStoryWriting, draftWish, dropWish, finishEpisode, forgetFailure, loadStory, mayWriteStory, syncStory, watchStory, wishStory } from './storyStore';
 import { STORY_SCRIPTS } from './storyScripts';
 import { STORAGE_KEYS } from '../constants';
 import type { StoryEpisode } from './story';
@@ -44,8 +44,8 @@ describe('小故事的保存', () => {
     it('换一个故事时读过的记作看过；自己写的一句变不成时原来的故事和那句话都还在', () => {
         chooseStory(user, cat); const { id } = story(); wishStory(user, '会说话的电梯'); expect(loadStory(user)).toMatchObject({ wish: { text: '会说话的电梯', after: id }, story: { script: cat } });
         dropWish(user, true); expect(loadStory(user)).toMatchObject({ wish: null, wishFailed: true, draft: '会说话的电梯', story: { script: cat } });
-        dismissStories(user, false); expect(loadStory(user)).toMatchObject({ wishFailed: false, declined: false });
-        dismissStories(user, true); addEpisode(user, id, episode(1)); finishEpisode(user, 1, '2027-03-10'); chooseStory(user, colleague); expect(loadStory(user)).toMatchObject({ past: [{ key: cat.key, title: cat.title }], declined: false, draft: '会说话的电梯', story: { script: colleague, episodes: [] } });
+        forgetFailure(user); expect(loadStory(user).wishFailed).toBe(false);
+        addEpisode(user, id, episode(1)); finishEpisode(user, 1, '2027-03-10'); chooseStory(user, colleague); expect(loadStory(user)).toMatchObject({ past: [{ key: cat.key, title: cat.title }], draft: '会说话的电梯', story: { script: colleague, episodes: [] } });
         // 没读就换掉的不算看过；由那句话写成的故事选好以后，输入框清空
         draftWish(user, '另一句'); wishStory(user, '另一句'); chooseStory(user, cat); expect(loadStory(user)).toMatchObject({ past: [{ key: cat.key }], draft: '' });
     });

@@ -4,7 +4,7 @@ import type { ReviewState } from '../services/srs';
 import { SENTENCE_WRITING_DELAY } from '../constants';
 import { AI_CONTENT_ERROR } from '../services/openai';
 import { composeEpisode, hasStoryWords, storyToday, type Story, type StoryEpisode, type StoryPhase } from '../services/story';
-import { addEpisode, answerGap, chooseStory, countStoryWriting, dismissStories, draftWish, dropWish, finishEpisode, keepScript, loadStory, mayWriteStory, syncStory, watchStory, wishStory } from '../services/storyStore';
+import { addEpisode, answerGap, chooseStory, countStoryWriting, draftWish, dropWish, finishEpisode, forgetFailure, keepScript, loadStory, mayWriteStory, syncStory, watchStory, wishStory } from '../services/storyStore';
 import { writeScript } from '../services/storyWriter';
 
 /** 今天读的一集之外，再提前备好一集：明天一打开就能接着读，没有网络也行。 */
@@ -50,8 +50,6 @@ export interface StoryView {
     /** 输入框里写了一半的，或没写成、不等了的那句。 */
     draft: string;
     past: { key: string; title: string }[];
-    /** 点过「以后再说」。 */
-    declined: boolean;
     /** 现在为什么不能写新的：没有 Key、离线、存的词太少、今天写的次数到了上限；loading 是还没读完、不知道能不能，unreachable 是读不到云端。null 是可以写。 */
     blocked: 'key' | 'words' | 'offline' | 'limit' | 'loading' | 'unreachable' | null;
     /** 上一次没写成是因为什么，隔一阵会自动再试。null 是没有问题。 */
@@ -64,7 +62,7 @@ export interface StoryView {
     cancelWish: () => void;
     /** 不等读完，马上换成编好的那个。 */
     startWish: () => void;
-    /** 关掉挑故事的卡片。 */
+    /** 不换故事了，也不再提没写成的那句。 */
     dismiss: () => void;
     /** 记下写了一半的那句。 */
     keepDraft: (text: string) => void;
@@ -72,7 +70,7 @@ export interface StoryView {
 
 const NO_ANSWERS: Record<number, boolean> = {};
 
-/** 连载小故事：选了哪个、读到哪里，以及在后台写下一集。没写好时不出现加载状态，首页照常出题。 */
+/** 连载小故事：选了哪个、读到哪里，以及在后台写下一集。没写好时只在「故事」里说一声，别处照常。 */
 export function useStory({ userId, words, states, day, ready, apiKey, isOnline }: UseStoryProps): StoryView {
     const [version, setVersion] = useState(0);
     const [retry, setRetry] = useState(0);
@@ -241,17 +239,17 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
             keepDraft: (text: string) => { if (userId) draftWish(userId, text); },
             startWish: () => act((owner) => { const script = loadStory(owner).wish?.script; if (script) chooseStory(owner, script); }),
             cancelWish: () => { const owner = live.current.userId; if (owner) dropWish(owner, false); },
-            dismiss: () => { const owner = live.current.userId; if (owner) dismissStories(owner, ['none', 'ended'].includes(storyToday(loadStory(owner).story, live.current.day).phase)); },
+            dismiss: () => { const owner = live.current.userId; if (owner) forgetFailure(owner); },
         };
     }, [userId, sync]);
     const number = episode?.number;
     const answer = useCallback((gap: number, right: boolean) => { if (userId && number) answerGap(userId, number, gap, right); }, [userId, number]);
     const finish = useCallback(() => { if (userId && number) { finishEpisode(userId, number, live.current.day); void sync(); } }, [userId, number, sync]);
-    const past = record?.past ?? [], declined = record?.declined ?? false, wishFailed = record?.wishFailed ?? false, draft = record?.draft ?? '';
+    const past = record?.past ?? [], wishFailed = record?.wishFailed ?? false, draft = record?.draft ?? '';
     const blocked: StoryView['blocked'] = !apiKey ? 'key' : !isOnline ? 'offline' : !checked ? (failures ? 'unreachable' : 'loading')
         // 切回窗口时会重新读一遍，这时词还是够的，不用改口说正在读
         : !enough ? (ready || words.length > 0 ? 'words' : 'loading') : userId && !mayWriteStory(userId) ? 'limit' : null;
-    return useMemo(() => ({ phase, story, episode, answers, wish: wish?.text ?? null, wishReady: waitingScript?.title ?? null, wishFailed, draft, past, declined, blocked, trouble, ...actions, answer, finish }), [record, phase, story, episode, answers, wish, blocked, trouble, actions, answer, finish]);
+    return useMemo(() => ({ phase, story, episode, answers, wish: wish?.text ?? null, wishReady: waitingScript?.title ?? null, wishFailed, draft, past, blocked, trouble, ...actions, answer, finish }), [record, phase, story, episode, answers, wish, blocked, trouble, actions, answer, finish]);
 }
 
 export default useStory;

@@ -17,7 +17,7 @@ A multi-language vocabulary learning app powered by AI. Enter a word and get Chi
 - **High-Quality TTS** — Natural pronunciation via OpenAI TTS with visual feedback
 - **Bilingual Support** — English and German vocabulary
 - **Daily Review** — About ten questions a day: recall a word's meaning, fill the gap in its example, or say a saved sentence from its Chinese translation. Answer first, then reveal and grade; missed items come back at the end of the session
-- **Serial Story** — One short, funny episode a day, written from your own saved words: pick the missing word as you read, then come back tomorrow for the next part. Six stories to choose from, or describe your own
+- **Serial Story** — A tab of its own with one short, funny episode a day, written from your own saved words: pick the missing word as you read, then come back tomorrow for the next part. Six stories to choose from, or describe your own
 - **Sentences** — Type in whole sentences with translation, key words and grammar notes, or bookmark examples and combined sentences. They live in the same list as your words, and their key words can be added with one tap
 - **Dark Mode** — Manual light/dark toggle with persistence
 - **Virtual Scrolling** — Smooth performance for large vocabulary lists

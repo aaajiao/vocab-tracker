@@ -55,14 +55,15 @@ export const STORAGE_KEYS = {
 
 // ==================== Tab Configuration ====================
 export const TABS = [
-    { id: 'all' as const, label: '全部' },
-    { id: 'review' as const, label: '📖 复习' },
-    { id: 'en' as const, label: '🇬🇧 英语' },
-    { id: 'de' as const, label: '🇩🇪 德语' },
-    { id: 'saved' as const, label: '💬 句子' }
+    { id: 'all', icon: '', label: '全部' },
+    { id: 'review', icon: '📖', label: '复习' },
+    { id: 'story', icon: '📚', label: '故事' },
+    { id: 'en', icon: '🇬🇧', label: '英语' },
+    { id: 'de', icon: '🇩🇪', label: '德语' },
+    { id: 'saved', icon: '💬', label: '句子' }
 ] as const;
 
-export type TabId = 'all' | 'en' | 'de' | 'saved' | 'review';
+export type TabId = typeof TABS[number]['id'];
 
 // ==================== Sentence Source Types ====================
 // 句子来源类型的展示文案（含用户直接输入的句子 input）

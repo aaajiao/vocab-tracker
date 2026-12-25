@@ -44,7 +44,7 @@ describe('App draft and save recovery', () => {
         vi.clearAllMocks();
         const storage = new Map<string, string>();
         vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, String(value)), removeItem: (key: string) => storage.delete(key), clear: () => storage.clear() });
-        mocks.story = { phase: 'none', story: null, episode: null, answers: {}, wish: null, wishReady: null, wishFailed: false, draft: '', past: [], declined: false, blocked: 'key', trouble: null, choose: vi.fn(), wishFor: vi.fn(), keepDraft: vi.fn(), answer: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), dismiss: vi.fn() };
+        mocks.story = { phase: 'none', story: null, episode: null, answers: {}, wish: null, wishReady: null, wishFailed: false, draft: '', past: [], blocked: 'key', trouble: null, choose: vi.fn(), wishFor: vi.fn(), keepDraft: vi.fn(), answer: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), dismiss: vi.fn() };
         mocks.home = null; mocks.session = null; mocks.today = { ...mocks.today, remaining: 0, done: false, quiet: false };
         mocks.isOnline = true; mocks.pendingWordIds = new Set(); mocks.words = []; mocks.sentences = []; mocks.pendingSentenceIds = new Set(); mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
         mocks.user = { id: 'user-a', email: 'test@example.invalid' };
@@ -713,15 +713,6 @@ describe('App draft and save recovery', () => {
             expect(listed()).toContain('Mach dir keine Sorgen.');
         });
 
-        it('故事里还空着的词，重点词里写着它意思的句子也先遮住，填上就显示', async () => {
-            const episode = { number: 1, language: 'de' as const, readOn: null, content: { title: '晚点', sentences: [{ text: 'Keine Sorge.', cn: '别担心。' }], gaps: [{ wordId: 'w-de', word: 'die Sorge', sentence: 0, parts: ['Sorge'], cn: '担心' }] } };
-            mocks.story = { ...mocks.story, blocked: null, phase: 'reading', story: { id: 'story', script: STORY_SCRIPTS[0], episodes: [episode] }, episode };
-            await act(async () => root.render(<App />));
-            expect(listed()).toEqual(['1月2日(3)', '和上面正在练的有关，答完再显示', 'It slipped my mind.', '和上面正在练的有关，答完再显示', '1月1日(1)', 'ferry']);
-            mocks.story = { ...mocks.story, answers: { 0: true } }; await act(async () => root.render(<App />));
-            expect(listed()).toContain('Mach dir keine Sorgen.'); expect(listed()).toContain('die Sorge');
-        });
-
         it('只存过句子也能导出和筛选今日新增', async () => {
             mocks.words = []; mocks.sentences = [sentence('s-de', { sentence: 'Mach dir keine Sorgen.' })];
             await act(async () => root.render(<App />));
@@ -757,29 +748,42 @@ describe('App draft and save recovery', () => {
             await add(); await act(async () => button('保存').click()); expect(heading()).toBeUndefined();
         });
 
-        it('首页有没读的一集时先读故事，读完才出题', async () => {
+        it('故事有自己的标签：首页照常出题，只提一句今天的一集，点了过去读', async () => {
             const make = (id: string, word: string) => ({ id, word, meaning: `${word}的意思`, language: 'de' as const, example: '', exampleCn: '', category: '' as const, date: '2027-01-01', timestamp: 1 });
             const story = { id: 'story', script: STORY_SCRIPTS[0], episodes: [{ number: 1, language: 'de' as const, readOn: null, content: { title: '敲门', sentences: [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft.', cn: '他敲门。' }, { text: 'Niemand kommt.', cn: '没人来。' }],
                 gaps: [{ wordId: 'a', word: 'klopfen', sentence: 1, parts: ['klopft'], cn: '敲' }, { wordId: 'gone', word: 'kommen', sentence: 2, parts: ['kommt'], cn: '来' }] } }] };
             mocks.words = ['klopfen', 'Baum', 'rennen', 'leise'].map((word, index) => make('abcd'[index], word)); mocks.home = { id: 1, grid: false, day: '2027-03-10', held: false, revealed: false, question: session.questions[0], group: session.questions };
             mocks.story = { ...mocks.story, blocked: null, phase: 'reading', story, episode: story.episodes[0] };
             const headings = () => Array.from(host.querySelectorAll('section:not([hidden]) h2')).map((item) => item.textContent), find = (label: string) => Array.from(host.querySelectorAll('button')).find((item) => (item.getAttribute('aria-label') || item.textContent)!.includes(label));
-            await act(async () => root.render(<App />)); expect(headings()).toEqual(['今天的故事《猫的工资》']);
+            const unread = () => host.querySelector('[aria-label="今天的还没读"]'), line = () => find('今天的故事：');
+            await act(async () => root.render(<App />)); expect(headings()).toEqual(['顺手练一题']); expect(line()!.textContent).toBe('今天的故事：《猫的工资》第 1 集去读'); expect(unread()).toBeTruthy();
+            // 搜索时让开
+            await input('搜索词汇或输入新内容', 'Baum'); expect(line()).toBeUndefined(); await input('搜索词汇或输入新内容', '');
+            await act(async () => line()!.click()); expect(headings()).toEqual(['今天的故事《猫的工资》']); expect(document.activeElement!.textContent).toBe('📚 故事');
+            // 不列词句，也不出题；在这里查词、存词，存完还在这一页
+            expect(host.querySelector('[data-index]')).toBeNull(); expect(host.textContent).not.toContain('今日新增');
+            mocks.addWord.mockResolvedValue(true); await act(async () => button('添加').click()); await input('单词、短语或句子原文', 'Zaun'); await input('中文翻译', '篱笆'); expect(headings()).toEqual(['今天的故事《猫的工资》']);
+            await act(async () => button('保存').click()); expect(mocks.addWord).toHaveBeenCalledOnce(); expect(headings()).toEqual(['今天的故事《猫的工资》']);
             // 选项刚出来时点了不算，免得误触
             await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
             await act(async () => find('klopfen')!.click()); expect(mocks.gradeWord).toHaveBeenCalledWith('a', 'known');
-            // 搜索时让开
-            await input('搜索词汇或输入新内容', 'Baum'); expect(headings()).toEqual([]); await input('搜索词汇或输入新内容', '');
-            mocks.story = { ...mocks.story, phase: 'tomorrow', episode: null }; await act(async () => root.render(<App />)); expect(headings()).toEqual(['顺手练一题']);
-            // 今天不练了以后，故事和题都不出，复习页里还能读
-            mocks.today = { ...mocks.today, quiet: true }; mocks.home = null; mocks.story = { ...mocks.story, phase: 'reading', episode: story.episodes[0] }; await act(async () => root.render(<App />)); expect(headings()).toEqual([]);
-            await act(async () => button('📖 复习').click()); expect(headings()).toContain('今天的故事《猫的工资》');
-            mocks.session = session; await act(async () => root.render(<App />)); expect(headings()).not.toContain('今天的故事《猫的工资》');
+            // 复习页里没有故事；读完以后首页不再提
+            await act(async () => button('📖 复习').click()); expect(headings()).not.toContain('今天的故事《猫的工资》');
+            await act(async () => host.querySelector<HTMLButtonElement>('.overflow-x-auto button')!.click()); expect(line()).toBeTruthy();
+            mocks.story = { ...mocks.story, phase: 'tomorrow', episode: null }; await act(async () => root.render(<App />)); expect(line()).toBeUndefined(); expect(unread()).toBeNull(); expect(headings()).toEqual(['顺手练一题']);
+            // 今天不练了以后首页也不提，标签上的圆点还在
+            mocks.today = { ...mocks.today, quiet: true }; mocks.home = null; mocks.story = { ...mocks.story, phase: 'reading', episode: story.episodes[0] }; await act(async () => root.render(<App />)); expect(line()).toBeUndefined(); expect(unread()).toBeTruthy();
         });
-        it('在设置里关掉以后，首页不出故事也不出题', async () => {
-            localStorage.setItem(STORAGE_KEYS.HOME_QUESTION_OFF, 'true'); mocks.words = [{ id: 'a', word: 'Baum', meaning: '树', language: 'de' }]; mocks.story = { ...mocks.story, blocked: null };
-            await act(async () => root.render(<App />)); expect(host.querySelector('[aria-label="连载小故事"]')).toBeNull();
-            await act(async () => button('📖 复习').click()); expect(host.querySelector('[aria-label="连载小故事"]')).toBeTruthy();
+        it('词还没读好时故事先等一等，不能照原文摊开；一个词也没有时说明怎么开始', async () => {
+            const episode = { number: 1, language: 'de' as const, readOn: null, content: { title: '敲门', sentences: [{ text: 'Er klopft.', cn: '他敲门。' }], gaps: [{ wordId: 'a', word: 'klopfen', sentence: 0, parts: ['klopft'], cn: '敲' }] } };
+            mocks.words = []; mocks.story = { ...mocks.story, blocked: null, phase: 'reading', story: { id: 'story', script: STORY_SCRIPTS[0], episodes: [episode] }, episode };
+            await act(async () => root.render(<App />)); await act(async () => button('📚 故事').click()); expect(host.textContent).toContain('没有读到你的生词'); expect(host.textContent).not.toContain('Er klopft.');
+            mocks.story = { ...mocks.story, phase: 'none', story: null, episode: null, blocked: 'words' }; await act(async () => root.render(<App />)); expect(host.textContent).toContain('再多存一些词');
+        });
+        it('在设置里关掉以后，首页不提故事也不出题', async () => {
+            localStorage.setItem(STORAGE_KEYS.HOME_QUESTION_OFF, 'true'); mocks.words = [{ id: 'a', word: 'Baum', meaning: '树', language: 'de' }]; const episode = { number: 1, language: 'de' as const, readOn: null, content: { title: '敲门', sentences: [{ text: 'Er klopft.', cn: '他敲门。' }], gaps: [] } }; mocks.story = { ...mocks.story, blocked: null, phase: 'reading', story: { id: 'story', script: STORY_SCRIPTS[0], episodes: [episode] }, episode };
+            await act(async () => root.render(<App />)); expect(host.textContent).not.toContain('今天的故事');
+            await act(async () => button('📚 故事').click()); expect(host.textContent).toContain('Er klopft.');
         });
 
         it('同步提示已经在的话，答题时不收起，免得一收一放', async () => {

@@ -22,12 +22,10 @@ export interface StoryRecord {
     progress: { storyId: string; number: number; answers: Record<number, boolean> } | null;
     /** 和云端对过至少一次。没对过时不问「想看哪个」：别的设备上可能正读着一个。 */
     checked: boolean;
-    /** 点了「以后再说」，不再主动问。 */
-    declined: boolean;
     /** 今天请求了几次 AI，防止反复重写。 */
     writing: { day: string; count: number };
 }
-const empty = (userId: string): StoryRecord => ({ userId, story: null, past: [], wish: null, wishFailed: false, draft: '', unsent: { story: null, episodes: [], read: [] }, progress: null, checked: false, declined: false, writing: { day: '', count: 0 } });
+const empty = (userId: string): StoryRecord => ({ userId, story: null, past: [], wish: null, wishFailed: false, draft: '', unsent: { story: null, episodes: [], read: [] }, progress: null, checked: false, writing: { day: '', count: 0 } });
 
 /** 每个账号各存一份：换个账号登录不能盖掉前一个还没传上去的进度。 */
 const keyOf = (userId: string) => `${STORAGE_KEYS.STORY}:${userId}`;
@@ -60,14 +58,14 @@ export function watchStory(listener: () => void): () => void {
 /** 读过至少一集的才算看过。 */
 const seen = (story: Story | null): StoryRecord['past'] => story?.episodes.some(({ readOn }) => readOn) ? [{ key: story.script.key, title: story.script.title }] : [];
 export function chooseStory(userId: string, script: StoryScript): void {
-    updateStory(userId, (record) => ({ ...record, wish: null, wishFailed: false, declined: false, progress: null, draft: record.wish ? '' : record.draft,
+    updateStory(userId, (record) => ({ ...record, wish: null, wishFailed: false, progress: null, draft: record.wish ? '' : record.draft,
         // 连着换了两次、前一个还没传上去：云端那个还是最初的
         unsent: { story: record.unsent.story ?? { after: record.story?.id ?? null }, episodes: [], read: [] },
         past: [...seen(record.story), ...record.past],
         story: { id: crypto.randomUUID(), script, episodes: [] } }));
 }
 export function wishStory(userId: string, text: string): void {
-    updateStory(userId, (record) => ({ ...record, wish: { text, after: record.story?.id ?? null }, draft: text, wishFailed: false, declined: false }));
+    updateStory(userId, (record) => ({ ...record, wish: { text, after: record.story?.id ?? null }, draft: text, wishFailed: false }));
 }
 /** 剧本编好了，可是今天这一集还摊开着：先留着，不把读到一半的换掉。 */
 export function keepScript(userId: string, script: StoryScript): void {
@@ -80,9 +78,9 @@ export function dropWish(userId: string, failed: boolean): void {
 export function draftWish(userId: string, draft: string): void {
     updateStory(userId, (record) => record.draft === draft ? record : { ...record, draft });
 }
-/** 关掉挑故事的卡片。手上没有正在读的，就是「以后再说」。 */
-export function dismissStories(userId: string, declined: boolean): void {
-    updateStory(userId, (record) => ({ ...record, wishFailed: false, declined: record.declined || declined }));
+/** 不再提没写成的那句。 */
+export function forgetFailure(userId: string): void {
+    updateStory(userId, (record) => record.wishFailed ? { ...record, wishFailed: false } : record);
 }
 export function addEpisode(userId: string, storyId: string, episode: StoryEpisode): void {
     updateStory(userId, (record) => record.story?.id !== storyId || record.story.episodes.length !== episode.number - 1 ? record
