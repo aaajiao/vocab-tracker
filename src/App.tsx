@@ -950,7 +950,7 @@ function App() {
 
         setShowExpansion(false);
         setExpansionData(null);
-        noteSaved(activeTab);
+        if (activeTabRef.current === activeTab) noteSaved(activeTab);
     };
 
     const toggleWordSelection = (index: number) => {
@@ -1205,7 +1205,11 @@ function App() {
                                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm'
                                 : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'
                                 }`}
-                            onClick={() => { setActiveTab(t.id); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
+                            onClick={() => {
+                                setActiveTab(t.id); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
+                                // 点「故事」就是要读：在别处搜剩下的不留着把它挡住
+                                if (t.id === 'story') setSearchQuery('');
+                            }}
                         >
                             {t.icon && <span aria-hidden="true" className="hidden sm:inline">{t.icon} </span>}
                             {t.label}

@@ -767,6 +767,8 @@ describe('App draft and save recovery', () => {
             // 搜存过的词：列出搜到的，故事先收起；清空以后还在原处
             const card = host.querySelector('section[aria-label=连载小故事]')!; await input('搜索词汇或输入新内容', 'renn'); await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
             expect(host.querySelectorAll('[data-index]').length).toBeGreaterThan(0); expect(card.closest('[hidden]')).toBeTruthy(); await input('搜索词汇或输入新内容', ''); expect(host.querySelector('[data-index]')).toBeNull(); expect(card.isConnected && !card.closest('[hidden]')).toBe(true);
+            // 在别处搜剩下的不挡住故事；正在搜时再点一下「故事」也回到故事
+            for (const from of ['📖 复习', '📚 故事']) { await act(async () => button(from).click()); await input('搜索词汇或输入新内容', 'renn'); await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); }); await act(async () => button('📚 故事').click()); expect(headings()).toContain('今天的故事《猫的工资》'); expect(host.querySelector('[data-index]')).toBeNull(); expect(host.querySelector('section[aria-label=连载小故事]')!.closest('[hidden]')).toBeNull(); }
             // 选项刚出来时点了不算，免得误触
             await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
             await act(async () => find('klopfen')!.click()); expect(mocks.gradeWord).toHaveBeenCalledWith('a', 'known');
