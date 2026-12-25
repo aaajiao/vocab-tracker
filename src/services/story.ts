@@ -3,7 +3,7 @@
 import type { EpisodeContent, StoryGap, StoryScript, Word } from '../types';
 import type { ReviewState } from './srs';
 import { addDays } from './srs';
-import { findTargets, inLatinText, locateParts, withoutArticle, type Span } from './cloze';
+import { CLAUSE_END, findTargets, inLatinText, locateParts, withoutArticle, type Span } from './cloze';
 import { AI_CONTENT_ERROR } from './openai';
 import { checkEpisode, findOffered, writeEpisode, type EpisodeDraft } from './storyWriter';
 
@@ -109,10 +109,14 @@ export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered:
     if (accepted.length < MIN_GAPS) return null;
     return { title: title.slice(0, 40) || '无题', sentences, gaps: accepted.sort((a, b) => a.sentence - b.sentence) };
 }
-/** 可分前缀，长的在前。后面剩下的还得像个动词。 */
-const SEPARABLE = /^(?:zusammen|zurück|weiter|heraus|herein|herum|hinaus|hinein|herunter|hinunter|vorbei|nieder|statt|durch|fest|fort|teil|nach|über|unter|auf|aus|bei|ein|her|hin|los|mit|vor|weg|ab|an|um|zu)(?=\p{L}{4})/u;
-/** 碰巧和动词变形同形的虚词：mein 不是 meinen，schon 不是 schonen。 */
-const NOT_VERBS = /^(?:mein(?:e[nrsm]?)?|weil|schon|mehr|während)$/;
+/** 可分前缀，长的在前。后面剩下的还得像个动词；碰巧这样开头的几个除外。 */
+const SEPARABLE = /^(?!antworten$|hindern$|herrschen$|angeln$)(?:zusammen|entgegen|zurück|kennen|weiter|wieder|heraus|herein|herum|hinaus|hinein|herunter|hinunter|vorbei|nieder|statt|durch|fest|fort|hoch|teil|nach|über|unter|auf|aus|bei|ein|her|hin|los|mit|vor|weg|ab|an|um|zu)(?=\p{L}{4})/u;
+/** 碰巧和动词变形同形的：mein 不是 meinen，schon 不是 schonen，Buch 不是 buchen。 */
+const NOT_VERBS = /^(?:mein(?:e[nrsm]?)?|weil|schon|mehr|während|mal|acht|leid|heiß|buch|schein|fall)$/;
+/** 碰巧像是加了词尾的：letter 不是 let，early 不是 ear。 */
+const NOT_FORMS = /^(?:early|(?:letter|matter|corner|flower|number|summer|tower|shower|manner|counter|dinner|better)s?)$/;
+/** 「Kommst du mit nach Hause?」：紧跟着又是一个介词，前面那个也是可分前缀。 */
+const PREPOSITION = /^\s+(?:nach|zu|zum|zur|in|ins|im|bei|beim|von|vom|aus|auf|an|am|mit|für)(?!\p{L})/iu;
 /** 一句话里有没有这个词的别的形式。按词类各用各的词尾，免得把 sich 当成 sicher、把 store 当成 story。太短的认不准，不查。 */
 function inflected(word: Word): (text: string) => boolean {
     const base = withoutArticle(word.word).toLowerCase().replace(/^sich\s+/, '');
@@ -123,24 +127,31 @@ function inflected(word: Word): (text: string) => boolean {
     };
     if (word.language === 'en') {
         if (/[^aeiou]y$/.test(base)) return test(`${base.slice(0, -1)}(?:y|ies|ied|ier|iest|ily|ying)`);
-        if (base.endsWith('e')) return test(`${base.slice(0, -1)}(?:e|es|ed|er|ers|est|ing|ings|ely)`);
-        return test(`${base}(?:s|es|${base.at(-1)}?(?:ed|er|ers|est|ing|ings)|ly)?`);
+        // gentle, gently；lie, lying；see, seeing
+        if (base.endsWith('e')) return test(`${base.slice(0, -1)}(?:e|es|ed|er|ers|est|ing|ings|eing|ely${base.endsWith('le') ? '|y' : ''})${base.endsWith('ie') ? `|${base.slice(0, -2)}ying` : ''}`);
+        return test(`${base}(?:s|es|${base.at(-1)}?(?:ed|er|ers|est|ing|ings)|ly)?`, base.endsWith('er') ? undefined : NOT_FORMS);
     }
     const kind = wordClass(word);
-    // 复数常常变元音：Haus, Häuser
+    // 复数常常变元音：Haus, Häuser。原来就带变音的不会反过来，Küche 不是 Kuchen。名词都大写，wegen 不是 Weg
     if (kind === 'noun') {
-        const plain = (text: string) => text.toLowerCase().normalize('NFD').replace(/\u0308/g, ''), found = test(`${plain(base)}(?:e|en|er|ern|ens|es|n|ns|s|se|sen|nen)?`);
-        return (text) => found(plain(text));
+        const plain = (text: string) => /[äöü]/.test(base) ? text : text.normalize('NFD').replace(/\u0308/g, ''), found = test(`${plain(base)}(?:e|en|er|ern|ens|es|n|ns|s|se|sen|nen)?`);
+        return (text) => found((plain(text).match(/\p{L}+/gu) || []).filter((token) => /^\p{Lu}/u.test(token)).join(' '));
     }
     if (kind !== 'verb') return test(`(?:${base}|${base.replace(/e(?=[lr]$)|e$/, '')})(?:(?:er|e?st)?(?:e[nrsm]?)?)`);
-    const prefix = SEPARABLE.exec(base)?.[0] ?? '', root = base.slice(prefix.length).replace(/e?n$/, '');
+    const rootOf = (text: string) => text.replace(/e?n$/, ''), split = SEPARABLE.exec(base)?.[0] ?? '';
+    // zucken 不是 zu 加 cken
+    const prefix = rootOf(base.slice(split.length)).length < 3 ? '' : split, root = rootOf(base.slice(prefix.length));
     if (root.length < 3) return () => false;
     // trödeln：ich trödle
     const stem = /e[lr]$/.test(root) ? `(?:${root}|${root.slice(0, -2)}${root.at(-1)})` : root;
     const finite = `${stem}(?:e|en|n|st|est|t|et|e?te|e?ten|e?test|e?tet)?`, joined = test(`${prefix}(?:${finite}|(?:ge|zu)?${stem}(?:e?t|e?n)(?:e[nrsm]?)?|${stem}e?nd(?:e[nrsm]?)?)`, NOT_VERBS);
-    // 拆开写的：「klopfte … an」
-    const apart = prefix && new RegExp(`(?<!\\p{L})${finite}(?!\\p{L})[^.!?…]*(?<!\\p{L})${prefix}(?!\\p{L})`, 'iu');
-    return (text) => joined(text) || (!!apart && apart.test(text));
+    if (!prefix) return joined;
+    // 拆开写的：「klopfte … an」。前缀站在分句末尾才是，「kaufe ein Brot」里的 ein 不是
+    const verb = new RegExp(`(?<!\\p{L})${finite}(?!\\p{L})[^.!?…]*$`, 'iu'), apart = new RegExp(`(?<!\\p{L})${prefix}(?!\\p{L})`, 'giu');
+    return (text) => joined(text) || Array.from(text.matchAll(apart)).some(({ index }) => {
+        const rest = text.slice(index + prefix.length);
+        return (CLAUSE_END.test(rest) || PREPOSITION.test(rest)) && verb.test(text.slice(0, index));
+    });
 }
 function without(text: string, spans: Span[]): string {
     let rest = '', cursor = 0;

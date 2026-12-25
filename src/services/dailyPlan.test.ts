@@ -211,6 +211,16 @@ describe('平时的一份', () => {
         expect(ids(all(plan({ words, sentences, states, later: ['word:miss-1'], extra: true })))).toEqual(ids(all(plan({ words, sentences, states, extra: true }))));
     });
 
+    it('记牢的那个嫌太容易换掉，接着问还在学的，不会再来一个记牢的', () => {
+        const later: string[] = [];
+        for (let skip = 0; skip < 4; skip++) {
+            const result = plan({ words, sentences: [], states, later });
+            expect(all(result)).toHaveLength(DAILY_SIZE); expect(ids(all(result)).filter((id) => id.startsWith('solid'))).toHaveLength(1);
+            later.push(all(result)[0].key);
+        }
+        expect(later.filter((key) => key.startsWith('word:solid'))).toHaveLength(1);
+    });
+
     it('10 题：3 个新词、2 个整句、1 个记牢的，其余给还在学的', () => {
         const result = plan({ words, sentences, states });
         expect(all(result)).toHaveLength(DAILY_SIZE);

@@ -987,6 +987,13 @@ describe('useReview', () => {
             expect(await answer('known')).toBe(true); expect(await events()).toEqual([]);
             expect(await answer('forgot')).toBe(true); expect(await events()).toEqual([[word.id, 'forgot']]);
         });
+        it('一直答得上的词第一次没想起来，不占新词的名额', async () => {
+            const list = [...Array.from({ length: 10 }, (_, i) => another(`up-${i}`)), ...Array.from({ length: 5 }, (_, i) => another(`new-${i}`))], unseen = (id: string) => id.startsWith('new');
+            for (const { id } of list) await upsert(fromReviewRow(unseen(id) ? { ...baseline(), word_id: id } : learning(id, { reps: 1, lapses: 0, ease: 2.5 })), 'synced', 'user-a');
+            await render({ list, online: false }); const fresh = () => current.today.triage; expect(current.today).toMatchObject({ mode: 'steady', triage: 3 });
+            for (const id of ['up-0', 'up-1']) await answer('forgot', id);
+            expect(await events()).toHaveLength(2); expect(fresh()).toBe(3); expect(current.today.remaining).toBe(8);
+        });
         it('这个词的记录还没读到时不当作记下了，说明一声', async () => {
             await render({ list: [word, another('unread')] }); expect(await answer('known', 'unread')).toBe(false);
             expect(onError).toHaveBeenCalledWith(expect.stringContaining('复习记录还没读完')); expect(await events()).toEqual([]);

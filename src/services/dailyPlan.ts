@@ -265,7 +265,9 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const learning = [recentMisses, shaky, oldMisses, shaky];
     // 平时每份的第一个词是已经记牢的，其余都给还在学的。
     // 按答过的是哪一类来算，不按次序：先在小故事里答了几个还在学的，这个位置也还在。
-    const solidOver = solidDone > 0 || solidAsked, solidSlot = !triaging && (extra || !solidOver);
+    // 换到最后的就是记牢了的那个，也算有了：不然换一题又是一个，记牢了的越占越多。
+    const solidOver = solidDone > 0 || solidAsked, solidLater = solid.some(({ item }) => postponed.some(({ key }) => key === item.key));
+    const solidSlot = !triaging && (extra || !(solidOver || solidLater));
     let turn = Math.max(0, past.words - (!triaging && !extra && solidOver ? 1 : 0));
     const nextLearning = () => {
         for (let step = 0; step < learning.length; step++) {

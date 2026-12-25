@@ -41,7 +41,7 @@ export function inLatinText(chinese: string, text: string): boolean {
 }
 
 /** 后面是标点、句末或并列连词：可分前缀就站在这样的位置。 */
-const CLAUSE_END = /^(?:\s*$|\s*[^\p{L}\p{N}\s]|\s+(?:und|oder|aber|sondern|denn)(?!\p{L}))/iu;
+export const CLAUSE_END = /^(?:\s*$|\s*[^\p{L}\p{N}\s]|\s+(?:und|oder|aber|sondern|denn)(?!\p{L}))/iu;
 
 /**
  * 按顺序找出每一段在句子里的位置，有一段找不到就返回空数组。紧挨着的几段并成一处，「pass auf dich auf」不会挖成四个空。

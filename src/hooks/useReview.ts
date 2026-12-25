@@ -14,8 +14,8 @@ import { useToday } from './useToday';
 /** 今天已经开始过的话，本机记下的模式、练过的题、换到最后的题，和问没问过记牢的。 */
 function startedPlan(userId: string | undefined, day: string): Pick<DailyPlanInput, 'mode' | 'practised' | 'later' | 'solidAsked'> {
     if (!userId) return {};
-    const { mode, repeats, later, solidAsked } = loadTodayRecord(userId, day);
-    return { mode, practised: new Set(repeats.map(({ key }) => key)), later, solidAsked };
+    const { mode, repeats, later, solidAsked, practised = [] } = loadTodayRecord(userId, day);
+    return { mode, practised: new Set([...repeats.map(({ key }) => key), ...practised]), later, solidAsked };
 }
 
 function deviceTimezone(): string { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
@@ -482,7 +482,9 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
                 if (!mountedRef.current || userRef.current !== owner || generation !== accountGeneration.current) return false;
                 // 事务已提交，此时才能显示已完成；预测仅留在内存，不把它写回权威缓存。
                 localWrites.current++;
-                if (statesRef.current.some((state) => state.wordId === event.word_id && event.kind !== 'sentence' && isSolid(state))) updateRecord(dayFormatter(zone)(now), { solidAsked: true });
+                const before = event.kind === 'sentence' ? undefined : statesRef.current.find((state) => state.wordId === event.word_id), day = dayFormatter(zone)(now);
+                if (before && isSolid(before)) updateRecord(day, { solidAsked: true });
+                if (before && before.lapses === 0 && before.reps > 0 && event.grade === 'forgot') updateRecord(day, { practised: [...loadTodayRecord(owner, day).practised ?? [], wordKey(event.word_id)] });
                 statesRef.current = projectReviewStates(statesRef.current, [{ sequence: 0, user_id: owner, event, status: 'pending' }]);
             }
         } finally {
