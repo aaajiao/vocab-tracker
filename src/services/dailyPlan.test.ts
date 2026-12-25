@@ -371,5 +371,10 @@ it('列表里会露出答案的：题目本身，用同一句例句的，和重�
     expect(givesAway(item, listed)).toBe(true);
     expect(givesAway(item, { ...listed, language: asked.language === 'de' ? 'en' : 'de' })).toBe(false);
     expect(givesAway(item, { ...listed, keywords: undefined })).toBe(false);
+    // 重点词带冠词，查词存的不带；组合造句用到了这个词；自己又输入过一遍这句例句，差一个句号
+    const noun = { ...item, word: word('n', { word: 'Zutat', language: 'de', example: 'Welche Zutat fehlt?' }) };
+    expect(givesAway(noun, sentence('z', { sentence: 'Die Zutaten sind da.', language: 'de', keywords: [{ word: 'die Zutat', meaning: '配料' }] }))).toBe(true);
+    expect(givesAway(noun, sentence('c', { sentence: 'Die Zutaten sind da.', language: 'de', source_type: 'combined', source_words: ['Zutat', 'gemütlich'] }))).toBe(true);
+    expect(givesAway(item, sentence('t', { sentence: 'das Haus ist groß' }))).toBe(true);
     expect(givesAway({ key: 'sentence:x', kind: 'sentence', sentence: sentence('x', { sentence: 'Ein anderer Satz.' }) }, listed)).toBe(false);
 });

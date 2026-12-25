@@ -3,7 +3,8 @@
 import type { SavedSentence, Word } from '../types';
 import type { ReviewState } from './srs';
 import type { NewSentence } from './newSentences';
-import { findTargets } from './cloze';
+import { findTargets, stripArticle } from './cloze';
+import { sentenceIdentity } from './sameText';
 
 /** 平时一份的题数。欠下再多也只拿这么多。 */
 export const DAILY_SIZE = 10;
@@ -69,13 +70,15 @@ export const sentenceKey = (id: string) => `sentence:${id}`;
 export function itemId(item: ReviewItem): string { return contentOf(item).id; }
 const contentOf = (item: ReviewItem) => item.kind === 'sentence' ? item.sentence : item.word;
 const textOf = (item: Word | SavedSentence) => ('sentence' in item ? item.sentence : item.example).trim();
-/** 列表里的这一条会露出这道题的答案：就是它，用的是同一句例句，或者是一句话的重点词里写着这个词的意思。 */
+/** 列表里的这一条会露出这道题的答案：就是它，用的是同一句例句，或者是一句话的重点词、造句用的词里有这个词。 */
 export function givesAway(item: ReviewItem, other: Word | SavedSentence): boolean {
-    const text = textOf(contentOf(item));
-    if (other.id === itemId(item) || (text !== '' && textOf(other) === text)) return true;
+    const text = sentenceIdentity(textOf(contentOf(item)));
+    if (other.id === itemId(item) || (text !== '' && sentenceIdentity(textOf(other)) === text)) return true;
     if (item.kind === 'sentence' || !('sentence' in other) || other.language !== item.word.language) return false;
-    const asked = item.word.word.trim().toLowerCase();
-    return (other.keywords || []).some(({ word }) => word.trim().toLowerCase() === asked);
+    // 查词存的德语名词不带冠词，句子的重点词带冠词；宁可多遮一条
+    const bare = (word: string) => stripArticle(word.trim(), other.language).toLowerCase();
+    const asked = bare(item.word.word);
+    return [...(other.keywords || []).map(({ word }) => word), ...(other.source_words || [])].some((word) => bare(word) === asked);
 }
 
 /** 不传时区时按这台设备的。 */

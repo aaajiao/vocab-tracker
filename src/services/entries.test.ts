@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SavedSentence, Word } from '../types';
-import { countEntries, findSentence, groupEntries, sentenceIdentity, type EntryFilter } from './entries';
+import { countEntries, findSentence, groupEntries, type EntryFilter } from './entries';
 import { exportMarkdown } from './exportMarkdown';
 
 const TODAY = '2027-03-10';
@@ -12,16 +12,6 @@ const list = (words: Word[], sentences: SavedSentence[], filter: Partial<EntryFi
     groupEntries(words, sentences, { tab: 'all', today: TODAY, ...filter }).map(({ date, title, entries }) => [title ?? date, entries.map(({ id }) => id).join(' ')]);
 
 describe('同一句话', () => {
-    it('空格、引号、句末句号和感叹号、句首大小写不算区别', () => {
-        const saved = sentenceIdentity('Ich bin schon unterwegs.');
-        for (const same of ['ich bin schon unterwegs', ' Ich  bin schon unterwegs! ', '„Ich bin schon unterwegs.“', 'Ich bin schon unterwegs…']) expect(sentenceIdentity(same)).toBe(saved);
-        expect(sentenceIdentity('It’s fine.')).toBe(sentenceIdentity("It's fine"));
-    });
-    it('问句、句中的大小写和标点以外的不同都算另一句', () => {
-        const saved = sentenceIdentity('Haben Sie Zeit.');
-        for (const other of ['Haben Sie Zeit?', 'Haben sie Zeit.', 'Haben Sie viel Zeit.']) expect(sentenceIdentity(other)).not.toBe(saved);
-        expect(sentenceIdentity('...')).toBe('...'); expect(sentenceIdentity('  ')).toBe('');
-    });
     it('按语言查；空的内容不会对上任何一句', () => {
         const saved = [sentence('a', { sentence: 'Alles gut.' })];
         expect(findSentence(saved, 'alles gut')?.id).toBe('a'); expect(findSentence(saved, 'alles gut', 'de')?.id).toBe('a');
@@ -101,6 +91,12 @@ describe('搜索', () => {
     it('单词忽略首尾空格和大小写，手机输入法补的空格不会让已有的词消失', () => {
         for (const query of ['haus ', ' HAUS', 'it 术语 ']) expect(found(query)).toEqual([['2027-03-01', 'Haus']]);
         expect(found('   ')).toEqual(list(words, sentences)); expect(found('zzz')).toEqual([]);
+    });
+    it('写了撇号就照着找，不会搜出一堆不相干的；没写也找得到；C# 这类符号留着', () => {
+        const saved = [["I'm late.", 'im'], ['Ich bin im Haus.', 'haus'], ['The time is right.', 'time'], ['It’s fine.', 'fine'], ['He waits here.', 'waits'], ['Wir lernen C#.', 'c'], ['Der Computer ist aus.', 'aus']].map(([text, id]) => sentence(id, { sentence: text }));
+        const hits = (query: string) => list([], saved, { query }).flatMap(([, ids]) => String(ids).split(' '));
+        expect(hits("I'm")).toEqual(['im']); expect(hits('i’m late')).toEqual(['im']); expect(hits("it's")).toEqual(['fine']); expect(hits('its fine')).toEqual(['fine']);
+        expect(hits("'Ich bin im Haus'")).toEqual(['haus']); expect(hits('c#')).toEqual(['c']);
     });
     it('只搜标点时按原样找，不会列出全部', () => {
         expect(found('!')).toEqual([['句子', 'nase']]); expect(found('?')).toEqual([]);

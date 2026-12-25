@@ -7,14 +7,14 @@ import type { SyncResult } from './services/syncQueue';
 import type { SavedSentence, Word } from './types';
 import { STORAGE_KEYS } from './constants';
 
-const mocks = vi.hoisted(() => ({ today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, home: null as HomeQuestion | null, grade: vi.fn(async () => true), session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), syncComplete: (() => {}) as (result: SyncResult) => void, applyEdits: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), sentences: [] as SavedSentence[], pendingSentenceIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
+const mocks = vi.hoisted(() => ({ findSaved: vi.fn((_sentence: string, _language: 'en' | 'de') => null as SavedSentence | null), unsaveSentence: vi.fn(async (_id: string) => null as SavedSentence | null), today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, home: null as HomeQuestion | null, grade: vi.fn(async () => true), session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), syncComplete: (() => {}) as (result: SyncResult) => void, applyEdits: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), sentences: [] as SavedSentence[], pendingSentenceIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
 const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, reviewRefresh: vi.fn(async () => {}) }));
 vi.mock('./supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user, loading: false, showPasswordUpdate: false, setShowPasswordUpdate: stable.noop, logout: stable.refresh }) }));
 vi.mock('./hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light', toggleTheme: stable.noop }) }));
 vi.mock('./hooks/useToast', () => ({ useToast: () => ({ toasts: [], showToast: mocks.showToast, dismissToast: stable.noop }) }));
 vi.mock('./hooks/useWords', () => ({ useWords: () => ({ words: mocks.words, loading: mocks.wordsLoading, syncing: mocks.syncing, addWord: mocks.addWord, addWords: mocks.addWords, deleteWord: stable.refresh, updateWordExample: stable.refresh, restoreWord: stable.refresh, refreshFromServer: stable.refresh, pendingWordIds: mocks.pendingWordIds }) }));
-vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: mocks.sentences, pendingSentenceIds: mocks.pendingSentenceIds, savingId: mocks.savingId, saveSentence: mocks.saveSentence, unsaveSentence: stable.refresh, restoreSentence: stable.refresh, isSentenceSaved: () => false, getSavedSentenceId: () => null, refreshFromServer: stable.refresh }) }));
+vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: mocks.sentences, pendingSentenceIds: mocks.pendingSentenceIds, savingId: mocks.savingId, saveSentence: mocks.saveSentence, unsaveSentence: mocks.unsaveSentence, restoreSentence: stable.refresh, findSaved: mocks.findSaved, refreshFromServer: stable.refresh }) }));
 vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: ({ onSyncComplete }: { onSyncComplete: typeof mocks.syncComplete }) => { mocks.syncComplete = onSyncComplete; return { isOnline: mocks.isOnline, pendingCount: mocks.pendingCount, failedCount: mocks.failedCount, isSyncing: false, syncNow: mocks.syncNow, refreshPendingCount: stable.refresh }; } }));
 vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, totalTracked: 0, today: mocks.today, session: mocks.session, currentQuestion: mocks.session?.questions[0] ?? null, startSession: stable.noop, startExtraSession: stable.noop, endSession: stable.noop, gradeQuestion: mocks.grade, home: mocks.home, holdHome: stable.noop, skipHome: stable.noop, quietHome: stable.noop, rejectSentence: stable.noop, refreshFromServer: stable.reviewRefresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
 vi.mock('./components/PracticeHistoryPanel', () => ({ default: () => <p>练习记录</p> }));
@@ -46,6 +46,7 @@ describe('App draft and save recovery', () => {
         mocks.user = { id: 'user-a', email: 'test@example.invalid' };
         mocks.addWord.mockResolvedValue(false); mocks.getAIContent.mockResolvedValue(null);
         mocks.saveSentence.mockResolvedValue(false);
+        mocks.findSaved.mockReturnValue(null);
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
         localStorage.clear(); localStorage.setItem(STORAGE_KEYS.API_KEY_DELETED, 'true');
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -617,6 +618,58 @@ describe('App draft and save recovery', () => {
             await add(false); expect(current()).toContain('句子'); expect(pill('英语').getAttribute('aria-pressed')).toBe('true');
             await add(true); expect(current()).toContain('句子'); expect(pill('全部').getAttribute('aria-pressed')).toBe('true');
             await add(true, true); expect(current()).toContain('全部');
+        });
+
+        it('还没存好就去了别的标签或开始复习，存好后不把人拉回来', async () => {
+            let finish = (_ok: boolean) => {};
+            mocks.addWord.mockImplementation(() => new Promise<boolean>((done) => { finish = done; }));
+            await act(async () => root.render(<App />));
+            await act(async () => button('添加').click()); await input('单词、短语或句子原文', 'neu'); await input('中文翻译', '新的');
+            await act(async () => button('保存').click());
+            await act(async () => tab('复习').click()); await act(async () => finish(true));
+            expect(current()).toContain('复习');
+            await act(async () => tab('全部').click()); expect(host.querySelector('[aria-label="单词、短语或句子原文"]')).toBeNull();
+        });
+
+        it('存过「Vorsicht!」这样一句话，仍然可以把 Vorsicht 当单词添加', async () => {
+            mocks.sentences = [sentence('s-short', { sentence: 'Vorsicht!' })];
+            await act(async () => root.render(<App />));
+            await search('Vorsicht'); await act(async () => button('添加').click());
+            expect(host.querySelector<HTMLInputElement>('[aria-label="单词、短语或句子原文"]')!.value).toBe('Vorsicht'); expect(button('保存')).toBeTruthy();
+        });
+
+        it('例句旁的星标：没存过的收藏，收藏过的取消，自己存的句子不会从这里删掉', async () => {
+            const star = (title: string) => host.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!;
+            await act(async () => root.render(<App />));
+            await act(async () => star('收藏例句').click());
+            expect(mocks.saveSentence).toHaveBeenCalledWith({ sentence: 'Der Bus kommt gleich.', sentenceCn: '公交车快来了。', language: 'de', scene: null, sourceType: 'word', sourceWords: ['die Sorge'] });
+            mocks.findSaved.mockImplementation((text) => text === 'Der Bus kommt gleich.' ? sentences[2] : null); mocks.words = [...words]; await act(async () => root.render(<App />));
+            await act(async () => star('取消收藏').click()); expect(mocks.unsaveSentence).toHaveBeenCalledExactlyOnceWith('s-star');
+            const own = sentence('s-own', { sentence: 'Der Bus kommt gleich' }); mocks.findSaved.mockReturnValue(own); mocks.words = [...words];
+            await act(async () => root.unmount()); root = createRoot(host); await act(async () => root.render(<App />));
+            await act(async () => star('你自己存的句子').click());
+            expect(mocks.unsaveSentence).toHaveBeenCalledOnce(); expect(mocks.showToast).toHaveBeenLastCalledWith('info', '这是你自己存的句子，要删除请到「句子」里');
+        });
+
+        it('重点词带冠词、生词本里存的不带，也算已经有了；还没同步的照实说', async () => {
+            mocks.words = [{ ...words[0], word: 'Sorge' }]; mocks.pendingWordIds = new Set(['w-de']);
+            await act(async () => root.render(<App />));
+            expect(host.querySelector('[aria-label="把 Die Sorge 加入生词本"]')).toBeNull(); expect(host.querySelectorAll('[aria-label="已加入，待同步"]')).toHaveLength(1);
+        });
+
+        it('手指从句子或重点词上开始也能滑动删除，从小喇叭上开始不算', async () => {
+            mocks.words = []; mocks.sentences = [sentences[0]];
+            await act(async () => root.render(<App />));
+            const swipe = async (target: Element) => {
+                const touch = async (type: string, clientX: number) => { const event = new Event(type, { bubbles: true }); Object.assign(event, { touches: [{ clientX, clientY: 5 }] }); await act(async () => { target.dispatchEvent(event); }); };
+                await touch('touchstart', 200); for (const x of [180, 150, 110]) await touch('touchmove', x); await touch('touchend', 110);
+                await act(async () => { await new Promise((done) => setTimeout(done, 230)); });
+            };
+            const speaker = host.querySelector('[aria-label="朗读 Mach dir keine Sorgen."]')!;
+            await swipe(speaker); expect(mocks.unsaveSentence).not.toHaveBeenCalled();
+            await swipe(speaker.parentElement!); expect(mocks.unsaveSentence).toHaveBeenCalledTimes(1);
+            await swipe(host.querySelector('[aria-label="把 sich lohnen 加入生词本"]')!); expect(mocks.unsaveSentence).toHaveBeenCalledTimes(2);
+            expect(mocks.addWord).not.toHaveBeenCalled();
         });
 
         it('存过的句子里，还没存的重点词点一下就加进生词本，用这句话作例句', async () => {

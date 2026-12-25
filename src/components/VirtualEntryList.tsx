@@ -6,6 +6,7 @@ import ConcealedRow from './ConcealedRow';
 import { Icons } from './Icons';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { generateCacheKey } from '../services/audioCache';
+import { useKeepInPlace } from '../hooks/useKeepInPlace';
 import type { Entry, EntryGroup } from '../services/entries';
 
 type Row = { kind: 'header'; id: string; group: EntryGroup } | Entry;
@@ -15,7 +16,7 @@ function VirtualEntryList({
     groups, formatDate, deleteWord, editWord, editSentence, speakWord, setSpeakingId,
     speakingId, apiKey, setCachedKeys, cachedKeys, getCategoryClass,
     getCategoryLabel, handleRegenerate, regeneratingId,
-    saveSentence, deleteSentence, isSentenceSaved, getSavedSentenceId, savingId, isConcealed,
+    deleteSentence, findSaved, toggleStar, savingId, isConcealed,
     keywordStatus, addKeyword, savingKeyword
 }: VirtualEntryListProps) {
     const listRef = useRef<HTMLDivElement>(null);
@@ -72,6 +73,9 @@ function VirtualEntryList({
         const etymologyHeight = row.word.etymology ? 48 : 0; // etymology collapsed button height
         return baseHeight + exampleHeight + etymologyHeight + spacing;
     }, []);
+
+    // 从句子里加重点词，新卡片会插到列表最上面：正在看的这句留在原处，可以接着点下一个
+    const keepInPlace = useKeepInPlace(savingKeyword !== null);
 
     const cacheKey = (key: string) => setCachedKeys(prev => new Set(prev).add(key));
 
@@ -137,7 +141,7 @@ function VirtualEntryList({
                                     speakingId={speakingId}
                                     cached={cachedKeys.has(generateCacheKey(sentence.language, sentence.sentence))}
                                     keywordStatus={keywordStatus}
-                                    onAddKeyword={(keyword) => addKeyword(keyword, sentence)}
+                                    onAddKeyword={(keyword) => { keepInPlace(listRef.current?.querySelector(`[data-index="${virtualRow.index}"]`)); addKeyword(keyword, sentence); }}
                                     savingKeyword={savingKeyword}
                                     expanded={expanded.has(sentence.id)}
                                     onToggle={() => toggleExpanded(sentence.id)}
@@ -150,6 +154,7 @@ function VirtualEntryList({
                     // 缓存 key 必须与 audioCache.generateCacheKey 生成的一致（如 en_hello），
                     // 否则「已缓存」喇叭指示永远不会亮
                     const wordCacheKey = generateCacheKey(word.language, word.word);
+                    const saved = word.example ? findSaved(word.example, word.language) : null;
                     return (
                         <div
                             key={word.id}
@@ -205,25 +210,19 @@ function VirtualEntryList({
                                         <div className="text-xs text-slate-500 dark:text-slate-400">{word.exampleCn}</div>
                                         <div className="absolute top-2 right-2 flex gap-1">
                                             <button
-                                                className={`p-2 rounded-lg active:scale-90 transition-all ${isSentenceSaved(word.example) ? 'text-amber-500' : 'text-slate-300 dark:text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/30'}`}
-                                                onClick={() => {
-                                                    if (isSentenceSaved(word.example)) {
-                                                        deleteSentence(getSavedSentenceId(word.example)!);
-                                                    } else {
-                                                        saveSentence({
-                                                            sentence: word.example,
-                                                            sentenceCn: word.exampleCn,
-                                                            language: word.language,
-                                                            scene: null,
-                                                            sourceType: 'word',
-                                                            sourceWords: [word.word]
-                                                        });
-                                                    }
-                                                }}
+                                                className={`p-2 rounded-lg active:scale-90 transition-all ${saved ? 'text-amber-500' : 'text-slate-300 dark:text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/30'}`}
+                                                onClick={() => toggleStar({
+                                                    sentence: word.example,
+                                                    sentenceCn: word.exampleCn,
+                                                    language: word.language,
+                                                    scene: null,
+                                                    sourceType: 'word',
+                                                    sourceWords: [word.word]
+                                                })}
                                                 disabled={savingId === word.example}
-                                                title={isSentenceSaved(word.example) ? '取消收藏' : '收藏例句'}
+                                                title={!saved ? '收藏例句' : saved.source_type === 'input' ? '你自己存的句子' : '取消收藏'}
                                             >
-                                                <Icons.Star filled={isSentenceSaved(word.example)} />
+                                                <Icons.Star filled={saved !== null} />
                                             </button>
                                             <button className={`p-2 rounded-lg text-slate-300 dark:text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/30 active:scale-90 transition-all ${regeneratingId === word.id ? 'animate-spin text-amber-600' : ''}`} onClick={() => handleRegenerate(word.id)} disabled={regeneratingId === word.id} title="重新生成例句"><Icons.Refresh /></button>
                                         </div>

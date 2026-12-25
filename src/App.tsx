@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
-import type { Word, SavedSentence, SentenceData, ExpansionPreviewItem, SentenceAnalysis, SentenceKeyword, DetectResult, ReviewGrade } from './types';
+import type { Word, SavedSentence, SentenceData, ExpansionPreviewItem, SentenceAnalysis, SentenceInput, SentenceKeyword, DetectResult, ReviewGrade } from './types';
 
 // Components
 import { Icons } from './components/Icons';
@@ -25,6 +25,7 @@ import { speakWord } from './services/tts';
 import { generateCacheKey } from './services/audioCache';
 import { classifyInput } from './services/inputHeuristic';
 import { countEntries, findSentence, groupEntries, type SentenceLanguageFilter } from './services/entries';
+import { wordFinder } from './services/sameText';
 import { exportMarkdown } from './services/exportMarkdown';
 import { supabase } from './supabaseClient';
 import { getLegacyReviewBackup, discardLegacyReviewBackup } from './services/reviewCache';
@@ -101,7 +102,7 @@ function App() {
 
     const {
         savedSentences, pendingSentenceIds, loading: sentencesLoading, savingId,
-        saveSentence, unsaveSentence, restoreSentence, isSentenceSaved, getSavedSentenceId,
+        saveSentence, unsaveSentence, restoreSentence, findSaved,
         refreshFromServer: refreshSentencesFromServer
     } = useSentences({
         userId: user?.id,
@@ -181,6 +182,8 @@ function App() {
     useEffect(() => { setSavedOn(previous => previous === activeTab ? previous : null); }, [activeTab]);
     // 「存好了」只在刚存完时说，接着去查词、添加或答了题就不再说
     const [justSaved, setJustSaved] = useState(false);
+    // 保存要等一会儿，期间可能已经切到别处
+    const activeTabRef = useRef(activeTab); activeTabRef.current = activeTab;
     const noteSaved = useCallback((tab: typeof activeTab) => { setSavedOn(tab); setJustSaved(true); }, []);
     // 在首页每答一题都会同步：刚答完的几秒里先不出同步提示，免得页面跟着上下跳
     const [answering, setAnswering] = useState(false);
@@ -405,8 +408,9 @@ function App() {
             if (!isAdding) { setNewWord(prev => ({ ...prev, language })); setIsAdding(true); }
             return;
         }
-        // 这句话已经存过：不用再等几秒分析一遍，搜索框里的原文留着，直接列出存过的那一条
-        const known = findSentence(savedSentences, text);
+        // 这句话已经存过：不用再等几秒分析一遍，搜索框里的原文留着，直接列出存过的那一条。
+        // 只有一两个词的不拦：存过「Vorsicht!」这句话，仍然可以把 Vorsicht 当单词添加
+        const known = classifyInput(`${text}.`) === 'sentence' ? findSentence(savedSentences, text) : undefined;
         if (known) {
             if (activeTab === 'saved') setSavedLanguageFilter(previous => previous === known.language ? previous : 'all');
             else if (activeTab !== known.language) setActiveTab('all');
@@ -613,9 +617,12 @@ function App() {
         setSentenceDraft(prev => (prev ? { ...prev, translation: value } : prev));
     }, []);
 
-    // 判断某重点词是否已在生词本（大小写不敏感 + 同语言）
-    const wordStatuses = useMemo(() => new Map(words.map(w => [`${w.language}:${w.word.trim().toLowerCase()}`, pendingWordIds.has(w.id) ? 'pending' as const : 'saved' as const])), [words, pendingWordIds]);
-    const keywordStatus = useCallback((word: string, language: 'en' | 'de') => wordStatuses.get(`${language}:${word.trim().toLowerCase()}`) ?? null, [wordStatuses]);
+    // 判断某重点词是否已在生词本。重点词写作 das Haus，查词时存的是 Haus，也算有了
+    const findWord = useMemo(() => wordFinder(words), [words]);
+    const keywordStatus = useCallback((word: string, language: 'en' | 'de') => {
+        const known = findWord(word, language);
+        return known ? pendingWordIds.has(known.id) ? 'pending' : 'saved' : null;
+    }, [findWord, pendingWordIds]);
     const draftKeywordStatus = useCallback((word: string) => sentenceDraft && keywordStatus(word, sentenceDraft.language), [sentenceDraft, keywordStatus]);
 
     // 把重点词加入生词本，用这句话作例句。正在添加的句子和存过的句子都从这里加
@@ -675,6 +682,8 @@ function App() {
 
     // 存好以后留在原来的标签，接着查下一个；这里看不到刚存的内容时才换到「全部」
     const finishAdding = useCallback((kind: 'word' | 'sentence', language: 'en' | 'de') => {
+        // 没等存好就去了别的标签，或者已经开始复习：不把人拉回来
+        if (activeTabRef.current !== activeTab) { resetAddForm(); return; }
         const hidden = activeTab === 'saved' ? kind === 'word' : (activeTab === 'en' || activeTab === 'de') && activeTab !== language;
         const tab = hidden ? 'all' : activeTab;
         if (kind === 'sentence') setSavedLanguageFilter(previous => previous === language ? previous : 'all');
@@ -746,6 +755,15 @@ function App() {
             });
         }
     }, [unsaveSentence, markDeleted, restoreSentence]);
+
+    // 例句和组合造句旁的星标。自己存的句子也会让星标亮着，但不能从这里删：重点词、语法点和复习进度会一起没了
+    const toggleStar = useCallback((input: SentenceInput) => {
+        const saved = findSaved(input.sentence, input.language);
+        if (!saved) void saveSentence(input);
+        else if (saved.source_type === 'input') showToast('info', '这是你自己存的句子，要删除请到「句子」里');
+        else void handleDeleteSentence(saved.id);
+    }, [findSaved, saveSentence, handleDeleteSentence, showToast]);
+    const sentenceStarred = sentenceData !== null && (activeTab === 'en' || activeTab === 'de') && findSaved(sentenceData.sentence, activeTab) !== null;
 
     const editWord = useCallback((word: Word) => setEditing({ kind: 'word', word }), []);
     const editSentence = useCallback((sentence: SavedSentence) => setEditing({ kind: 'sentence', sentence }), []);
@@ -1239,27 +1257,21 @@ function App() {
                                             <Icons.Speaker playing={speakingId === 'sentence'} cached={cachedKeys.has(generateCacheKey(activeTab, sentenceData.sentence))} /> 朗读
                                         </button>
                                         <button
-                                            className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg active:scale-95 transition-all text-sm font-medium ${isSentenceSaved(sentenceData.sentence)
+                                            className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg active:scale-95 transition-all text-sm font-medium ${sentenceStarred
                                                 ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
                                                 : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600'
                                                 }`}
-                                            onClick={() => {
-                                                if (isSentenceSaved(sentenceData.sentence)) {
-                                                    handleDeleteSentence(getSavedSentenceId(sentenceData.sentence)!);
-                                                } else {
-                                                    saveSentence({
-                                                        sentence: sentenceData.sentence,
-                                                        sentenceCn: sentenceData.sentenceCn,
-                                                        language: activeTab as 'en' | 'de',
-                                                        scene: sentenceData.scene,
-                                                        sourceType: 'combined',
-                                                        sourceWords: sentenceData.words.map(w => w.word)
-                                                    });
-                                                }
-                                            }}
+                                            onClick={() => toggleStar({
+                                                sentence: sentenceData.sentence,
+                                                sentenceCn: sentenceData.sentenceCn,
+                                                language: activeTab as 'en' | 'de',
+                                                scene: sentenceData.scene,
+                                                sourceType: 'combined',
+                                                sourceWords: sentenceData.words.map(w => w.word)
+                                            })}
                                             disabled={savingId === sentenceData.sentence}
                                         >
-                                            <Icons.Star filled={isSentenceSaved(sentenceData.sentence)} /> {isSentenceSaved(sentenceData.sentence) ? '已收藏' : '收藏'}
+                                            <Icons.Star filled={sentenceStarred} /> {sentenceStarred ? '已收藏' : '收藏'}
                                         </button>
                                         <button
                                             className="flex-1 flex items-center justify-center gap-2 px-3 py-2 bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 rounded-lg hover:bg-amber-200 dark:hover:bg-amber-900/50 active:scale-95 transition-all text-sm font-medium"
@@ -1589,10 +1601,9 @@ function App() {
                     getCategoryLabel={getCategoryLabel}
                     handleRegenerate={handleRegenerate}
                     regeneratingId={regeneratingId}
-                    saveSentence={saveSentence}
                     deleteSentence={handleDeleteSentence}
-                    isSentenceSaved={isSentenceSaved}
-                    getSavedSentenceId={getSavedSentenceId}
+                    findSaved={findSaved}
+                    toggleStar={toggleStar}
                     savingId={savingId}
                     isConcealed={isConcealed}
                     keywordStatus={keywordStatus}
@@ -1608,7 +1619,7 @@ function App() {
             {!inReview && <div className="mt-8 text-center text-xs text-slate-400 flex items-center justify-center gap-1 pb-8">
                 {isOnline ? (
                     <>
-                        <Icons.Cloud /> {pendingCount > 0 ? '有待同步内容' : '云端生词本'} · 点单词或句子听发音
+                        <Icons.Cloud /> {pendingCount > 0 ? '有待同步内容' : '云端生词本'} · 点小喇叭听发音
                     </>
                 ) : (
                     <>

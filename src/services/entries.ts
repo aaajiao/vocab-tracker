@@ -1,6 +1,7 @@
 // 生词本里存着单词和句子两种内容。列表、搜索和计数都在这里一起算，不管存的是哪一种，在同一个地方都找得到。
 import type { SavedSentence, Word } from '../types';
 import { dayFormatter } from './dailyPlan';
+import { sentenceIdentity } from './sameText';
 
 export type SentenceLanguageFilter = 'all' | 'en' | 'de';
 /** 全部、英语、德语里单词和句子排在一起；saved 是只看句子的那一页。 */
@@ -19,16 +20,6 @@ export interface EntryFilter {
     today: string;
 }
 
-const EDGES = /^[\s"'„“”‚«»‹›]+|[\s"'“”‘«»‹›.!…。！]+$/gu;
-/**
- * 用来判断是不是同一句话。多个空格、两端的引号、句末有没有句号或感叹号、句首大小写都不算区别。
- * 问号留着，问句和陈述句意思不同；句中的大小写也留着，德语的 Sie 和 sie 不是一个词。
- */
-export function sentenceIdentity(text: string): string {
-    const tidy = text.normalize('NFC').replace(/[’‘´`]/g, "'").replace(/\s+/g, ' ').trim();
-    const bare = tidy.replace(EDGES, '') || tidy;
-    return bare.charAt(0).toLowerCase() + bare.slice(1);
-}
 /** 已经存过的同一句。不知道语言时不传。 */
 export function findSentence(sentences: SavedSentence[], text: string, language?: 'en' | 'de'): SavedSentence | undefined {
     const identity = sentenceIdentity(text);
@@ -36,12 +27,22 @@ export function findSentence(sentences: SavedSentence[], text: string, language?
 }
 
 const plain = (text: string) => text.toLowerCase().trim();
-/** 搜句子时不计较标点和大小写：整句贴进来，差一个句号也要能搜到。中文连空格也不计较。 */
-const loose = (text: string) => text.normalize('NFC').toLowerCase().replace(/['’‘´`]/g, '').replace(/[\p{P}\s]+/gu, ' ').trim();
+const LETTER = /\p{L}/u;
+/** 词中间的撇号，像 I'm、geht's。两端的是引号。 */
+const innerApostrophe = (text: string, at: number) => LETTER.test(text.charAt(at - 1)) && LETTER.test(text.charAt(at + 1));
+/**
+ * 搜句子时不计较标点和大小写：整句贴进来，差一个句号也要能搜到。C# 这类符号留着。
+ * 撇号平时也不计较，搜 its 找得到 it's；搜的内容里写了撇号就照着找，不然 I'm 会变成 im，搜出一堆德语句子。
+ */
+const loose = (text: string, apostrophes: boolean) => text.normalize('NFC').toLowerCase()
+    .replace(/['’‘´`]/g, (_mark, at: number, all: string) => apostrophes && innerApostrophe(all, at) ? "'" : '')
+    .replace(/[^\p{L}\p{M}\p{N}\p{S}'#@&%*/_]+/gu, ' ').trim();
 const matchesWord = (word: Word, query: string) => plain(word.word).includes(query) || plain(word.meaning).includes(query);
 function sentenceMatcher(query: string): (sentence: SavedSentence) => boolean {
+    // 中文连空格也不计较
     const chinese = /\p{Script=Han}/u.test(query);
-    const fold = (text: string) => chinese ? loose(text).replace(/ /g, '') : loose(text);
+    const apostrophes = Array.from(query.matchAll(/['’‘´`]/g)).some(({ index }) => innerApostrophe(query, index));
+    const fold = (text: string) => chinese ? loose(text, apostrophes).replace(/ /g, '') : loose(text, apostrophes);
     const wanted = fold(query);
     return ({ sentence, sentence_cn, keywords, source_words }) => {
         const texts = [sentence, sentence_cn, ...(source_words || []), ...(keywords || []).flatMap(({ word, meaning }) => [word, meaning])];

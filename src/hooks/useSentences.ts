@@ -4,9 +4,11 @@ import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
 import { addPendingSentence, markSentenceDeleted, sentenceBody, withSentenceDefaults } from '../services/sentencesCache';
 import { cancelUnsentMaterial, enqueueMaterial, getMaterialOperations, isHeld, materialConfirmed, materialOperation, confirmedRecordId, readMaterials, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, sentenceFromApi } from '../services/materialQueue';
-import { findSentence, sentenceIdentity } from '../services/entries';
+import { findSentence } from '../services/entries';
+import { sentenceIdentity } from '../services/sameText';
 import { useMaterialCollection } from './useMaterialCollection';
 import { UNDO_HOLD } from '../constants';
+const OTHER_VERSION = '这句话已有不同的待同步版本，请先处理或丢弃该版本；当前草稿已保留。';
 const NOT_RESTORED = '生词本里已经有这句话了，删掉的那一条没有恢复。';
 interface Props { userId: string | undefined; isOnline?: boolean; showToast?: (type: 'success' | 'error' | 'info', message: string) => void; onPendingChange?: () => void }
 export function useSentences({ userId, isOnline = true, showToast, onPendingChange }: Props) {
@@ -45,8 +47,12 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
             intents.current.set(fingerprint, sentence);
             const requested = withSentenceDefaults({ ...sentence, sentence: input.sentence, sentence_cn: input.sentenceCn, language: input.language,
                 scene: input.scene, source_type: input.sourceType, source_words: input.sourceWords, keywords: input.keywords, grammar: input.grammar });
-            if (queued && JSON.stringify(sentenceBody(requested)) !== JSON.stringify(queued.body)) { if (isCurrent()) showToast?.('error', '这句话已有不同的待同步版本，请先处理或丢弃该版本；当前草稿已保留。'); return false; }
-            if (!queued && !restored && findSentence(await readMaterials<SavedSentence>(userId, 'sentence'), input.sentence, input.language)) {
+            if (queued && JSON.stringify(sentenceBody(requested)) !== JSON.stringify(queued.body)) { if (isCurrent()) showToast?.('error', OTHER_VERSION); return false; }
+            const same = queued || restored ? undefined : findSentence(await readMaterials<SavedSentence>(userId, 'sentence'), input.sentence, input.language);
+            if (same) {
+                // 那一份还没确认存好，内容又不一样：不能当作存过了，改好的草稿会跟着表单一起关掉
+                const unsent = operations.some(op => op.action === 'add' && op.record_id === same.id);
+                if (unsent && (same.sentence !== input.sentence || same.sentence_cn !== input.sentenceCn)) { if (isCurrent()) showToast?.('error', OTHER_VERSION); return false; }
                 if (isCurrent()) showToast?.('info', '这句话已经存过了'); return isCurrent();
             }
             if (!isCurrent()) return false;
@@ -102,10 +108,16 @@ export function useSentences({ userId, isOnline = true, showToast, onPendingChan
                 sourceType: sentence.source_type, sourceWords: sentence.source_words, keywords: sentence.keywords, grammar: sentence.grammar }, '已恢复，复习进度重新开始', sentence);
         } catch { if (isCurrent()) showToast?.('error', '恢复未完成，请重试。'); return false; }
     }, [userId, isCurrent, loadLocal, onPendingChange, save, showToast]);
-    // 与保存时的查重一致：只差句号的一句已经存过，例句旁的星标也要是亮的
-    const savedIds = useMemo(() => new Map(savedSentences.map(item => [sentenceIdentity(item.sentence), item.id])), [savedSentences]);
-    const isSentenceSaved = useCallback((sentence: string) => savedIds.has(sentenceIdentity(sentence)), [savedIds]);
-    const getSavedSentenceId = useCallback((sentence: string) => (savedSentences.find(item => item.sentence === sentence)?.id ?? savedIds.get(sentenceIdentity(sentence))) || null, [savedSentences, savedIds]);
-    return { savedSentences, pendingSentenceIds, loading, savingId: saving.owner === userId ? saving.id : null, saveSentence, unsaveSentence, restoreSentence, isSentenceSaved, getSavedSentenceId, refreshFromServer };
+    // 与保存时的查重一致：只差句号的一句已经存过，例句旁的星标也要是亮的。同一句既收藏过又自己存过的，先给出收藏的那一条
+    const saved = useMemo(() => {
+        const copies = new Map<string, SavedSentence>();
+        for (const item of savedSentences) {
+            const key = `${item.language}:${sentenceIdentity(item.sentence)}`;
+            if ((copies.get(key)?.source_type ?? 'input') === 'input') copies.set(key, item);
+        }
+        return copies;
+    }, [savedSentences]);
+    const findSaved = useCallback((sentence: string, language: 'en' | 'de') => saved.get(`${language}:${sentenceIdentity(sentence)}`) ?? null, [saved]);
+    return { savedSentences, pendingSentenceIds, loading, savingId: saving.owner === userId ? saving.id : null, saveSentence, unsaveSentence, restoreSentence, findSaved, refreshFromServer };
 }
 export default useSentences;

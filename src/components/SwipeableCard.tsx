@@ -16,7 +16,8 @@ function SwipeableCard({ children, onDelete, onEdit, noun = '单词', deleteLabe
     const currentY = useRef(0);
 
     const handleTouchStart = (e: React.TouchEvent) => {
-        if ((e.target as HTMLElement).closest('button, input, textarea, select, a')) { touchActive.current = false; return; }
+        // 按钮上不开始滑动，免得误删；占地方的那些（重点词、语法点）标了 data-swipe，从上面也能滑
+        if ((e.target as HTMLElement).closest('button:not([data-swipe]), input, textarea, select, a')) { touchActive.current = false; return; }
         touchActive.current = true;
         startX.current = e.touches[0].clientX;
         startY.current = e.touches[0].clientY;

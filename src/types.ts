@@ -144,11 +144,11 @@ export interface VirtualEntryListProps {
     getCategoryLabel: (cat: string) => string;
     handleRegenerate: (wordId: string) => void;
     regeneratingId: string | null;
-    saveSentence: (sentenceObj: SentenceInput, successMessage?: string) => Promise<boolean>;
     // 句子卡片上的删除和例句旁的取消收藏走同一个带撤销的流程（markDeleted → undo toast）
     deleteSentence: (id: string) => void;
-    isSentenceSaved: (sentence: string) => boolean;
-    getSavedSentenceId: (sentence: string) => string | null;
+    /** 例句旁的星标：这句话存过的那一条，以及点星标。 */
+    findSaved: (sentence: string, language: 'en' | 'de') => SavedSentence | null;
+    toggleStar: (sentence: SentenceInput) => void;
     savingId: string | null;
     /** 正在上面问的那道题会从这一条里看到答案，答完再显示。 */
     isConcealed: (entry: Word | SavedSentence) => boolean;

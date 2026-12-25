@@ -1,7 +1,7 @@
 import type { GrammarPoint, SavedSentence, SentenceKeyword, Word } from '../types';
 import { deleteCachedAudio, generateCacheKey } from './audioCache';
 import { findTargets } from './cloze';
-import { sentenceIdentity } from './entries';
+import { sentenceIdentity } from './sameText';
 import { applyChanges, discardMaterialOperation, enqueueMaterial, getMaterialOperations, materialOperation, readMaterials, releaseMaterial } from './materialStore';
 import { notifyMaterialsChanged, syncMaterialOperations } from './materialQueue';
 
