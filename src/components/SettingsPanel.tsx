@@ -14,7 +14,7 @@ import CodexConnectionPanel from './CodexConnectionPanel';
 type RecoveryOperation = { id: string; kind: 'word' | 'sentence'; action: 'add' | 'delete' | 'update'; status: 'pending' | 'failed'; error?: string; created_at: string };
 const actionClass = 'px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50';
 
-function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
+function SettingsPanel({ homeQuestion = true, onHomeQuestionChange, apiKey, setApiKey, userEmail, userId, revision, onSyncRequested, onAudioCacheCleared }: SettingsPanelProps) {
     const [audioStats, setAudioStats] = useState<{ count: number; totalSize: number } | null>(null);
     const [wordStats, setWordStats] = useState<{ count: number; pendingCount: number } | null>(null);
     const [sentenceStats, setSentenceStats] = useState<{ count: number; pendingCount: number } | null>(null);
@@ -93,6 +93,17 @@ function SettingsPanel({ apiKey, setApiKey, userEmail, userId, revision, onSyncR
 
     return <div className="space-y-5">
         <CodexConnectionPanel userId={userId} />
+        <section className="pt-4 border-t border-slate-200 dark:border-slate-700">
+            <button type="button" role="switch" aria-checked={homeQuestion} className="w-full flex items-center justify-between gap-4 text-left rounded-lg" onClick={() => onHomeQuestionChange?.(!homeQuestion)}>
+                <span>
+                    <span className="block text-sm font-semibold text-slate-800 dark:text-slate-100">首页出一道复习题</span>
+                    <span className="block mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">打开首页和存完词句时出现。关掉后只在复习页练，只影响这台设备。</span>
+                </span>
+                <span aria-hidden="true" className={`shrink-0 w-11 h-6 p-0.5 rounded-full transition-colors ${homeQuestion ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-600'}`}>
+                    <span className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${homeQuestion ? 'translate-x-5' : ''}`} />
+                </span>
+            </button>
+        </section>
         <section className="pt-4 border-t border-slate-200 dark:border-slate-700 space-y-2">
             <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">网页 AI</h3>
             <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">用于自动翻译、例句与词汇拓展。手动添加和 Codex 练习无需在这里配置。</p>

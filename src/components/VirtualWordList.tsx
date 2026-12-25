@@ -1,6 +1,7 @@
 import { useRef, memo, useState, useMemo, useCallback, useLayoutEffect } from 'react';
 import type { VirtualWordListProps, Word } from '../types';
 import SwipeableCard from './SwipeableCard';
+import ConcealedRow from './ConcealedRow';
 import { Icons } from './Icons';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { generateCacheKey } from '../services/audioCache';
@@ -25,7 +26,7 @@ function VirtualWordList({
     groupedByDate, formatDate, deleteWord, editWord, speakWord, setSpeakingId,
     speakingId, apiKey, setCachedKeys, cachedKeys, getCategoryClass,
     getCategoryLabel, handleRegenerate, regeneratingId,
-    saveSentence, deleteSentence, isSentenceSaved, getSavedSentenceId, savingId
+    saveSentence, deleteSentence, isSentenceSaved, getSavedSentenceId, savingId, isConcealed
 }: VirtualWordListProps) {
     const listRef = useRef<HTMLDivElement>(null);
     const [scrollMargin, setScrollMargin] = useState(0);
@@ -155,7 +156,7 @@ function VirtualWordList({
                                 paddingBottom: '16px',
                             }}
                         >
-                            <SwipeableCard
+                            {isConcealed(word) ? <ConcealedRow /> : <SwipeableCard
                                 onDelete={() => deleteWord(word.id)}
                                 onEdit={() => editWord(word)}
                                 className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-4 hover:border-blue-300 dark:hover:border-blue-700 transition-all group shadow-sm"
@@ -227,7 +228,7 @@ function VirtualWordList({
                                         </div>
                                     </div>
                                 )}
-                            </SwipeableCard>
+                            </SwipeableCard>}
                         </div>
                     );
                 })}

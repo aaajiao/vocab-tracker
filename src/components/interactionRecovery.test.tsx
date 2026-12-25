@@ -128,6 +128,16 @@ describe('设置里的清理操作', () => {
         await refuse(); await act(async () => button('重试失败项目').click());
         await vi.waitFor(() => expect(host.textContent).not.toContain('没能从云端重新读取完整'));
     });
+    it('首页的复习题可以在设置里关掉', async () => {
+        const change = vi.fn();
+        const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+        await act(async () => root.render(<SettingsPanel userId="user-b" apiKey="" setApiKey={() => {}} onHomeQuestionChange={change} />));
+        expect(toggle().getAttribute('aria-checked')).toBe('true');
+        await act(async () => toggle().click());
+        expect(change).toHaveBeenCalledWith(false);
+        await act(async () => root.render(<SettingsPanel userId="user-b" apiKey="" setApiKey={() => {}} homeQuestion={false} onHomeQuestionChange={change} />));
+        expect(toggle().getAttribute('aria-checked')).toBe('false');
+    });
     it('待同步的数量包含还没发出的复习作答', async () => {
         await enqueueReviewEvent('user-b', { id: crypto.randomUUID(), word_id: 'word-a', grade: 'known', source: 'web', practiced_at: '2026-09-23T10:00:00.000Z', timezone: 'UTC' });
         await addPendingWord({ ...word, id: crypto.randomUUID() }, 'user-b');

@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
-import type { Word, SavedSentence, SentenceData, ExpansionPreviewItem, SentenceAnalysis, SentenceKeyword, DetectResult } from './types';
+import type { Word, SavedSentence, SentenceData, ExpansionPreviewItem, SentenceAnalysis, SentenceKeyword, DetectResult, ReviewGrade } from './types';
 
 // Components
 import { Icons } from './components/Icons';
@@ -13,11 +13,13 @@ import ToastContainer from './components/ToastContainer';
 import SwipeableSentenceCard from './components/SwipeableSentenceCard';
 import SentenceCard from './components/SentenceCard';
 import ReviewSession from './components/ReviewSession';
+import QuickQuestion from './components/QuickQuestion';
+import ConcealedRow from './components/ConcealedRow';
 import PracticeHistoryPanel from './components/PracticeHistoryPanel';
 import { PageSkeleton } from './components/Skeleton';
 
 // Constants
-import { DEBOUNCE_DELAY, AI_TYPING_DELAY, LOGOUT_FLUSH_MS, STORAGE_KEYS, CATEGORY_CONFIG, LANGUAGE_CONFIG, sceneFromRegister } from './constants';
+import { DEBOUNCE_DELAY, AI_TYPING_DELAY, ANSWER_SYNC_QUIET, LOGOUT_FLUSH_MS, STORAGE_KEYS, CATEGORY_CONFIG, LANGUAGE_CONFIG, sceneFromRegister } from './constants';
 
 // Services
 import { getAIContent, detectAndAnalyze, hasChinese, isChinese, regenerateExample, generateCombinedSentence, generateVocabularyExpansion, sanitizeCategory } from './services/openai';
@@ -29,7 +31,7 @@ import { supabase } from './supabaseClient';
 import { getLegacyReviewBackup, discardLegacyReviewBackup } from './services/reviewCache';
 import { sendHeldDeletes } from './services/materialQueue';
 import { applyMaterialEdits, type MaterialEdit } from './services/materialEdit';
-import type { ReviewItem } from './services/dailyPlan';
+import { givesAway, type ReviewItem } from './services/dailyPlan';
 import { discardFailedReviewEvents, getReviewEvents, retryFailedReviewEvents } from './services/reviewEventQueue';
 
 // Hooks
@@ -131,6 +133,7 @@ function App() {
         session: reviewSession,
         currentQuestion: reviewQuestion,
         startSession, startExtraSession, endSession, gradeQuestion, rejectSentence,
+        home: homeQuestion, holdHome, skipHome, quietHome,
         refreshFromServer: refreshReviewFromServer, legacyPendingCount, failedEventCount,
     } = useReview({
         userId: user?.id,
@@ -168,6 +171,32 @@ function App() {
     const [showSettings, setShowSettings] = useState(false);
     const [editing, setEditing] = useState<EditTarget | null>(null);
     const [todayFilter, setTodayFilter] = useState(false);
+    // 首页是用来查词的，不想看到题目可以在设置里一直关掉
+    const [homeQuestionOff, setHomeQuestionOff] = useState(() => localStorage.getItem(STORAGE_KEYS.HOME_QUESTION_OFF) === 'true');
+    const changeHomeQuestionOff = useCallback((off: boolean) => {
+        setHomeQuestionOff(off);
+        if (off) localStorage.setItem(STORAGE_KEYS.HOME_QUESTION_OFF, 'true'); else localStorage.removeItem(STORAGE_KEYS.HOME_QUESTION_OFF);
+    }, []);
+    const quietForToday = useCallback(() => { quietHome(); showToast('info', '今天不出题了。想一直关掉，可以到设置里'); }, [quietHome, showToast]);
+    // 在哪个标签下刚存完词句：那里也出一题，切走就收起
+    const [savedOn, setSavedOn] = useState<typeof activeTab | null>(null);
+    useEffect(() => { setSavedOn(previous => previous === activeTab ? previous : null); }, [activeTab]);
+    // 「存好了」只在刚存完时说，接着去查词、添加或答了题就不再说
+    const [justSaved, setJustSaved] = useState(false);
+    const noteSaved = useCallback((tab: typeof activeTab) => { setSavedOn(tab); setJustSaved(true); }, []);
+    // 在首页每答一题都会同步：刚答完的几秒里先不出同步提示，免得页面跟着上下跳
+    const [answering, setAnswering] = useState(false);
+    const bannerShown = useRef(false);
+    const answeringTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+    useEffect(() => () => clearTimeout(answeringTimer.current), []);
+    const gradeHomeQuestion = useCallback((questionId: string, grade: ReviewGrade) => {
+        setJustSaved(false);
+        // 提示已经在的话就让它留着，一收一放反而会跳
+        setAnswering(previous => previous || !bannerShown.current);
+        clearTimeout(answeringTimer.current);
+        answeringTimer.current = setTimeout(() => setAnswering(false), ANSWER_SYNC_QUIET);
+        return gradeQuestion(questionId, grade);
+    }, [gradeQuestion]);
 
     // 从 Codex 回到网页时，重新读取云端学习结果及新收藏的句子。
     const lastFocusRefresh = useRef(0);
@@ -652,6 +681,7 @@ function App() {
         if (ok && sequence === aiSeqRef.current) {
             resetAddForm();
             setActiveTab('saved'); // 保存成功后跳到「收藏」，直接看到刚存的句子，而非停在原词表 tab
+            noteSaved('saved');
         }
     }, [sentenceDraft, textToSave, refuseChinese, saveSentence, resetAddForm]);
 
@@ -670,7 +700,7 @@ function App() {
             date: new Date().toLocaleDateString('sv-SE')
         });
 
-        if (saved && sequence === aiSeqRef.current) resetAddForm();
+        if (saved && sequence === aiSeqRef.current) { resetAddForm(); noteSaved(activeTab); }
     };
 
     const handleDeleteWord = useCallback(async (id: string) => {
@@ -895,6 +925,7 @@ function App() {
 
         setShowExpansion(false);
         setExpansionData(null);
+        noteSaved(activeTab);
     };
 
     const toggleWordSelection = (index: number) => {
@@ -907,6 +938,12 @@ function App() {
         });
     };
 
+    // 首页上的一题。正在添加、搜索或筛选时让开；存完词句后，在当前标签下也出现
+    const showQuickQuestion = !homeQuestionOff && (activeTab === 'all' || (savedOn === activeTab && activeTab !== 'review')) && !isAdding && !searchQuery.trim() && !todayFilter;
+    useEffect(() => { if (!showQuickQuestion) setJustSaved(false); }, [showQuickQuestion]);
+    const askedItem = showQuickQuestion && homeQuestion && !homeQuestion.revealed ? homeQuestion.question.item : null;
+    const isConcealed = useCallback((entry: Word | SavedSentence) => askedItem !== null && givesAway(askedItem, entry), [askedItem]);
+
     // Show auth form if not logged in
     if (!user && !loading) {
         return <AuthForm onAuth={() => { }} />;
@@ -917,7 +954,8 @@ function App() {
     // 复习进行中只留题目，按钮才能始终在屏幕底部；每答一题都会同步，联网时的同步提示也先收起。
     // 电脑上顶部多留一些：桌面版窗口的关闭按钮浮在左上角，离「退出」太近。
     const inReview = activeTab === 'review' && reviewSession !== null;
-    const showSyncBanner = isOnline && !(inReview && failedCount === 0);
+    const showSyncBanner = isOnline && !((inReview || answering) && failedCount === 0);
+    bannerShown.current = showSyncBanner && pendingCount > 0;
     const showBanner = !isOnline || (showSyncBanner && (networkSyncing || pendingCount > 0));
 
     return (
@@ -1054,39 +1092,39 @@ function App() {
 
             {editing && user && <EditDialog target={editing} words={words} sentences={savedSentences} apiKey={apiKey} isOnline={isOnline} onSave={saveEdits} onClose={() => setEditing(null)} />}
             {showSettings && user && <SettingsDialog onClose={() => setShowSettings(false)}>
-                <SettingsPanel key={user.id} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} revision={`${pendingCount}/${failedCount}/${words.length}/${savedSentences.length}`} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); const [wordsLoaded, sentencesLoaded] = await Promise.all([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); return wordsLoaded === true && sentencesLoaded === true; }} />
+                <SettingsPanel key={user.id} homeQuestion={!homeQuestionOff} onHomeQuestionChange={on => changeHomeQuestionOff(!on)} onAudioCacheCleared={() => setCachedKeys(new Set())} apiKey={apiKey} setApiKey={setApiKey} userEmail={user.email} userId={user.id} revision={`${pendingCount}/${failedCount}/${words.length}/${savedSentences.length}`} onSyncRequested={async () => { await refreshPendingCount(); await syncNow(); const [wordsLoaded, sentencesLoaded] = await Promise.all([refreshFromServer(), refreshSentencesFromServer(), refreshReviewFromServer()]); return wordsLoaded === true && sentencesLoaded === true; }} />
             </SettingsDialog>}
 
             {!inReview && <>
-            {/* Stats：复习页不显示，手机上不用滚动就能看到开始按钮 */}
-            {activeTab !== 'review' && <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+            {/* Stats：复习页不显示，手机上不用滚动就能看到开始按钮；别处排成一行，首页的一题才露得出来 */}
+            {activeTab !== 'review' && <div className="grid grid-cols-[repeat(auto-fit,minmax(4rem,1fr))] gap-2 sm:gap-3 mb-6">
                 <button
-                    className={`bg-white dark:bg-slate-800 border rounded-xl p-3 shadow-sm text-left transition-all hover:border-slate-400 dark:hover:border-slate-500 active:scale-95 ${activeTab === 'all' ? 'border-slate-400 dark:border-slate-500 ring-1 ring-slate-400/20' : 'border-slate-200 dark:border-slate-700'}`}
+                    className={`bg-white dark:bg-slate-800 border rounded-xl px-2 py-2.5 sm:p-3 shadow-sm text-left transition-all hover:border-slate-400 dark:hover:border-slate-500 active:scale-95 ${activeTab === 'all' ? 'border-slate-400 dark:border-slate-500 ring-1 ring-slate-400/20' : 'border-slate-200 dark:border-slate-700'}`}
                     onClick={() => { setActiveTab('all'); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
                 >
-                    <div className="text-2xl font-bold text-slate-800 dark:text-slate-100">{allStats.total}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">总计</div>
+                    <div className="text-xl sm:text-2xl font-bold text-slate-800 dark:text-slate-100">{allStats.total}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 whitespace-nowrap">总计</div>
                 </button>
                 <button
-                    className={`bg-white dark:bg-slate-800 border rounded-xl p-3 shadow-sm text-left transition-all hover:border-blue-400 dark:hover:border-blue-500 active:scale-95 ${activeTab === 'en' ? 'border-blue-400 dark:border-blue-500 ring-1 ring-blue-400/20' : 'border-slate-200 dark:border-slate-700'}`}
+                    className={`bg-white dark:bg-slate-800 border rounded-xl px-2 py-2.5 sm:p-3 shadow-sm text-left transition-all hover:border-blue-400 dark:hover:border-blue-500 active:scale-95 ${activeTab === 'en' ? 'border-blue-400 dark:border-blue-500 ring-1 ring-blue-400/20' : 'border-slate-200 dark:border-slate-700'}`}
                     onClick={() => { setActiveTab('en'); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
                 >
-                    <div className="text-2xl font-bold text-blue-600">{allStats.en}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">英语</div>
+                    <div className="text-xl sm:text-2xl font-bold text-blue-600">{allStats.en}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 whitespace-nowrap">英语</div>
                 </button>
                 <button
-                    className={`bg-white dark:bg-slate-800 border rounded-xl p-3 shadow-sm text-left transition-all hover:border-green-400 dark:hover:border-green-500 active:scale-95 ${activeTab === 'de' ? 'border-green-400 dark:border-green-500 ring-1 ring-green-400/20' : 'border-slate-200 dark:border-slate-700'}`}
+                    className={`bg-white dark:bg-slate-800 border rounded-xl px-2 py-2.5 sm:p-3 shadow-sm text-left transition-all hover:border-green-400 dark:hover:border-green-500 active:scale-95 ${activeTab === 'de' ? 'border-green-400 dark:border-green-500 ring-1 ring-green-400/20' : 'border-slate-200 dark:border-slate-700'}`}
                     onClick={() => { setActiveTab('de'); setTodayFilter(false); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
                 >
-                    <div className="text-2xl font-bold text-green-600">{allStats.de}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">德语</div>
+                    <div className="text-xl sm:text-2xl font-bold text-green-600">{allStats.de}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 whitespace-nowrap">德语</div>
                 </button>
                 <button
-                    className={`bg-white dark:bg-slate-800 border rounded-xl p-3 shadow-sm text-left transition-all hover:border-amber-400 dark:hover:border-amber-500 active:scale-95 ${todayFilter ? 'border-amber-400 dark:border-amber-500 ring-1 ring-amber-400/20' : 'border-slate-200 dark:border-slate-700'}`}
+                    className={`bg-white dark:bg-slate-800 border rounded-xl px-2 py-2.5 sm:p-3 shadow-sm text-left transition-all hover:border-amber-400 dark:hover:border-amber-500 active:scale-95 ${todayFilter ? 'border-amber-400 dark:border-amber-500 ring-1 ring-amber-400/20' : 'border-slate-200 dark:border-slate-700'}`}
                     onClick={() => { setTodayFilter(!todayFilter); setActiveTab('all'); setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null); }}
                 >
-                    <div className="text-2xl font-bold text-amber-600">{allStats.today}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">今日新增</div>
+                    <div className="text-xl sm:text-2xl font-bold text-amber-600">{allStats.today}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 whitespace-nowrap">今日新增</div>
                 </button>
             </div>}
 
@@ -1467,6 +1505,26 @@ function App() {
                 </div>
             )}
 
+            {!homeQuestionOff && activeTab !== 'review' && <QuickQuestion
+                visible={showQuickQuestion}
+                home={homeQuestion}
+                today={reviewToday}
+                justSaved={justSaved}
+                gradeQuestion={gradeHomeQuestion}
+                onProgress={holdHome}
+                onSkip={skipHome}
+                onQuiet={quietForToday}
+                onEdit={editReviewItem}
+                onReject={rejectSentence}
+                speakingId={speakingId}
+                setSpeakingId={setSpeakingId}
+                apiKey={apiKey}
+                cachedKeys={cachedKeys}
+                setCachedKeys={setCachedKeys}
+                getCategoryClass={getCategoryClass}
+                getCategoryLabel={getCategoryLabel}
+            />}
+
             </>}
 
             {/* Word List */}
@@ -1556,7 +1614,7 @@ function App() {
                                 </div>
                             ) : (
                                 <div className="space-y-0">
-                                    {filteredSavedSentences.map(s => (
+                                    {filteredSavedSentences.map(s => isConcealed(s) ? <div key={s.id} className="mb-3"><ConcealedRow /></div> : (
                                         <SwipeableSentenceCard
                                             key={s.id}
                                             sentence={s}
@@ -1606,6 +1664,7 @@ function App() {
                     isSentenceSaved={isSentenceSaved}
                     getSavedSentenceId={getSavedSentenceId}
                     savingId={savingId}
+                    isConcealed={isConcealed}
                 />
             )}
 

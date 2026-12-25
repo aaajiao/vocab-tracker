@@ -58,6 +58,8 @@ export interface DailyPlanInput {
     mode?: DailyPlan['mode'];
     /** 今天在本机练习时答过、还要再来一遍的题。第一次忘记的旧词，状态和刚学的新词一样，靠它区分。 */
     practised?: Set<string>;
+    /** 今天点过「换一题」的，按点的先后。仍算在今天这一份里，排在最后。 */
+    later?: string[];
     /** 做完之后再来一份：不扣除今天做过的数量；没有到期内容时提前拿后面的。 */
     extra?: boolean;
 }
@@ -67,6 +69,11 @@ export const sentenceKey = (id: string) => `sentence:${id}`;
 export function itemId(item: ReviewItem): string { return contentOf(item).id; }
 const contentOf = (item: ReviewItem) => item.kind === 'sentence' ? item.sentence : item.word;
 const textOf = (item: Word | SavedSentence) => ('sentence' in item ? item.sentence : item.example).trim();
+/** 列表里的这一条会露出这道题的答案：就是它，或者用的是同一句例句。 */
+export function givesAway(item: ReviewItem, other: Word | SavedSentence): boolean {
+    const text = textOf(contentOf(item));
+    return other.id === itemId(item) || (text !== '' && textOf(other) === text);
+}
 
 export function dayFormatter(timezone: string): (time: string | number | Date) => string {
     // sv-SE 的日期就是 YYYY-MM-DD；复用同一个格式化对象，几百个词逐个新建会明显变慢。
@@ -96,7 +103,7 @@ export function newSentenceKind(item: ReviewItem, state: ReviewState | undefined
     return state.reps >= SAY_AFTER ? 'say' : 'gap';
 }
 
-export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, practised, extra = false }: DailyPlanInput): DailyPlan {
+export function buildDailyPlan({ words, sentences, states, today, timezone, pendingWordIds, mode: startedMode, practised, later = [], extra = false }: DailyPlanInput): DailyPlan {
     const dayOf = dayFormatter(timezone);
     const stateById = new Map(states.map((state) => [state.wordId, state]));
     const reviewedToday = (state: ReviewState) => state.lastReviewedAt !== null && dayOf(state.lastReviewedAt) === today;
@@ -217,6 +224,19 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         wordSlots = left - sentenceSlots - freshSlots;
     }
 
+    const onlyOld = triaging && freshSlots === oldFresh.length;
+    // 换到最后的题先占好位置，不然每答一题重新排的时候会被别的挤掉。
+    const postponed: ReviewItem[] = [], due = extra ? [] : [...dueSentences, ...newSentences, ...missed, ...shaky, ...solid, ...fresh];
+    for (const key of later) {
+        if (sentenceSlots + wordSlots + freshSlots === 0) break;
+        const item = take(due.filter((candidate) => candidate.item.key === key));
+        if (!item) continue;
+        postponed.push(item);
+        if (item.kind === 'triage' ? freshSlots > 0 : sentenceSlots + wordSlots === 0) freshSlots--;
+        else if (item.kind === 'sentence' ? sentenceSlots > 0 : wordSlots === 0) sentenceSlots--;
+        else wordSlots--;
+    }
+
     // 到期的句子和没问过的句子轮流来；一天只有一句时按日期轮换。
     const sentenceTurn = triaging ? dayNumber : past.sentences;
     const nextSentence = (index: number) => (sentenceTurn + index) % 2 === 0
@@ -236,7 +256,6 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     // 新词从最近存的开始；平时每份留最后一个位置给存得最久的，免得它们一直排不上。
     const oldestFresh = fresh.slice().reverse();
     // 摸底按剩下的比例取两种语言：固定 6:4 会让德语先过完，最后几天只剩英语。
-    const onlyOld = triaging && freshSlots === oldFresh.length;
     const triagePool = onlyOld ? oldFresh : fresh;
     const germanShare = triagePool.filter(({ language }) => language === 'de').length / Math.max(1, triagePool.length);
     const triageLanguage = (index: number) => Math.round((index + 1) * germanShare) > Math.round(index * germanShare) ? 'de' : 'en';
@@ -245,20 +264,21 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         : take(past.fresh + index === DAILY_FRESH - 1 ? oldestFresh : fresh));
     // 摸底的一份凑不到平时的题数时，多练几题补足。
     if (!triaging) wordSlots += freshSlots - triage.length;
-    else wordSlots += Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh - sentenceSlots - wordSlots - triage.length);
+    else wordSlots += Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh - postponed.length - sentenceSlots - wordSlots - triage.length);
     const pickedWords = takeMany(wordSlots + sentenceSlots - pickedSentences.length,
         (index) => (index === 0 && solidSlot ? take(solid) : undefined) || nextLearning() || take(solid));
     const missing = wordSlots + sentenceSlots - pickedSentences.length - pickedWords.length;
     pickedSentences.push(...takeMany(missing, (index) => nextSentence(sentenceSlots + index)));
     // 练习内容不够时用没问过的词补足，一份的总数不变。旧词快过完时只补到平时的题数。
     const picked = pickedSentences.length + pickedWords.length;
-    const floor = Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh - picked - triage.length);
+    const floor = Math.max(0, DAILY_SIZE - past.sentences - past.words - past.fresh - postponed.length - picked - triage.length);
     triage.push(...takeMany(Math.min(wordSlots + sentenceSlots - picked, onlyOld ? floor : Infinity),
         (index) => take(fresh, triaging ? triageLanguage(freshSlots + index) : undefined)));
 
     // 句子夹在单词中间，不连着出。
     const practice = pickedWords;
     pickedSentences.forEach((item, index) => practice.splice(Math.min(practice.length, 1 + index * 3), 0, item));
+    for (const item of postponed) (item.kind === 'triage' ? triage : practice).push(item);
     if (extra && practice.length + triage.length === 0) practice.push(...takeMany(DAILY_SIZE, () => take(ahead)));
     return { mode, practice, triage, reviewedToday: reviewed, knownToday };
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SavedSentence, Word } from '../types';
 import { applyGrade, addDays, type ReviewGrade, type ReviewState } from './srs';
-import { buildDailyPlan, estimateMinutes, itemId, newSentenceKind, DAILY_SIZE, TRIAGE_BACKLOG_BEFORE, type DailyPlan, type DailyPlanInput } from './dailyPlan';
+import { buildDailyPlan, estimateMinutes, givesAway, itemId, newSentenceKind, DAILY_SIZE, TRIAGE_BACKLOG_BEFORE, type DailyPlan, type DailyPlanInput } from './dailyPlan';
 
 const TODAY = '2027-03-10';
 const ZONE = 'Europe/Berlin';
@@ -172,6 +172,23 @@ describe('平时的一份', () => {
         ...sentences.map(({ id }, i) => i < 3 ? missed(id, '2027-03-08') : state(id))];
     const words = [...learned, ...firm, ...fresh];
 
+    it('换掉的题仍算在今天这一份里，排在最后，不会被别的挤掉', () => {
+        const first = plan({ words, sentences, states });
+        for (const skipped of all(first)) {
+            // 换掉这一题，答完另外三题后再看剩下的
+            let now = states;
+            for (let answered = 1; answered <= 3; answered++) {
+                const next = all(plan({ words, sentences, states: now, later: [skipped.key] })).find(({ key }) => key !== skipped.key)!;
+                now = now.map((entry) => entry.wordId === itemId(next) ? applyGrade(entry, 'known', TODAY, at(TODAY, `1${answered}:00`)) : entry);
+                const left = plan({ words, sentences, states: now, later: [skipped.key] });
+                expect(all(left)).toHaveLength(DAILY_SIZE - answered);
+                expect((skipped.kind === 'triage' ? left.triage : left.practice).at(-1)!.key).toBe(skipped.key);
+            }
+        }
+        // 再来一份时不管上一份换掉了什么
+        expect(ids(all(plan({ words, sentences, states, later: ['word:miss-1'], extra: true })))).toEqual(ids(all(plan({ words, sentences, states, extra: true }))));
+    });
+
     it('10 题：3 个新词、2 个整句、1 个记牢的，其余给还在学的', () => {
         const result = plan({ words, sentences, states });
         expect(all(result)).toHaveLength(DAILY_SIZE);
@@ -339,4 +356,14 @@ it('时间按练习和摸底分别估算', () => {
     expect(estimateMinutes(3, 30)).toBe(6);
     expect(estimateMinutes(7, 3)).toBe(4);
     expect(estimateMinutes(1, 0)).toBe(1);
+});
+
+it('列表里会露出答案的：题目本身，和用同一句例句的', () => {
+    const asked = word('a', { example: 'Das Haus ist groß.' }), item = { key: 'word:a', kind: 'cloze' as const, word: asked };
+    expect(givesAway(item, asked)).toBe(true);
+    expect(givesAway(item, word('b', { example: ' Das Haus ist groß. ' }))).toBe(true);
+    expect(givesAway(item, sentence('s', { sentence: 'Das Haus ist groß.' }))).toBe(true);
+    expect(givesAway(item, word('c'))).toBe(false);
+    // 都没有例句不算同一句
+    expect(givesAway({ ...item, word: word('a', { example: '' }) }, word('d', { example: '' }))).toBe(false);
 });

@@ -15,6 +15,14 @@ interface ReviewCardProps {
     onEdit: (item: ReviewItem) => void;
     /** 用户说这句新句子不对。 */
     onReject: (sentenceId: string) => void;
+    /** 放在首页里：排得紧一些，按钮在卡片里面，出现时不抢焦点。 */
+    inline?: boolean;
+    /** 首页上接着问的下一题：刚点的按钮已经不在了，焦点放到新题上。 */
+    takeFocus?: boolean;
+    /** 切走再回来时答案已经翻开过，不能再当没看过。 */
+    seen?: boolean;
+    /** 开始写（false）或翻开了答案（true）。 */
+    onProgress?: (revealed: boolean) => void;
     // TTS 三件套（复用现有管线与状态感知 SpeakerIcon）
     speakingId: string | null;
     setSpeakingId: (id: string | null) => void;
@@ -44,23 +52,35 @@ const plain = (text: string) => text.toLowerCase().replace(/ä/g, 'ae').replace(
 
 // 复习卡片：先出题，点「看答案」后才出现评分按钮。答案翻开后不能再盖回去，评分时一定已经看过答案。
 function ReviewCard({
-    item, repeat, onGrade, onEdit, onReject,
+    item, repeat, onGrade, onEdit, onReject, inline = false, takeFocus = !inline, seen = false, onProgress,
     speakingId, setSpeakingId, apiKey, cachedKeys, setCachedKeys,
     getCategoryClass, getCategoryLabel,
 }: ReviewCardProps) {
-    const [revealed, setRevealed] = useState(false);
+    const [revealed, setRevealed] = useState(seen);
     const [grading, setGrading] = useState(false);
     const [typed, setTyped] = useState('');
     const [rejected, setRejected] = useState(false);
     const gradingRef = useRef(false);
+    const cardRef = useRef<HTMLDivElement>(null);
     const faceRef = useRef<HTMLDivElement>(null);
     // 换题或翻开答案后按钮就在手指下面换了内容：双击的第二下不能算作翻开或评分。
     const changedAt = useRef(Date.now());
 
     // 按钮随题目更换，焦点放到卡片上，键盘和读屏用户能接着往下读。
-    useEffect(() => { faceRef.current?.focus({ preventScroll: true }); }, [revealed]);
-    // 离开这道题就停下朗读：忘了的题马上会再问一遍，继续读等于报答案。
-    useEffect(() => () => { stopSpeaking(); setSpeakingId(null); }, [setSpeakingId]);
+    const wantsFocus = useRef(takeFocus);
+    useEffect(() => {
+        if (wantsFocus.current) {
+            faceRef.current?.focus({ preventScroll: true });
+            // 手机上卡片常有一截在屏幕外：翻开后答案不能被按钮挡住，换成短的一题后也不能停在卡片下面
+            if (inline) cardRef.current?.scrollIntoView?.({ block: 'nearest', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        }
+        wantsFocus.current = true;
+    }, [revealed, inline]);
+    // 离开这道题就停下朗读：忘了的题马上会再问一遍，继续读等于报答案。首页上在读别处的词时不打断。
+    // 用浏览器自带的声音时 speakingId 马上就空了，所以从点下喇叭记起，直到别处开始读。
+    const readingHere = useRef(!inline);
+    if (inline && speakingId) readingHere.current = speakingId.startsWith(`review-${item.key}`);
+    useEffect(() => () => { if (readingHere.current) { stopSpeaking(); setSpeakingId(null); } }, [setSpeakingId]);
 
     const word = item.kind === 'sentence' ? null : item.word;
     const sentence = item.kind === 'sentence' ? item.sentence : null;
@@ -122,7 +142,7 @@ function ReviewCard({
                         ? 'text-blue-400/80 dark:text-blue-400/60 hover:bg-slate-100 dark:hover:bg-slate-700'
                         : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700'
                     }`}
-                onClick={() => void speakWord(text, language, setSpeakingId, id, apiKey, (key) => setCachedKeys((previous) => new Set(previous).add(key)))}
+                onClick={() => { readingHere.current = true; void speakWord(text, language, setSpeakingId, id, apiKey, (key) => setCachedKeys((previous) => new Set(previous).add(key))); }}
                 aria-label={label}
                 title={label}
             >
@@ -137,7 +157,7 @@ function ReviewCard({
     const whole = kind === 'sentence' || kind === 'say';
     const draftProps = {
         value: typed,
-        onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setTyped(event.target.value),
+        onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { setTyped(event.target.value); onProgress?.(false); },
         // 输入法选词时的回车不算。Safari 先结束选词再发回车，只能从 229 看出来
         onKeyDown: (event: React.KeyboardEvent) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); reveal(); } },
         lang: language,
@@ -158,6 +178,7 @@ function ReviewCard({
         if (Date.now() - changedAt.current < GRADE_GUARD) return;
         changedAt.current = Date.now();
         setRevealed(true);
+        onProgress?.(true);
     };
     const reject = (id: string) => {
         setRejected(true);
@@ -176,11 +197,11 @@ function ReviewCard({
     const grades = repeat ? REPEAT_GRADES : kind === 'triage' ? TRIAGE_GRADES : PRACTICE_GRADES;
 
     return (
-        <div className="flex-1 flex flex-col">
+        <div ref={cardRef} className={inline ? 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-sm scroll-mt-24 scroll-mb-4' : 'flex-1 flex flex-col'}>
             <div
                 ref={faceRef}
                 tabIndex={-1}
-                className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-sm px-5 py-6 flex flex-col gap-4 min-h-[15rem] outline-none"
+                className={`flex flex-col outline-none ${inline ? 'px-4 pt-4 gap-3' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-sm px-5 py-6 gap-4 min-h-[15rem]'}`}
             >
                 <div className="flex items-center gap-2 flex-wrap text-sm text-slate-500 dark:text-slate-400">
                     <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${langPill}`}>{LANGUAGE_CONFIG[language].label}</span>
@@ -200,10 +221,10 @@ function ReviewCard({
                 </div>
 
                 {!revealed && (kind === 'triage' || kind === 'recall') && word && (
-                    <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center">
-                        <div lang={language} className="max-w-full text-3xl font-bold text-slate-800 dark:text-slate-100 hyphens-auto wrap-anywhere">{word.word}</div>
+                    <div className={`flex-1 flex items-center justify-center text-center ${inline ? 'flex-wrap gap-x-2 gap-y-1' : 'flex-col gap-3'}`}>
+                        <div lang={language} className={`max-w-full font-bold text-slate-800 dark:text-slate-100 hyphens-auto wrap-anywhere ${inline ? 'text-2xl' : 'text-3xl'}`}>{word.word}</div>
                         {speaker(word.word, '朗读单词')}
-                        <div className="text-xs text-slate-400 dark:text-slate-500">先想出意思，再看答案</div>
+                        <div className={`text-xs text-slate-400 dark:text-slate-500 ${inline ? 'w-full' : ''}`}>先想出意思，再看答案</div>
                     </div>
                 )}
                 {/* 填空和整句的题面不放发音键，读出来就是答案 */}
@@ -305,11 +326,11 @@ function ReviewCard({
             </div>
 
             {/* 按钮固定在屏幕底部，长答案也不用滚动找 */}
-            <div className="mt-auto sticky bottom-0 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-slate-50 dark:bg-slate-950">
+            <div className={`sticky bottom-0 ${inline ? 'p-4 rounded-b-2xl bg-white dark:bg-slate-800' : 'mt-auto pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-slate-50 dark:bg-slate-950'}`}>
                 {!revealed ? (
                     <button
                         type="button"
-                        className="w-full py-4 rounded-xl bg-slate-800 text-white hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 font-medium active:scale-[0.98] transition-all"
+                        className={`w-full rounded-xl bg-slate-800 text-white hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 font-medium active:scale-[0.98] transition-all ${inline ? 'py-3' : 'py-4'}`}
                         onClick={reveal}
                     >
                         看答案

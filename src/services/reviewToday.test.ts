@@ -9,10 +9,10 @@ describe('今天这一份的本机进度', () => {
         vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
     });
     afterEach(() => vi.unstubAllGlobals());
-    const empty = { userId: 'user-a', day: '2027-03-10', done: false, repeats: [] };
+    const empty = { userId: 'user-a', day: '2027-03-10', done: false, repeats: [], later: [], quiet: false };
 
     it('只在同一账号的同一天有效', () => {
-        const record = { userId: 'user-a', day: '2027-03-10', done: true, mode: 'triage' as const, repeats: [{ key: 'word:a', kind: 'recall' as const, attempt: 3 }] };
+        const record = { userId: 'user-a', day: '2027-03-10', done: true, mode: 'triage' as const, repeats: [{ key: 'word:a', kind: 'recall' as const, attempt: 3 }], later: ['word:b', 'sentence:c'], quiet: true };
         saveTodayRecord(record);
         expect(loadTodayRecord('user-a', '2027-03-10')).toEqual(record);
         expect(loadTodayRecord('user-a', '2027-03-11')).toEqual({ ...empty, day: '2027-03-11' });
@@ -28,7 +28,7 @@ describe('今天这一份的本机进度', () => {
     it('内容损坏或存储不可用时从头开始，不报错', () => {
         storage.set(STORAGE_KEYS.REVIEW_TODAY, '{');
         expect(loadTodayRecord('user-a', '2027-03-10')).toEqual(empty);
-        storage.set(STORAGE_KEYS.REVIEW_TODAY, JSON.stringify({ ...empty, mode: 'other', repeats: [null, { key: 1 }, { key: 'word:a', kind: 'triage', attempt: 2 }, { key: 'word:c', kind: 'cloze' }, { key: 'word:b', kind: 'cloze', attempt: 2 }] }));
+        storage.set(STORAGE_KEYS.REVIEW_TODAY, JSON.stringify({ ...empty, mode: 'other', later: 'word:a', quiet: 1, repeats: [null, { key: 1 }, { key: 'word:a', kind: 'triage', attempt: 2 }, { key: 'word:c', kind: 'cloze' }, { key: 'word:b', kind: 'cloze', attempt: 2 }] }));
         expect(loadTodayRecord('user-a', '2027-03-10')).toEqual({ ...empty, repeats: [{ key: 'word:b', kind: 'cloze', attempt: 2 }] });
         vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
         expect(loadTodayRecord('user-a', '2027-03-10')).toEqual(empty);
