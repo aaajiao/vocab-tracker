@@ -149,14 +149,16 @@ export async function speakWord(
         });
     };
 
-    // 生成不了时：单词先用换模型以前的旧录音，没有再用浏览器朗读。旧录音不进内存缓存，下次仍会重新生成。
+    // 生成不了时：单词先用换模型以前的旧录音，没有再用浏览器朗读。旧录音不存进内存，下次点仍会重新生成。
     const fallBack = async () => {
         const old = kind === 'word' ? await getCachedAudio(oldWordKey(language, text)) : null;
         if (!isCurrent()) return;
         if (old) {
             const url = URL.createObjectURL(old);
             const result = await playAudio(url);
-            URL.revokeObjectURL(url);
+            // 浏览器只许在点按的当下播放（iPhone）：留在内存里，再点一次就能播；重新打开后仍会重新生成
+            if (result === 'blocked') sessionCache.set(cacheKey, url);
+            else URL.revokeObjectURL(url);
             if (result === 'ended' || result === 'interrupted' || !isCurrent()) return;
         }
         useBrowserTTS();

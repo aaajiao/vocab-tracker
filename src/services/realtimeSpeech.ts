@@ -29,7 +29,7 @@ export interface Speech {
 export function saidAsWritten(text: string, said: string): boolean {
     if (!said.trim()) return true;
     const letters = (value: string) => value.normalize('NFC').toLowerCase().replace(/ß/g, 'ss').replace(/[^\p{L}\p{N}]/gu, '');
-    return letters(said) === letters(text) && (text.includes('-') || !/\p{L}-\p{L}/u.test(said));
+    return letters(said) === letters(text) && (/\p{Pd}/u.test(text) || !/\p{L}\p{Pd}\p{L}/u.test(said));
 }
 
 function asObject(value: unknown): Record<string, unknown> | undefined {

@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WordGrid from './WordGrid';
 import type { ReviewQuestion } from '../hooks/useReview';
+import { speakWord } from '../services/tts';
 import type { Word } from '../types';
 
 vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
@@ -33,6 +34,7 @@ describe('一屏旧词', () => {
         await click('选好了，1 个不认识');
         expect(progress).toHaveBeenLastCalledWith(true);
         for (const meaning of ['房子', '树', '小声的']) expect(host.textContent).toContain(meaning);
+        await click('朗读 Baum'); expect(vi.mocked(speakWord).mock.calls[0].slice(0, 3)).toEqual(['Baum', 'de', 'word']);
         await wait(); await click('leise'); await click('Baum'); await click('Baum');
         await click('记下，2 个要再学');
         expect(grade).toHaveBeenCalledExactlyOnceWith([{ questionId: 'word:a#1', grade: 'known' }, { questionId: 'word:b#1', grade: 'forgot' }, { questionId: 'word:c#1', grade: 'forgot' }]);

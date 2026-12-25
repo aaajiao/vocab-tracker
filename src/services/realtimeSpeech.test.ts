@@ -296,7 +296,7 @@ describe('Realtime speech generation', () => {
 describe('报告念的和原文是否一样', () => {
     it.each([
         ['Schüssel', 'schüssel.'], ['blaumachen', 'blau machen'], ['EU integration', 'E U integration'], ['Straße', 'Strasse'],
-        ['non-exclusive', 'Non-exclusive'], ['T-shirt', 'T shirt'], ['wie wär’s mit 10 Minuten', "Wie wär's mit 10 Minuten?"], ['über', 'u\u0308ber'], ['laufen', ' ']
+        ['non-exclusive', 'Non-exclusive'], ['T-shirt', 'T shirt'], ['E\u2011Mail', 'E-Mail'], ['Nord–Süd', 'Nord-Süd'], ['wie wär’s mit 10 Minuten', "Wie wär's mit 10 Minuten?"], ['über', 'u\u0308ber'], ['laufen', ' ']
     ])('%s 和 %s 算一样', (text, said) => expect(saidAsWritten(text, said)).toBe(true));
     it.each([
         ['Schüssel', 'Schlüssel'], ['schon', 'schön'], ['wie oft soll ich das nehmen?', 'Wie oft soll ich das einnehmen?'], ['humble', 'HUM-bull'],

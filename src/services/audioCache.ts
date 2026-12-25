@@ -165,7 +165,7 @@ export function generateCacheKey(language: string, text: string, kind: SpeechKin
 /** 换模型以前的单词录音，和句子用同一种写法。只在生成不了新录音时拿来用。 */
 export const oldWordKey = (language: string, text: string) => generateCacheKey(language, text, 'sentence');
 
-/** 新的单词录音确实存下了，才删换模型以前的那一份。 */
+/** 新的单词录音确实存下了，才删换模型以前的那一份。写法完全相同的句子和它共用一份，会一起删掉，下次点句子时重录一次。 */
 export async function dropOldWordAudio(language: string, text: string): Promise<void> {
     if (await isAudioCached(generateCacheKey(language, text, 'word'))) await deleteCachedAudio(oldWordKey(language, text));
 }

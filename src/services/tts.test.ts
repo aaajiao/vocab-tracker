@@ -393,6 +393,16 @@ describe('单词朗读', () => {
             expect(setCachedAudio).not.toHaveBeenCalled(); expect(onCacheUpdate).not.toHaveBeenCalled();
         });
 
+        it('浏览器只许在点按当下播放时，再点一次就能播旧的', async () => {
+            const blocked = () => Promise.reject(new DOMException('gesture required', 'NotAllowedError'));
+            class BlockedAudio extends MockAudio { play = vi.fn(blocked); }
+            vi.stubGlobal('Audio', BlockedAudio as unknown as typeof Audio);
+            await speakWord('altes Wort', 'de', 'word', vi.fn(), 'word', ''); expect(browserSpeak).toHaveBeenCalledOnce();
+            vi.stubGlobal('Audio', MockAudio as unknown as typeof Audio); vi.mocked(getCachedAudio).mockClear();
+            await speak('altes Wort', vi.fn(), '');
+            expect(getCachedAudio).not.toHaveBeenCalled(); expect(browserSpeak).toHaveBeenCalledOnce(); await clearAudioCache();
+        });
+
         it('生成失败时播放旧的；没有旧的才用浏览器朗读', async () => {
             vi.mocked(generateSpeech).mockRejectedValue(new SpeechGenerationError('Access denied', false));
             await speak('altes Wort'); expect(browserSpeak).not.toHaveBeenCalled(); expect(MockAudio.instances).toHaveLength(1);

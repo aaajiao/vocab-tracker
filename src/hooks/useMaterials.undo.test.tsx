@@ -10,6 +10,7 @@ import { LearningApiError } from '../services/learningApi';
 import { getMaterialOperations, isHeld } from '../services/materialStore';
 import { sendHeldDeletes, syncMaterialOperations } from '../services/materialQueue';
 import { applyMaterialEdits, planWordEdit, wordDraft } from '../services/materialEdit';
+import { generateCacheKey, getCachedAudio, setCachedAudio } from '../services/audioCache';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('../services/learningApi', async original => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
@@ -58,12 +59,13 @@ describe('联网删除与撤销', () => {
     });
     it('撤销期过后才发送删除，期间的刷新也不会让词重新出现', async () => {
         const owner = crypto.randomUUID(), value = existingWord(); cloud.words = [value]; await setCachedWords([value], owner); await render(owner);
+        const audio = generateCacheKey('de', value.word, 'word'); await setCachedAudio(audio, new Blob(['x']));
         await act(async () => { await words.deleteWord(value.id); });
         await act(async () => { await words.refreshFromServer(); });
-        expect(words.words).toEqual([]); expect(writes()).toEqual([]);
+        expect(words.words).toEqual([]); expect(writes()).toEqual([]); expect(await getCachedAudio(audio)).not.toBeNull();
         await until(() => writes().length > 0);
         expect(writes()).toEqual(['DELETE']); await until(async () => !(await getMaterialOperations(owner)).length);
-        expect(await getAllCachedWords(owner)).toEqual([]);
+        expect(await getAllCachedWords(owner)).toEqual([]); await until(async () => !(await getCachedAudio(audio))); // 录音跟着删掉
     });
     it('退出或离开页面时立即发送仍在等待的删除，不影响还没删除的内容', async () => {
         const owner = crypto.randomUUID(), value = existingWord(), kept = existingWord(); kept.word = 'Baum'; cloud.words = [value, kept];
