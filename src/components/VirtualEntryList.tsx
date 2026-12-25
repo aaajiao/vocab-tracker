@@ -1,103 +1,86 @@
 import { useRef, memo, useState, useMemo, useCallback, useLayoutEffect } from 'react';
-import type { VirtualWordListProps, Word } from '../types';
+import type { VirtualEntryListProps } from '../types';
 import SwipeableCard from './SwipeableCard';
+import SwipeableSentenceCard from './SwipeableSentenceCard';
 import ConcealedRow from './ConcealedRow';
 import { Icons } from './Icons';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { generateCacheKey } from '../services/audioCache';
+import { useKeepInPlace } from '../hooks/useKeepInPlace';
+import type { Entry, EntryGroup } from '../services/entries';
 
-interface FlatListItem {
-    type: 'header' | 'word';
-    date?: string;
-    count?: number;
-    id?: string;
-    word?: string;
-    meaning?: string;
-    language?: 'en' | 'de';
-    example?: string;
-    exampleCn?: string;
-    category?: string;
-    etymology?: string;
-    timestamp?: number;
-}
+type Row = { kind: 'header'; id: string; group: EntryGroup } | Entry;
 
-// Virtual Word List Component - uses window scroll for natural page scrolling
-function VirtualWordList({
-    groupedByDate, formatDate, deleteWord, editWord, speakWord, setSpeakingId,
+// 单词和句子的虚拟列表，跟着整页滚动
+function VirtualEntryList({
+    groups, formatDate, deleteWord, editWord, editSentence, speakWord, setSpeakingId,
     speakingId, apiKey, setCachedKeys, cachedKeys, getCategoryClass,
     getCategoryLabel, handleRegenerate, regeneratingId,
-    saveSentence, deleteSentence, isSentenceSaved, getSavedSentenceId, savingId, isConcealed
-}: VirtualWordListProps) {
+    deleteSentence, findSaved, toggleStar, savingId, isConcealed,
+    keywordStatus, addKeyword, savingKeywords
+}: VirtualEntryListProps) {
     const listRef = useRef<HTMLDivElement>(null);
     const [scrollMargin, setScrollMargin] = useState(0);
+    const measure = useCallback(() => {
+        const list = listRef.current;
+        if (!list) return;
+        const offset = list.getBoundingClientRect().top + window.scrollY;
+        setScrollMargin(previous => Math.abs(previous - offset) > 0.5 ? offset : previous);
+    }, []);
+    // 换标签时列表上面的内容也会跟着变，页面总高碰巧没变也要重新量
+    useLayoutEffect(measure, [measure, groups]);
     useLayoutEffect(() => {
         const list = listRef.current;
         if (!list) return;
-        const measure = () => {
-            const offset = list.getBoundingClientRect().top + window.scrollY;
-            setScrollMargin(previous => Math.abs(previous - offset) > 0.5 ? offset : previous);
-        };
-        measure();
         const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
         observer?.observe(list.parentElement || list);
         window.addEventListener('resize', measure);
         return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
-    }, []);
-    const [expandedEtymology, setExpandedEtymology] = useState<Set<string>>(() => new Set());
+    }, [measure]);
+    // 展开了词源或语法点的条目
+    const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
-    const toggleEtymology = (wordId: string) => {
-        setExpandedEtymology(prev => {
-            const newSet = new Set(prev);
-            if (newSet.has(wordId)) {
-                newSet.delete(wordId);
-            } else {
-                newSet.add(wordId);
-            }
-            return newSet;
+    const toggleExpanded = (id: string) => {
+        setExpanded(prev => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id); else next.add(id);
+            return next;
         });
     };
 
-    // Memoize flatList to prevent unnecessary recalculations
-    const flatList = useMemo(() => {
-        const list: FlatListItem[] = [];
-        Object.entries(groupedByDate)
-            .sort(([a], [b]) => b.localeCompare(a))
-            .forEach(([date, dateWords]) => {
-                list.push({ type: 'header', date, count: dateWords.length });
-                [...dateWords]
-                    .sort((a, b) => b.timestamp - a.timestamp)
-                    .forEach(word => list.push({ type: 'word', ...word }));
-            });
-        return list;
-    }, [groupedByDate]);
+    const rows = useMemo(() => groups.flatMap((group): Row[] => [{ kind: 'header', id: `header-${group.key}`, group }, ...group.entries]), [groups]);
 
-    // Use ref to access flatList in stable callbacks (avoids infinite re-render loop)
-    const flatListRef = useRef<FlatListItem[]>([]);
-    flatListRef.current = flatList;
+    // Use ref to access rows in stable callbacks (avoids infinite re-render loop)
+    const rowsRef = useRef<Row[]>([]);
+    rowsRef.current = rows;
 
-    // 必须随 flatList 更新：虚拟列表靠它判断是否重新计算位置。
+    // 必须随 rows 更新：虚拟列表靠它判断是否重新计算位置。
     // 否则筛选后行数恰好不变时，会沿用旧卡片的高度，造成重叠或空隙。
-    const getItemKey = useCallback((index: number) => {
-        const item = flatList[index];
-        if (!item) return index;
-        return item.type === 'header' ? `header-${item.date}` : item.id!;
-    }, [flatList]);
+    const getItemKey = useCallback((index: number) => rows[index]?.id ?? index, [rows]);
 
-    // Stable estimateSize callback with etymology height calculation
+    // 还没量过的行先按内容估一个高度
     const estimateSize = useCallback((index: number) => {
-        const item = flatListRef.current[index];
-        if (!item) return 48;
-        if (item.type === 'header') return 48;
-        // Word card: base height + example height + etymology height if exists + spacing
-        const baseHeight = 90; // title + meaning
-        const exampleHeight = item.example ? 130 : 0; // example block (increased for multi-line)
-        const etymologyHeight = item.etymology ? 48 : 0; // etymology collapsed button height
+        const row = rowsRef.current[index];
+        if (!row || row.kind === 'header') return 48;
         const spacing = 16; // gap between cards
+        if (row.kind === 'sentence') {
+            const { source_type, keywords, grammar, source_words } = row.sentence;
+            const tags = (source_type === 'input' ? keywords : source_words)?.length ? 60 : 0;
+            return 120 + tags + (source_type === 'input' && grammar?.length ? 42 : 0) + spacing;
+        }
+        const baseHeight = 90; // title + meaning
+        const exampleHeight = row.word.example ? 130 : 0; // example block (increased for multi-line)
+        const etymologyHeight = row.word.etymology ? 48 : 0; // etymology collapsed button height
         return baseHeight + exampleHeight + etymologyHeight + spacing;
     }, []);
 
+    // 从句子里加重点词，新卡片会插到列表最上面：正在看的这句留在原处，可以接着点下一个
+    const keepInPlace = useKeepInPlace(savingKeywords.length > 0);
+
+    const cacheKey = (key: string) => setCachedKeys(prev => new Set(prev).add(key));
+
     const virtualizer = useWindowVirtualizer({
-        count: flatList.length,
+        count: rows.length,
         getItemKey,
         estimateSize,
         overscan: 5,
@@ -114,13 +97,13 @@ function VirtualWordList({
                 }}
             >
                 {virtualizer.getVirtualItems().map((virtualRow) => {
-                    const item = flatList[virtualRow.index];
-                    if (!item) return null;
+                    const row = rows[virtualRow.index];
+                    if (!row) return null;
 
-                    if (item.type === 'header') {
+                    if (row.kind === 'header') {
                         return (
                             <div
-                                key={`header-${item.date}`}
+                                key={row.id}
                                 data-index={virtualRow.index}
                                 ref={virtualizer.measureElement}
                                 style={{
@@ -132,29 +115,52 @@ function VirtualWordList({
                                 }}
                                 className="flex items-center gap-2 text-sm font-medium text-slate-500 dark:text-slate-400 pt-4 pb-2"
                             >
-                                <Icons.Calendar /> {formatDate(item.date!)}
-                                <span className="text-xs opacity-60">({item.count})</span>
+                                {row.group.date !== undefined && <Icons.Calendar />} {row.group.title ?? formatDate(row.group.date!)}
+                                <span className="text-xs opacity-60">({row.group.entries.length})</span>
                             </div>
                         );
                     }
 
-                    const word = item as unknown as Word;
+                    const position = {
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${virtualRow.start - scrollMargin}px)`,
+                        paddingBottom: '16px',
+                    } as const;
+                    if (row.kind === 'sentence') {
+                        const { sentence } = row;
+                        return (
+                            <div key={row.id} data-index={virtualRow.index} ref={virtualizer.measureElement} style={position}>
+                                {isConcealed(sentence) ? <ConcealedRow /> : <SwipeableSentenceCard
+                                    sentence={sentence}
+                                    onDelete={() => deleteSentence(sentence.id)}
+                                    onEdit={() => editSentence(sentence)}
+                                    onSpeak={() => speakWord(sentence.sentence, sentence.language, setSpeakingId, sentence.id, apiKey, cacheKey)}
+                                    speakingId={speakingId}
+                                    cached={cachedKeys.has(generateCacheKey(sentence.language, sentence.sentence))}
+                                    keywordStatus={keywordStatus}
+                                    onAddKeyword={(keyword) => { keepInPlace(listRef.current?.querySelector(`[data-index="${virtualRow.index}"]`)); addKeyword(keyword, sentence); }}
+                                    savingKeywords={savingKeywords}
+                                    expanded={expanded.has(sentence.id)}
+                                    onToggle={() => toggleExpanded(sentence.id)}
+                                />}
+                            </div>
+                        );
+                    }
+
+                    const { word } = row;
                     // 缓存 key 必须与 audioCache.generateCacheKey 生成的一致（如 en_hello），
                     // 否则「已缓存」喇叭指示永远不会亮
                     const wordCacheKey = generateCacheKey(word.language, word.word);
+                    const saved = word.example ? findSaved(word.example, word.language) : null;
                     return (
                         <div
                             key={word.id}
                             data-index={virtualRow.index}
                             ref={virtualizer.measureElement}
-                            style={{
-                                position: 'absolute',
-                                top: 0,
-                                left: 0,
-                                width: '100%',
-                                transform: `translateY(${virtualRow.start - scrollMargin}px)`,
-                                paddingBottom: '16px',
-                            }}
+                            style={position}
                         >
                             {isConcealed(word) ? <ConcealedRow /> : <SwipeableCard
                                 onDelete={() => deleteWord(word.id)}
@@ -166,7 +172,7 @@ function VirtualWordList({
                                         {word.language === 'en' ? '🇬🇧' : '🇩🇪'}
                                     </span>
                                     {word.category && <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${getCategoryClass(word.category)}`}>{getCategoryLabel(word.category)}</span>}
-                                    <button type="button" aria-label={`朗读 ${word.word}`} className="min-w-0 max-w-full text-left text-lg font-bold text-slate-800 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1 transition-colors" onClick={() => speakWord(word.word, word.language, setSpeakingId, word.id, apiKey, (key) => setCachedKeys(prev => new Set(prev).add(key)))}>
+                                    <button type="button" aria-label={`朗读 ${word.word}`} className="min-w-0 max-w-full text-left text-lg font-bold text-slate-800 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1 transition-colors" onClick={() => speakWord(word.word, word.language, setSpeakingId, word.id, apiKey, cacheKey)}>
                                         <span className="min-w-0 wrap-anywhere">{word.word}</span>
                                         <span aria-hidden="true" className={`shrink-0 p-1.5 rounded-full hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 active:scale-90 transition-all ${speakingId === word.id ? 'text-blue-600 bg-blue-50 dark:bg-blue-900/30 animate-pulse-ring' : (cachedKeys.has(wordCacheKey) ? 'text-blue-400/80 dark:text-blue-400/60' : 'text-slate-400')}`}>
                                             <Icons.Speaker playing={speakingId === word.id} cached={cachedKeys.has(wordCacheKey)} />
@@ -179,18 +185,18 @@ function VirtualWordList({
                                 {word.etymology && (
                                     <div className="mb-2">
                                         <button
-                                            onClick={() => toggleEtymology(word.id)}
+                                            onClick={() => toggleExpanded(word.id)}
                                             className="w-full text-left text-xs text-slate-500 dark:text-slate-400 bg-amber-50/30 dark:bg-amber-900/5 hover:bg-amber-50/50 dark:hover:bg-amber-900/10 border border-amber-200/30 dark:border-amber-800/20 rounded-lg px-3 py-2 transition-colors"
                                         >
                                             <div className="flex items-center gap-1.5">
                                                 <span className="text-amber-600 dark:text-amber-500">📖</span>
                                                 <span className="font-medium text-amber-700 dark:text-amber-400">词源</span>
                                                 <span className="ml-auto text-amber-600 dark:text-amber-500">
-                                                    {expandedEtymology.has(word.id) ? '▲' : '▼'}
+                                                    {expanded.has(word.id) ? '▲' : '▼'}
                                                 </span>
                                             </div>
                                         </button>
-                                        {expandedEtymology.has(word.id) && (
+                                        {expanded.has(word.id) && (
                                             <div className="mt-1 text-xs text-slate-600 dark:text-slate-300 bg-amber-50/50 dark:bg-amber-900/10 border border-amber-200/50 dark:border-amber-800/30 rounded-lg px-3 py-2">
                                                 {word.etymology}
                                             </div>
@@ -204,25 +210,19 @@ function VirtualWordList({
                                         <div className="text-xs text-slate-500 dark:text-slate-400">{word.exampleCn}</div>
                                         <div className="absolute top-2 right-2 flex gap-1">
                                             <button
-                                                className={`p-2 rounded-lg active:scale-90 transition-all ${isSentenceSaved(word.example) ? 'text-amber-500' : 'text-slate-300 dark:text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/30'}`}
-                                                onClick={() => {
-                                                    if (isSentenceSaved(word.example)) {
-                                                        deleteSentence(getSavedSentenceId(word.example)!);
-                                                    } else {
-                                                        saveSentence({
-                                                            sentence: word.example,
-                                                            sentenceCn: word.exampleCn,
-                                                            language: word.language,
-                                                            scene: null,
-                                                            sourceType: 'word',
-                                                            sourceWords: [word.word]
-                                                        });
-                                                    }
-                                                }}
+                                                className={`p-2 rounded-lg active:scale-90 transition-all ${saved ? 'text-amber-500' : 'text-slate-300 dark:text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/30'}`}
+                                                onClick={() => toggleStar({
+                                                    sentence: word.example,
+                                                    sentenceCn: word.exampleCn,
+                                                    language: word.language,
+                                                    scene: null,
+                                                    sourceType: 'word',
+                                                    sourceWords: [word.word]
+                                                })}
                                                 disabled={savingId === word.example}
-                                                title={isSentenceSaved(word.example) ? '取消收藏' : '收藏例句'}
+                                                title={!saved ? '收藏例句' : saved.source_type === 'input' ? '你自己存的句子' : '取消收藏'}
                                             >
-                                                <Icons.Star filled={isSentenceSaved(word.example)} />
+                                                <Icons.Star filled={saved !== null} />
                                             </button>
                                             <button className={`p-2 rounded-lg text-slate-300 dark:text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/30 active:scale-90 transition-all ${regeneratingId === word.id ? 'animate-spin text-amber-600' : ''}`} onClick={() => handleRegenerate(word.id)} disabled={regeneratingId === word.id} title="重新生成例句"><Icons.Refresh /></button>
                                         </div>
@@ -237,4 +237,4 @@ function VirtualWordList({
     );
 }
 
-export default memo(VirtualWordList);
+export default memo(VirtualEntryList);

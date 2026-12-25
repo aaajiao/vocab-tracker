@@ -235,6 +235,13 @@ describe('保存修改', () => {
         expect(await applyMaterialEdits(owner, editWord(value, { example: 'Die Wand hat einen Riss.' }, [value, ...others]), true)).toEqual({ status: 'queued', missed: 0 });
         expect(request).toHaveBeenCalledTimes(1); expect(await getMaterialOperations(owner)).toHaveLength(4);
     });
+    it('句子改得和另一句只差句号时不保存；自己加个句号、改成问句都可以', async () => {
+        const owner = crypto.randomUUID(), saved = sentence(), other = sentence({ sentence: 'Alles klar' });
+        await setCachedSentences([saved, other], owner);
+        expect(await applyMaterialEdits(owner, editSentence(saved, { sentence: 'alles klar.' }), false)).toMatchObject({ status: 'rejected', message: '生词本里已经有这句话了。' });
+        expect(await applyMaterialEdits(owner, editSentence(other, { sentence: 'Alles klar.' }), false)).toMatchObject({ status: 'queued' });
+        expect(await applyMaterialEdits(owner, editSentence(saved, { sentence: 'Alles klar?' }), false)).toMatchObject({ status: 'queued' });
+    });
     it('刚删掉重复的词就把另一个改成它，先发删除再改名', async () => {
         const value = word(), duplicate = word({ word: 'Riss' }); await seed([value, duplicate]); await markWordDeleted(duplicate.id, owner, 60_000);
         expect((await applyMaterialEdits(owner, editWord(value, { word: 'Riss' }), true)).status).toBe('saved'); expect(sent().map(([method]) => method)).toEqual(['DELETE', 'PATCH']);

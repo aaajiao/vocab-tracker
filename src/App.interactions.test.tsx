@@ -4,17 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import type { HomeQuestion, ReviewSessionData, ReviewToday } from './hooks/useReview';
 import type { SyncResult } from './services/syncQueue';
-import type { Word } from './types';
+import type { SavedSentence, Word } from './types';
 import { STORAGE_KEYS } from './constants';
 
-const mocks = vi.hoisted(() => ({ today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, home: null as HomeQuestion | null, grade: vi.fn(async () => true), session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), syncComplete: (() => {}) as (result: SyncResult) => void, applyEdits: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
-const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, reviewRefresh: vi.fn(async () => {}), getFiltered: () => [], getGrouped: () => ({}) }));
+const mocks = vi.hoisted(() => ({ findSaved: vi.fn((_sentence: string, _language: 'en' | 'de') => null as SavedSentence | null), unsaveSentence: vi.fn(async (_id: string) => null as SavedSentence | null), today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, home: null as HomeQuestion | null, grade: vi.fn(async () => true), session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), syncComplete: (() => {}) as (result: SyncResult) => void, applyEdits: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), sentences: [] as SavedSentence[], pendingSentenceIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
+const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, reviewRefresh: vi.fn(async () => {}) }));
 vi.mock('./supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user, loading: false, showPasswordUpdate: false, setShowPasswordUpdate: stable.noop, logout: stable.refresh }) }));
 vi.mock('./hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light', toggleTheme: stable.noop }) }));
 vi.mock('./hooks/useToast', () => ({ useToast: () => ({ toasts: [], showToast: mocks.showToast, dismissToast: stable.noop }) }));
-vi.mock('./hooks/useWords', () => ({ useWords: () => ({ words: mocks.words, loading: mocks.wordsLoading, syncing: mocks.syncing, addWord: mocks.addWord, addWords: mocks.addWords, deleteWord: stable.refresh, updateWordExample: stable.refresh, restoreWord: stable.refresh, getFilteredWords: stable.getFiltered, getGroupedByDate: stable.getGrouped, stats: { total: mocks.words.length, en: mocks.words.length, de: 0, today: 0 }, refreshFromServer: stable.refresh, pendingWordIds: mocks.pendingWordIds }) }));
-vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: [], savingId: mocks.savingId, saveSentence: mocks.saveSentence, unsaveSentence: stable.refresh, restoreSentence: stable.refresh, isSentenceSaved: () => false, getSavedSentenceId: () => null, refreshFromServer: stable.refresh }) }));
+vi.mock('./hooks/useWords', () => ({ useWords: () => ({ words: mocks.words, loading: mocks.wordsLoading, syncing: mocks.syncing, addWord: mocks.addWord, addWords: mocks.addWords, deleteWord: stable.refresh, updateWordExample: stable.refresh, restoreWord: stable.refresh, refreshFromServer: stable.refresh, pendingWordIds: mocks.pendingWordIds }) }));
+vi.mock('./hooks/useSentences', () => ({ useSentences: () => ({ savedSentences: mocks.sentences, pendingSentenceIds: mocks.pendingSentenceIds, savingId: mocks.savingId, saveSentence: mocks.saveSentence, unsaveSentence: mocks.unsaveSentence, restoreSentence: stable.refresh, findSaved: mocks.findSaved, refreshFromServer: stable.refresh }) }));
 vi.mock('./hooks/useNetworkStatus', () => ({ useNetworkStatus: ({ onSyncComplete }: { onSyncComplete: typeof mocks.syncComplete }) => { mocks.syncComplete = onSyncComplete; return { isOnline: mocks.isOnline, pendingCount: mocks.pendingCount, failedCount: mocks.failedCount, isSyncing: false, syncNow: mocks.syncNow, refreshPendingCount: stable.refresh }; } }));
 vi.mock('./hooks/useReview', () => ({ useReview: () => ({ loading: false, totalTracked: 0, today: mocks.today, session: mocks.session, currentQuestion: mocks.session?.questions[0] ?? null, startSession: stable.noop, startExtraSession: stable.noop, endSession: stable.noop, gradeQuestion: mocks.grade, home: mocks.home, holdHome: stable.noop, skipHome: stable.noop, quietHome: stable.noop, rejectSentence: stable.noop, refreshFromServer: stable.reviewRefresh, legacyPendingCount: 0, failedEventCount: 0 }) }));
 vi.mock('./components/PracticeHistoryPanel', () => ({ default: () => <p>练习记录</p> }));
@@ -42,10 +42,11 @@ describe('App draft and save recovery', () => {
         const storage = new Map<string, string>();
         vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, String(value)), removeItem: (key: string) => storage.delete(key), clear: () => storage.clear() });
         mocks.home = null; mocks.session = null; mocks.today = { ...mocks.today, remaining: 0, done: false };
-        mocks.isOnline = true; mocks.pendingWordIds = new Set(); mocks.words = []; mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
+        mocks.isOnline = true; mocks.pendingWordIds = new Set(); mocks.words = []; mocks.sentences = []; mocks.pendingSentenceIds = new Set(); mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
         mocks.user = { id: 'user-a', email: 'test@example.invalid' };
         mocks.addWord.mockResolvedValue(false); mocks.getAIContent.mockResolvedValue(null);
         mocks.saveSentence.mockResolvedValue(false);
+        mocks.findSaved.mockReturnValue(null);
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
         localStorage.clear(); localStorage.setItem(STORAGE_KEYS.API_KEY_DELETED, 'true');
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -60,9 +61,9 @@ describe('App draft and save recovery', () => {
         await input('整句中文翻译', '我有一个预约。');
         await input('单词、短语或句子原文', 'I need a new appointment.');
         expect((host.querySelector('[aria-label="整句中文翻译"]') as HTMLTextAreaElement).value).toBe('');
-        expect(button('保存到收藏').disabled).toBe(true);
+        expect(button('保存句子').disabled).toBe(true);
         await input('整句中文翻译', '我需要一个新的预约。');
-        await act(async () => button('保存到收藏').click());
+        await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).toHaveBeenCalledWith(expect.objectContaining({ sentence: 'I need a new appointment.', sentenceCn: '我需要一个新的预约。', keywords: [], grammar: [] }), expect.any(String));
         expect((host.querySelector('[aria-label="单词、短语或句子原文"]') as HTMLInputElement).value).toBe('I need a new appointment.');
     });
@@ -220,7 +221,7 @@ describe('App draft and save recovery', () => {
     it('says that nothing matched instead of claiming the word list is empty', async () => {
         vi.useFakeTimers();
         try {
-            mocks.words = [{ id: 'a', word: 'appointment', language: 'en' }];
+            mocks.words = [{ id: 'a', word: 'appointment', language: 'en', meaning: '预约' }];
             await act(async () => root.render(<App />));
             await input('搜索词汇或输入新内容', 'zzz');
             await act(async () => { await vi.advanceTimersByTimeAsync(500); });
@@ -353,7 +354,7 @@ describe('App draft and save recovery', () => {
         await act(async () => button('保存').click());
         expect(mocks.addWord).not.toHaveBeenCalled(); expect(mocks.showToast).toHaveBeenLastCalledWith('info', '原文还是中文，没有保存。请先译成德语，或直接输入德语。');
         mocks.detectAndAnalyze.mockResolvedValue(null); await act(async () => button('句子').click());
-        await input('整句中文翻译', '水桶'); await act(async () => button('保存到收藏').click());
+        await input('整句中文翻译', '水桶'); await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).not.toHaveBeenCalled();
     });
 
@@ -370,7 +371,7 @@ describe('App draft and save recovery', () => {
         await act(async () => waiting[1]({ ...sentence, language: 'de', corrected: 'Ich möchte ein T-Shirt kaufen.' }));
         await act(async () => waiting[0]({ ...sentence, language: 'en', corrected: 'I want to buy a T-shirt.' }));
         expect(host.textContent).toContain('已译成德语'); expect(button('保留我输入的')).toBeUndefined();
-        await act(async () => button('保存到收藏').click());
+        await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).toHaveBeenCalledWith(expect.objectContaining({ sentence: 'Ich möchte ein T-Shirt kaufen.', language: 'de' }), expect.any(String));
         expect(mocks.getAIContent).not.toHaveBeenCalled(); expect(mocks.addWord).not.toHaveBeenCalled();
     });
@@ -382,11 +383,11 @@ describe('App draft and save recovery', () => {
         await input('搜索词汇或输入新内容', 'Ich bin zu Hause.');
         await act(async () => button('添加').click());
         expect(formLanguage('🇩🇪 德语').className).toContain('text-green-600');
-        await act(async () => button('保存到收藏').click());
+        await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ language: 'de' }), expect.any(String));
         await act(async () => formLanguage('🇬🇧 英语').click());
         expect(host.querySelector<HTMLTextAreaElement>('[aria-label="整句中文翻译"]')!.value).toBe('我在家。');
-        await act(async () => button('保存到收藏').click());
+        await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'Ich bin zu Hause.', language: 'en' }), expect.any(String));
     });
 
@@ -400,12 +401,12 @@ describe('App draft and save recovery', () => {
         mocks.detectAndAnalyze.mockResolvedValueOnce(sentence('Gestern Abend fiel der Strom aus.', 'de'));
         await act(async () => formLanguage('🇩🇪 德语').click());
         expect(mocks.detectAndAnalyze).toHaveBeenLastCalledWith('昨天晚上停电了', 'sk-test-only', expect.any(Function), 'de', true);
-        expect(button('保存到收藏')).toBeTruthy();
+        expect(button('保存句子')).toBeTruthy();
         await act(async () => button('单词').click());
         mocks.detectAndAnalyze.mockResolvedValueOnce(sentence('Wir fahren morgen los.', 'de'));
         await input('单词、短语或句子原文', '我们明天出发。');
         await act(async () => { await vi.waitFor(() => expect(mocks.detectAndAnalyze).toHaveBeenCalledTimes(3), { timeout: 2000 }); });
-        expect(button('保存到收藏')).toBeTruthy(); expect(host.textContent).toContain('Wir fahren morgen los.');
+        expect(button('保存句子')).toBeTruthy(); expect(host.textContent).toContain('Wir fahren morgen los.');
     });
 
     it('原句旁边带着中文翻译：换语言就译过去，没译成时不标成另一种语言', async () => {
@@ -418,7 +419,7 @@ describe('App draft and save recovery', () => {
         for (const saved of [{ sentence: 'I will look it up.', language: 'en' }, { sentence: 'Ich schlage es nach.', language: 'de' }]) {
             await act(async () => formLanguage('🇩🇪 德语').click());
             expect(mocks.detectAndAnalyze).toHaveBeenLastCalledWith('I will look it up. 我查一下。', 'sk-test-only', expect.any(Function), 'de', true);
-            await act(async () => button('保存到收藏').click());
+            await act(async () => button('保存句子').click());
             expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining(saved), expect.any(String));
         }
     });
@@ -434,7 +435,7 @@ describe('App draft and save recovery', () => {
         await act(async () => formLanguage('🇩🇪 德语').click());
         await act(async () => formLanguage('🇬🇧 英语').click());
         await act(async () => { waiting[1](sentence('I will look it up.', 'en')); waiting[0](sentence('Ich schlage es nach.', 'de')); });
-        await act(async () => button('保存到收藏').click());
+        await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'I will look it up.', language: 'en' }), expect.any(String));
     });
 
@@ -447,7 +448,7 @@ describe('App draft and save recovery', () => {
         await act(async () => { await vi.waitFor(() => expect(Array.from(document.querySelectorAll('button')).find(item => item.textContent === '更换密钥')).toBeTruthy()); });
         await act(async () => Array.from(document.querySelectorAll('button')).find(item => item.textContent === '更换密钥')!.click());
         await act(async () => { await vi.waitFor(() => expect(mocks.detectAndAnalyze).toHaveBeenCalled(), { timeout: 2000 }); });
-        expect(button('保存到收藏')).toBeTruthy(); expect(mocks.getAIContent).not.toHaveBeenCalled();
+        expect(button('保存句子')).toBeTruthy(); expect(mocks.getAIContent).not.toHaveBeenCalled();
     });
 
     it('外语句子里提到中文，没有 AI 也能存', async () => {
@@ -455,7 +456,7 @@ describe('App draft and save recovery', () => {
         await input('搜索词汇或输入新内容', 'I live in 上海 with my sister');
         await act(async () => button('添加').click());
         await input('整句中文翻译', '我和妹妹住在上海。');
-        await act(async () => button('保存到收藏').click());
+        await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).toHaveBeenCalledWith(expect.objectContaining({ sentence: 'I live in 上海 with my sister' }), expect.anything());
     });
 
@@ -507,7 +508,7 @@ describe('App draft and save recovery', () => {
         expect(host.textContent).not.toContain('已改正笔误');
     });
 
-    it('句子改正笔误后再收藏，加入生词本的例句也用改正后的', async () => {
+    it('句子改正笔误后再保存，加入生词本的例句也用改正后的', async () => {
         localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
         mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'de', sentence: 'die wand hat eine Riss', corrected: 'Die Wand hat einen Riss.', translation: '墙上有条裂缝。', keywords: [{ word: 'der Riss', meaning: '裂缝' }], grammar: [] });
         await act(async () => root.render(<App />));
@@ -515,10 +516,10 @@ describe('App draft and save recovery', () => {
         await act(async () => button('添加').click());
         await act(async () => button('加入生词本').click());
         expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ example: 'Die Wand hat einen Riss.' }), expect.objectContaining({ silent: true }));
-        await act(async () => button('保存到收藏').click());
+        await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'Die Wand hat einen Riss.' }), expect.any(String));
         await act(async () => button('保留我输入的').click());
-        await act(async () => button('保存到收藏').click());
+        await act(async () => button('保存句子').click());
         expect(mocks.saveSentence).toHaveBeenLastCalledWith(expect.objectContaining({ sentence: 'die wand hat eine Riss' }), expect.any(String));
     });
 
@@ -536,6 +537,186 @@ describe('App draft and save recovery', () => {
         mocks.words = [{ id: 'queued', word: 'Appointment', language: 'en' }]; mocks.pendingWordIds = new Set(['queued']);
         await act(async () => root.render(<App />));
         expect(button('待同步')).toBeTruthy();
+    });
+
+    describe('单词和句子在同一本里', () => {
+        const words: Word[] = [
+            { id: 'w-de', word: 'die Sorge', meaning: '担心', language: 'de', example: 'Der Bus kommt gleich.', exampleCn: '公交车快来了。', category: 'daily', date: '2027-01-02', timestamp: Date.parse('2027-01-02T10:00:00') },
+            { id: 'w-en', word: 'ferry', meaning: '渡轮', language: 'en', example: '', exampleCn: '', category: '', date: '2027-01-01', timestamp: Date.parse('2027-01-01T10:00:00') },
+        ];
+        const sentence = (id: string, value: Partial<SavedSentence>): SavedSentence => ({ id, sentence: '', sentence_cn: '', language: 'de', scene: '正式', source_type: 'input', source_words: [], keywords: [], grammar: [], created_at: new Date('2027-01-02T12:00:00').toISOString(), ...value });
+        const sentences = [
+            sentence('s-de', { sentence: 'Mach dir keine Sorgen.', sentence_cn: '别担心。', keywords: [{ word: 'Die Sorge', meaning: '忧虑' }, { word: 'sich lohnen', meaning: '值得' }], grammar: [{ point: '命令式', explanation: '对 du 说' }] }),
+            sentence('s-en', { sentence: 'It slipped my mind.', sentence_cn: '我一时忘了。', language: 'en' }),
+            sentence('s-star', { sentence: 'Der Bus kommt gleich.', source_type: 'word' }),
+        ];
+        const tab = (label: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((item) => item.textContent?.includes(label) && item.parentElement?.className.includes('overflow-x-auto'))!;
+        const current = () => host.querySelector('[aria-current="true"]')?.textContent;
+        const search = async (value: string) => {
+            await input(tab('句子').getAttribute('aria-current') ? '搜索句子或输入新内容' : '搜索词汇或输入新内容', value);
+            await act(async () => { await new Promise((done) => setTimeout(done, 350)); });
+        };
+        /** 列表里看得到的词句，按先后。 */
+        const listed = () => Array.from(host.querySelectorAll('[data-index]')).map((row) => row.querySelector('[aria-label^="朗读 "]')?.getAttribute('aria-label')?.slice(3) ?? row.textContent?.trim());
+        beforeEach(() => { mocks.words = words; mocks.sentences = sentences; });
+
+        it('全部里按日期排在一起，数量和列表一致；收藏的例句只在句子页另列', async () => {
+            await act(async () => root.render(<App />));
+            expect(listed()).toEqual(['1月2日(3)', 'Mach dir keine Sorgen.', 'It slipped my mind.', 'die Sorge', '1月1日(1)', 'ferry']);
+            expect([tab('全部'), tab('英语'), tab('德语'), tab('句子')].map((item) => item.textContent)).toEqual(['全部4', '🇬🇧 英语2', '🇩🇪 德语2', '💬 句子3']);
+            await act(async () => tab('句子').click());
+            expect(listed()).toEqual(['1月2日(3)', 'Mach dir keine Sorgen.', 'It slipped my mind.', 'Der Bus kommt gleich.']);
+            expect(host.querySelectorAll('[aria-label="删除句子"]')).toHaveLength(2); expect(host.querySelectorAll('[aria-label="取消收藏"]')).toHaveLength(1);
+        });
+
+        it('首页搜得到存过的句子，单词在前', async () => {
+            await act(async () => root.render(<App />));
+            await search('担心'); expect(listed()).toEqual(['1月2日(1)', 'die Sorge', '句子(1)', 'Mach dir keine Sorgen.']);
+            await search('It slipped my mind'); expect(listed()).toEqual(['句子(1)', 'It slipped my mind.']);
+            await search('没有的'); expect(host.textContent).toContain('无匹配结果');
+        });
+
+        it('存过的句子再点添加，直接列出那一条，不重新分析', async () => {
+            localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+            await act(async () => root.render(<App />));
+            await act(async () => tab('英语').click());
+            await search('mach dir keine Sorgen');
+            await act(async () => button('添加').click());
+            expect(mocks.showToast).toHaveBeenLastCalledWith('info', '这句话已经存过了'); expect(mocks.detectAndAnalyze).not.toHaveBeenCalled();
+            expect(host.querySelector('[aria-label="单词、短语或句子原文"]')).toBeNull();
+            expect(current()).toContain('全部'); expect(listed()).toEqual(['句子(1)', 'Mach dir keine Sorgen.']);
+        });
+
+        it('改正后才发现存过时，保存按钮说明原因；没确认存好的那一份仍可重试', async () => {
+            localStorage.setItem(STORAGE_KEYS.API_KEY, 'sk-test-only');
+            mocks.detectAndAnalyze.mockResolvedValue({ inputType: 'sentence', language: 'de', sentence: 'mach dir kein sorgen', corrected: 'Mach dir keine Sorgen!', translation: '别担心。', keywords: [], grammar: [] });
+            await act(async () => root.render(<App />));
+            await input('搜索词汇或输入新内容', 'mach dir kein sorgen'); await act(async () => button('添加').click());
+            expect(button('这句话已经存过了').disabled).toBe(true);
+            mocks.pendingSentenceIds = new Set(['s-de']); await act(async () => root.render(<App />));
+            expect(button('保存句子').disabled).toBe(false);
+        });
+
+        it('存完句子留在原来的标签；这里看不到时才换到全部', async () => {
+            mocks.saveSentence.mockResolvedValue(true); mocks.addWord.mockResolvedValue(true);
+            const add = async (german: boolean, asWord = false) => {
+                await act(async () => button('添加').click());
+                await act(async () => button(asWord ? '单词' : '句子').click());
+                await act(async () => Array.from(host.querySelectorAll('button')).find((item) => item.textContent === (german ? '🇩🇪 德语' : '🇬🇧 英语') && item.className.includes('px-3 py-1.5'))!.click());
+                await input('单词、短语或句子原文', 'neu'); await input(asWord ? '中文翻译' : '整句中文翻译', '新的');
+                await act(async () => button(asWord ? '保存' : '保存句子').click());
+                expect(host.querySelector('[aria-label="单词、短语或句子原文"]')).toBeNull();
+            };
+            await act(async () => root.render(<App />));
+            await add(true); expect(current()).toContain('全部');
+            await act(async () => tab('德语').click()); await add(true); expect(current()).toContain('德语');
+            await add(false); expect(current()).toContain('全部');
+            // 句子页筛着英语时存了德语，筛选要放开；存的是单词就换到全部
+            await act(async () => tab('句子').click());
+            const pill = (label: string) => host.querySelector<HTMLButtonElement>(`[aria-pressed]:nth-child(${['全部', '英语', '德语'].indexOf(label) + 1})`)!;
+            await act(async () => pill('英语').click()); expect(listed()).toEqual(['1月2日(1)', 'It slipped my mind.']);
+            await add(false); expect(current()).toContain('句子'); expect(pill('英语').getAttribute('aria-pressed')).toBe('true');
+            await add(true); expect(current()).toContain('句子'); expect(pill('全部').getAttribute('aria-pressed')).toBe('true');
+            await add(true, true); expect(current()).toContain('全部');
+        });
+
+        it('还没存好就去了别的标签或开始复习，存好后不把人拉回来', async () => {
+            let finish = (_ok: boolean) => {};
+            mocks.addWord.mockImplementation(() => new Promise<boolean>((done) => { finish = done; }));
+            await act(async () => root.render(<App />));
+            await act(async () => button('添加').click()); await input('单词、短语或句子原文', 'neu'); await input('中文翻译', '新的');
+            await act(async () => button('保存').click());
+            await act(async () => tab('复习').click()); await act(async () => finish(true));
+            expect(current()).toContain('复习');
+            await act(async () => tab('全部').click()); expect(host.querySelector('[aria-label="单词、短语或句子原文"]')).toBeNull();
+            // 在别的标签里接着搜的内容也留着
+            await act(async () => button('添加').click()); await input('单词、短语或句子原文', 'neu'); await input('中文翻译', '新的'); await act(async () => button('保存').click());
+            await act(async () => tab('德语').click()); await search('Sorge'); await act(async () => finish(true));
+            expect(current()).toContain('德语'); expect(host.querySelector<HTMLInputElement>('[aria-label="搜索词汇或输入新内容"]')!.value).toBe('Sorge');
+        });
+
+        it('存过「Vorsicht!」这样一句话，仍然可以把 Vorsicht 当单词添加', async () => {
+            mocks.sentences = [sentence('s-short', { sentence: 'Vorsicht!' })];
+            await act(async () => root.render(<App />));
+            await search('Vorsicht'); await act(async () => button('添加').click());
+            expect(host.querySelector<HTMLInputElement>('[aria-label="单词、短语或句子原文"]')!.value).toBe('Vorsicht'); expect(button('保存')).toBeTruthy();
+        });
+
+        it('例句旁的星标：没存过的收藏，收藏过的取消，自己存的句子不会从这里删掉', async () => {
+            const star = (title: string) => host.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!;
+            await act(async () => root.render(<App />));
+            await act(async () => star('收藏例句').click());
+            expect(mocks.saveSentence).toHaveBeenCalledWith({ sentence: 'Der Bus kommt gleich.', sentenceCn: '公交车快来了。', language: 'de', scene: null, sourceType: 'word', sourceWords: ['die Sorge'] });
+            mocks.findSaved.mockImplementation((text) => text === 'Der Bus kommt gleich.' ? sentences[2] : null); mocks.words = [...words]; await act(async () => root.render(<App />));
+            await act(async () => star('取消收藏').click()); expect(mocks.unsaveSentence).toHaveBeenCalledExactlyOnceWith('s-star');
+            const own = sentence('s-own', { sentence: 'Der Bus kommt gleich' }); mocks.findSaved.mockReturnValue(own); mocks.words = [...words];
+            await act(async () => root.unmount()); root = createRoot(host); await act(async () => root.render(<App />));
+            await act(async () => star('你自己存的句子').click());
+            expect(mocks.unsaveSentence).toHaveBeenCalledOnce(); expect(mocks.showToast).toHaveBeenLastCalledWith('info', '这是你自己存的句子，要删除请到「句子」里');
+        });
+
+        it('重点词带冠词、生词本里存的不带，也算已经有了；还没同步的照实说', async () => {
+            mocks.words = [{ ...words[0], word: 'Sorge' }]; mocks.pendingWordIds = new Set(['w-de']);
+            await act(async () => root.render(<App />));
+            expect(host.querySelector('[aria-label="把 Die Sorge 加入生词本"]')).toBeNull(); expect(host.querySelectorAll('[aria-label="已加入，待同步"]')).toHaveLength(1);
+        });
+
+        it('手指从句子或重点词上开始也能滑动删除，从小喇叭上开始不算', async () => {
+            mocks.words = []; mocks.sentences = [sentences[0]];
+            await act(async () => root.render(<App />));
+            const swipe = async (target: Element) => {
+                const touch = async (type: string, clientX: number) => { const event = new Event(type, { bubbles: true }); Object.assign(event, { touches: [{ clientX, clientY: 5 }] }); await act(async () => { target.dispatchEvent(event); }); };
+                await touch('touchstart', 200); for (const x of [180, 150, 110]) await touch('touchmove', x); await touch('touchend', 110);
+                await act(async () => { await new Promise((done) => setTimeout(done, 230)); });
+            };
+            const speaker = host.querySelector('[aria-label="朗读 Mach dir keine Sorgen."]')!;
+            await swipe(speaker); expect(mocks.unsaveSentence).not.toHaveBeenCalled();
+            await swipe(speaker.parentElement!); expect(mocks.unsaveSentence).toHaveBeenCalledTimes(1);
+            await swipe(host.querySelector('[aria-label="把 sich lohnen 加入生词本"]')!); expect(mocks.unsaveSentence).toHaveBeenCalledTimes(2);
+            expect(mocks.addWord).not.toHaveBeenCalled();
+        });
+
+        it('存过的句子里，还没存的重点词点一下就加进生词本，用这句话作例句', async () => {
+            mocks.addWord.mockResolvedValue(true);
+            await act(async () => root.render(<App />));
+            // 已经有的只打勾，不分大小写
+            expect(host.querySelector('[aria-label="把 Die Sorge 加入生词本"]')).toBeNull(); expect(host.querySelectorAll('[aria-label="已在生词本"]')).toHaveLength(1);
+            await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="把 sich lohnen 加入生词本"]')!.click());
+            expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ word: 'sich lohnen', meaning: '值得', language: 'de', example: 'Mach dir keine Sorgen.', exampleCn: '别担心。', category: 'formal' }), expect.objectContaining({ silent: true }));
+            expect(mocks.showToast).toHaveBeenLastCalledWith('success', '已加入生词本');
+        });
+
+        it('接连点几个重点词，一个一个都存上；没轮到就换了账号的不存', async () => {
+            mocks.sentences = [sentence('s-many', { sentence: 'Ich brauche Mehl und Zucker.', keywords: ['das Mehl', 'der Zucker', 'brauchen'].map((word) => ({ word, meaning: word })) })];
+            const finish: ((ok: boolean) => void)[] = [];
+            mocks.addWord.mockImplementation(() => new Promise<boolean>((done) => finish.push(done)));
+            await act(async () => root.render(<App />));
+            const chip = (word: string) => host.querySelector<HTMLButtonElement>(`[aria-label="把 ${word} 加入生词本"]`)!, added = () => mocks.addWord.mock.calls.map(([{ word }]) => word);
+            await act(async () => chip('das Mehl').click()); await act(async () => { chip('das Mehl').click(); chip('der Zucker').click(); });
+            expect(added()).toEqual(['das Mehl']); expect([chip('das Mehl').disabled, chip('der Zucker').disabled, chip('brauchen').disabled]).toEqual([true, true, false]);
+            await act(async () => finish[0](true)); expect(added()).toEqual(['das Mehl', 'der Zucker']); expect(chip('das Mehl').disabled).toBe(false);
+            await act(async () => chip('brauchen').click());
+            mocks.user = { id: 'user-b', email: 'b@example.invalid' }; await act(async () => root.render(<App />)); expect(chip('brauchen').disabled).toBe(false);
+            mocks.showToast.mockClear(); await act(async () => finish[1](true)); expect(added()).toHaveLength(2); expect(mocks.showToast).not.toHaveBeenCalled();
+        });
+
+        it('首页正在问的词，重点词里写着它意思的句子先遮住', async () => {
+            mocks.home = { day: '2027-03-10', held: false, revealed: false, question: { id: 'word:w-de#1', attempt: 1, item: { key: 'word:w-de', kind: 'recall', word: words[0] } } };
+            await act(async () => root.render(<App />));
+            expect(listed()).toEqual(['1月2日(3)', '和上面那道题有关，答完再显示', 'It slipped my mind.', '和上面那道题有关，答完再显示', '1月1日(1)', 'ferry']);
+            mocks.home = { ...mocks.home, revealed: true }; await act(async () => root.render(<App />));
+            expect(listed()).toContain('Mach dir keine Sorgen.');
+        });
+
+        it('只存过句子也能导出和筛选今日新增', async () => {
+            mocks.words = []; mocks.sentences = [sentence('s-de', { sentence: 'Mach dir keine Sorgen.' })];
+            await act(async () => root.render(<App />));
+            expect(button('导出')).toBeTruthy(); expect(listed()).toHaveLength(2);
+            await act(async () => button('0今日新增').click());
+            expect(host.textContent).toContain('今天还没有新增');
+            mocks.sentences = []; await act(async () => root.render(<App />)); await act(async () => tab('全部').click());
+            expect(host.textContent).toContain('还没有单词和句子'); expect(button('导出')).toBeUndefined();
+        });
     });
 
     describe('复习页面', () => {

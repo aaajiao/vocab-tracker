@@ -58,26 +58,30 @@ export const TABS = [
     { id: 'review' as const, label: '📖 复习' },
     { id: 'en' as const, label: '🇬🇧 英语' },
     { id: 'de' as const, label: '🇩🇪 德语' },
-    { id: 'saved' as const, label: '⭐ 收藏' }
+    { id: 'saved' as const, label: '💬 句子' }
 ] as const;
 
 export type TabId = 'all' | 'en' | 'de' | 'saved' | 'review';
 
 // ==================== Sentence Source Types ====================
-// 收藏句子来源类型的展示文案（含用户直接输入的句子 input）
+// 句子来源类型的展示文案（含用户直接输入的句子 input）
 export const SOURCE_TYPE_LABELS = {
     combined: '组合造句',
     word: '单词例句',
     input: '我的句子'
 } as const;
 
-// 句子输入的语域(register) → 收藏时 scene 字段的中文标签。
+// 句子输入的语域(register) → 保存时 scene 字段的中文标签。
 // 复用 CATEGORY_CONFIG 的中文标签（日常/专业/正式），非法或缺省时返回 null。
 export function sceneFromRegister(register?: 'daily' | 'professional' | 'formal' | null): string | null {
     if (register === 'daily' || register === 'professional' || register === 'formal') {
         return CATEGORY_CONFIG[register].label;
     }
     return null;
+}
+/** 反过来：scene 里写的是语域时返回对应的分类；组合造句的场景（如「在厨房」）不是，返回 null。 */
+export function registerFromScene(scene: string | null): 'daily' | 'professional' | 'formal' | null {
+    return (['daily', 'professional', 'formal'] as const).find(register => CATEGORY_CONFIG[register].label === scene) ?? null;
 }
 
 // ==================== Sentence Heuristic Thresholds ====================

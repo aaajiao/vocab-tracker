@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { sceneFromRegister, SOURCE_TYPE_LABELS } from './constants';
+import { registerFromScene, sceneFromRegister, SOURCE_TYPE_LABELS } from './constants';
 
 describe('sceneFromRegister', () => {
     it('把三个合法语域映射为中文标签', () => {
@@ -12,6 +12,13 @@ describe('sceneFromRegister', () => {
         expect(sceneFromRegister()).toBeNull();
         expect(sceneFromRegister(null)).toBeNull();
         expect(sceneFromRegister(undefined)).toBeNull();
+    });
+});
+
+describe('registerFromScene', () => {
+    it('认得出保存时写进去的语域，场景描述不算', () => {
+        for (const register of ['daily', 'professional', 'formal'] as const) expect(registerFromScene(sceneFromRegister(register))).toBe(register);
+        for (const scene of [null, '', '在厨房']) expect(registerFromScene(scene)).toBeNull();
     });
 });
 
