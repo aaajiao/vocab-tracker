@@ -69,7 +69,7 @@ export function StoryText({ id, language, content, count, gaps, solved, solvedRe
                             <div className="flex items-start gap-1 text-sm text-slate-500 dark:text-slate-400">
                                 <span className="flex-1 min-w-0 py-1 break-words">{cn}</span>
                                 {/* 读出来就是答案 */}
-                                {!asking && <span className="-my-1"><SpeakButton id={`story-${id}-${index}`} text={text} language={language} label="朗读这句" {...speech} /></span>}
+                                {!asking && <span className="-my-1"><SpeakButton id={`story-${id}-${index}`} text={text} language={language} kind="sentence" label="朗读这句" {...speech} /></span>}
                             </div>
                         )}
                     </div>

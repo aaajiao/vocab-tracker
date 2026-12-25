@@ -3,6 +3,7 @@
 // 复习功能类型：单一定义在 services/srs.ts，这里 re-export 供全局按 '../types' 引用
 export type { ReviewGrade, ReviewState } from './services/srs';
 import type { EntryGroup } from './services/entries';
+import type { SpeechKind } from './services/audioCache';
 
 // Word type from database
 export interface Word {
@@ -153,7 +154,7 @@ export interface VirtualEntryListProps {
     deleteWord: (id: string) => void;
     editWord: (word: Word) => void;
     editSentence: (sentence: SavedSentence) => void;
-    speakWord: (text: string, language: string, setSpeakingId: (id: string | null) => void, wordId: string, apiKey: string, onCacheUpdate?: (key: string) => void) => Promise<void>;
+    speakWord: (text: string, language: string, kind: SpeechKind, setSpeakingId: (id: string | null) => void, wordId: string, apiKey: string, onCacheUpdate?: (key: string) => void) => Promise<void>;
     setSpeakingId: (id: string | null) => void;
     speakingId: string | null;
     apiKey: string;

@@ -1,7 +1,9 @@
 // TTS (Text-to-Speech) service with IndexedDB caching
 
-import { getCachedAudio, setCachedAudio, generateCacheKey, clearAudioCache as clearStoredAudio } from './audioCache';
-import { generateSpeech, SpeechGenerationError } from './realtimeSpeech';
+import type { SpeechKind } from './audioCache';
+import type { Speech } from './realtimeSpeech';
+import { getCachedAudio, setCachedAudio, dropOldWordAudio, generateCacheKey, oldWordKey, clearAudioCache as clearStoredAudio } from './audioCache';
+import { generateSpeech, saidAsWritten, SpeechGenerationError } from './realtimeSpeech';
 
 // Memory cache for current session (Blob URLs)
 const sessionCache = new Map<string, string>();
@@ -33,10 +35,33 @@ export function stopSpeaking(): void {
     stopCurrentPlayback();
 }
 
+// 生成一段朗读；临时错误最多重试一次，永久错误直接交给调用方。
+async function generate(text: string, language: string, kind: SpeechKind, apiKey: string, signal: AbortSignal): Promise<Speech> {
+    try {
+        return await generateSpeech(text, language, kind, apiKey, signal);
+    } catch (error) {
+        if (signal.aborted || !(error instanceof SpeechGenerationError) || !error.retryable) throw error;
+        // 等待期间切换朗读也必须立即退出，不能重新打开旧连接。
+        await new Promise<void>((resolve, reject) => {
+            const cancel = () => {
+                clearTimeout(timer);
+                reject(new DOMException('Playback superseded', 'AbortError'));
+            };
+            const timer = setTimeout(() => {
+                signal.removeEventListener('abort', cancel);
+                resolve();
+            }, 500);
+            signal.addEventListener('abort', cancel, { once: true });
+        });
+        return await generateSpeech(text, language, kind, apiKey, signal);
+    }
+}
+
 // OpenAI Text-to-Speech with persistent IndexedDB caching
 export async function speakWord(
     text: string,
     language: string,
+    kind: SpeechKind,
     setSpeakingId: (id: string | null) => void,
     wordId: string,
     apiKey: string,
@@ -52,7 +77,7 @@ export async function speakWord(
     setSpeakingId(wordId);
 
     // Cache key
-    const cacheKey = generateCacheKey(language, text);
+    const cacheKey = generateCacheKey(language, text, kind);
 
     // Fallback to browser speech synthesis
     const useBrowserTTS = () => {
@@ -124,6 +149,21 @@ export async function speakWord(
         });
     };
 
+    // 生成不了时：单词先用换模型以前的旧录音，没有再用浏览器朗读。旧录音不存进内存，下次点仍会重新生成。
+    const fallBack = async () => {
+        const old = kind === 'word' ? await getCachedAudio(oldWordKey(language, text)) : null;
+        if (!isCurrent()) return;
+        if (old) {
+            const url = URL.createObjectURL(old);
+            const result = await playAudio(url);
+            // 浏览器只许在点按的当下播放（iPhone）：留在内存里，再点一次就能播；重新打开后仍会重新生成
+            if (result === 'blocked') sessionCache.set(cacheKey, url);
+            else URL.revokeObjectURL(url);
+            if (result === 'ended' || result === 'interrupted' || !isCurrent()) return;
+        }
+        useBrowserTTS();
+    };
+
     // 1. Check session cache (fastest - already have blob URL)
     if (sessionCache.has(cacheKey)) {
         const result = await playAudio(sessionCache.get(cacheKey)!);
@@ -158,51 +198,49 @@ export async function speakWord(
         console.warn('IndexedDB cache check failed:', e);
     }
 
-    // 3. If no API key, use browser TTS
-    if (!apiKey) {
+    // 3. 没有密钥或已经断网：用设备上现有的，不必等生成失败
+    if (!apiKey || !navigator.onLine) {
         if (!isCurrent()) return;
-        useBrowserTTS();
+        await fallBack();
         if (isCurrent()) setSpeakingId(null);
         return;
     }
 
     if (!isCurrent()) return;
 
-    // 4. 通过 Realtime 生成完整 WAV；永久错误立即回退，临时错误最多重试一次。
+    // 4. 通过 Realtime 生成完整 WAV。
     const controller = new AbortController();
     currentGeneration = controller;
     try {
-        let audioBlob: Blob;
+        let speech: Speech;
+        let faithful = true;
         try {
-            audioBlob = await generateSpeech(text, language, apiKey, controller.signal);
-        } catch (error) {
-            if (controller.signal.aborted || !isCurrent()) return;
-            if (!(error instanceof SpeechGenerationError) || !error.retryable) throw error;
-            // 等待期间切换朗读也必须立即退出，不能重新打开旧连接。
-            await new Promise<void>((resolve, reject) => {
-                const cancel = () => {
-                    clearTimeout(timer);
-                    reject(new DOMException('Playback superseded', 'AbortError'));
-                };
-                const timer = setTimeout(() => {
-                    controller.signal.removeEventListener('abort', cancel);
-                    resolve();
-                }, 500);
-                controller.signal.addEventListener('abort', cancel, { once: true });
-            });
-            audioBlob = await generateSpeech(text, language, apiKey, controller.signal);
+            speech = await generate(text, language, kind, apiKey, controller.signal);
+            // 单词念的和写的不一样就重来一次。还是不一样，可能真念错了，也可能只是缩写之类的写法不同：
+            // 这次照样播放，但不存到设备上，免得错的一直留着。
+            if (kind === 'word' && !saidAsWritten(text, speech.said)) {
+                try {
+                    speech = await generateSpeech(text, language, kind, apiKey, controller.signal);
+                } catch (error) {
+                    if (controller.signal.aborted) throw error;
+                }
+                faithful = saidAsWritten(text, speech.said);
+            }
         } finally {
             if (currentGeneration === controller) currentGeneration = null;
         }
         if (!isCurrent() || controller.signal.aborted) return;
 
         // 5. 只有完整生成成功的音频才进入缓存。
-        const audioUrl = URL.createObjectURL(audioBlob);
+        const audioUrl = URL.createObjectURL(speech.audio);
 
         // Save to IndexedDB (persistent) and session cache
-        await setCachedAudio(cacheKey, audioBlob).catch(e => {
-            console.warn('Failed to save to IndexedDB:', e);
-        });
+        if (faithful) {
+            await setCachedAudio(cacheKey, speech.audio).catch(e => {
+                console.warn('Failed to save to IndexedDB:', e);
+            });
+            if (kind === 'word') void dropOldWordAudio(language, text);
+        }
         sessionCache.set(cacheKey, audioUrl);
         if (onCacheUpdate) onCacheUpdate(cacheKey);
 
@@ -216,9 +254,9 @@ export async function speakWord(
         }
     } catch (e) {
         if (!isCurrent() || controller.signal.aborted) return;
-        // 不记录上游事件或凭证；朗读失败时继续使用浏览器语音。
-        console.warn('语音生成或播放失败，已切换浏览器朗读');
-        useBrowserTTS();
+        // 不记录上游事件或凭证；朗读失败时继续使用旧录音或浏览器语音。
+        console.warn('语音生成或播放失败，已改用旧录音或浏览器朗读');
+        await fallBack();
     }
     if (isCurrent()) setSpeakingId(null);
 }

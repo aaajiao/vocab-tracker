@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import type { SpeechKind } from '../services/audioCache';
 import { Icons } from './Icons';
 import { speakWord } from '../services/tts';
 import { generateCacheKey } from '../services/audioCache';
@@ -15,14 +16,15 @@ interface SpeakButtonProps extends SpeechProps {
     id: string;
     text: string;
     language: 'en' | 'de';
+    kind: SpeechKind;
     label: string;
     onStart?: () => void;
 }
 
 // 喇叭：正在读、已缓存、没缓存三种样子
-function SpeakButton({ id, text, language, label, onStart, speakingId, setSpeakingId, apiKey, cachedKeys, setCachedKeys }: SpeakButtonProps) {
+function SpeakButton({ id, text, language, kind, label, onStart, speakingId, setSpeakingId, apiKey, cachedKeys, setCachedKeys }: SpeakButtonProps) {
     const speaking = speakingId === id;
-    const cached = cachedKeys.has(generateCacheKey(language, text));
+    const cached = cachedKeys.has(generateCacheKey(language, text, kind));
     return (
         <button
             type="button"
@@ -32,7 +34,7 @@ function SpeakButton({ id, text, language, label, onStart, speakingId, setSpeaki
                     ? 'text-blue-400/80 dark:text-blue-400/60 hover:bg-slate-100 dark:hover:bg-slate-700'
                     : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700'
                 }`}
-            onClick={() => { onStart?.(); void speakWord(text, language, setSpeakingId, id, apiKey, (key) => setCachedKeys((previous) => new Set(previous).add(key))); }}
+            onClick={() => { onStart?.(); void speakWord(text, language, kind, setSpeakingId, id, apiKey, (key) => setCachedKeys((previous) => new Set(previous).add(key))); }}
             aria-label={label}
             title={label}
         >

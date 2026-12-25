@@ -6,6 +6,7 @@ import { GRADE_GUARD, LANGUAGE_CONFIG } from '../constants';
 import { stopSpeaking } from '../services/tts';
 import { findTargets, locateParts, type Span } from '../services/cloze';
 import type { ReviewItem } from '../services/dailyPlan';
+import type { SpeechKind } from '../services/audioCache';
 
 interface ReviewCardProps extends SpeechProps {
     item: ReviewItem;
@@ -124,8 +125,8 @@ function ReviewCard({
         return <>{fresh.sentenceCn.slice(0, at)}<span className="underline decoration-2 decoration-amber-400 dark:decoration-amber-500 underline-offset-4">{fresh.targetCn}</span>{fresh.sentenceCn.slice(at + fresh.targetCn.length)}</>;
     };
 
-    const speaker = (text: string, label: string, id = `review-${item.key}`) => (
-        <SpeakButton id={id} text={text} language={language} label={label} onStart={() => { readingHere.current = true; }}
+    const speaker = (text: string, of: SpeechKind, id = `review-${item.key}`) => (
+        <SpeakButton id={id} text={text} language={language} kind={of} label={of === 'word' ? '朗读单词' : '朗读整句'} onStart={() => { readingHere.current = true; }}
             speakingId={speakingId} setSpeakingId={setSpeakingId} apiKey={apiKey} cachedKeys={cachedKeys} setCachedKeys={setCachedKeys} />
     );
 
@@ -201,7 +202,7 @@ function ReviewCard({
                 {!revealed && (kind === 'triage' || kind === 'recall') && word && (
                     <div className={`flex-1 flex items-center justify-center text-center ${inline ? 'flex-wrap gap-x-2 gap-y-1' : 'flex-col gap-3'}`}>
                         <div lang={language} className={`max-w-full font-bold text-slate-800 dark:text-slate-100 hyphens-auto wrap-anywhere ${inline ? 'text-2xl' : 'text-3xl'}`}>{word.word}</div>
-                        {speaker(word.word, '朗读单词')}
+                        {speaker(word.word, 'word')}
                         <div className={`text-xs text-slate-400 dark:text-slate-500 ${inline ? 'w-full' : ''}`}>先想出意思，再看答案</div>
                     </div>
                 )}
@@ -238,7 +239,7 @@ function ReviewCard({
                     <>
                         <div className="flex items-center gap-2 flex-wrap">
                             <span lang={language} className="min-w-0 text-2xl font-bold text-slate-800 dark:text-slate-100 hyphens-auto wrap-anywhere">{word.word}</span>
-                            {speaker(word.word, '朗读单词')}
+                            {speaker(word.word, 'word')}
                             {word.category && (
                                 <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${getCategoryClass(word.category)}`}>{getCategoryLabel(word.category)}</span>
                             )}
@@ -249,7 +250,7 @@ function ReviewCard({
                             <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-lg border border-slate-100 dark:border-slate-800">
                                 <div className="flex items-start gap-1">
                                     <div lang={language} className="flex-1 min-w-0 text-lg text-slate-800 dark:text-slate-100 leading-relaxed wrap-anywhere">{mark(fresh.sentence, freshTargets)}</div>
-                                    {speaker(fresh.sentence, '朗读整句', `review-${item.key}-sentence`)}
+                                    {speaker(fresh.sentence, 'sentence', `review-${item.key}-sentence`)}
                                 </div>
                                 <div className="text-sm text-slate-500 dark:text-slate-400 break-words">{fresh.sentenceCn}</div>
                                 {others.length > 0 && (
@@ -285,7 +286,7 @@ function ReviewCard({
                     <>
                         <div className="flex items-start gap-2">
                             <div lang={language} className="flex-1 min-w-0 text-xl leading-relaxed font-semibold text-slate-800 dark:text-slate-100 wrap-anywhere">{sentence.sentence}</div>
-                            {speaker(sentence.sentence, '朗读整句')}
+                            {speaker(sentence.sentence, 'sentence')}
                         </div>
                         <div className="text-sm text-slate-500 dark:text-slate-400 break-words">{sentence.sentence_cn}</div>
                         {written}

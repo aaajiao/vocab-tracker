@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef } from 'react';
 import type { Word } from '../types';
-import { deleteCachedAudio, generateCacheKey } from '../services/audioCache';
+import { forgetAudio } from '../services/audioCache';
 import { addPendingWord, markWordDeleted, wordBody } from '../services/wordsCache';
 import { getMaterialOperations, readMaterials, cancelUnsentMaterial, enqueueMaterial, isHeld, materialConfirmed, materialOperation, confirmedRecordId, releaseMaterial } from '../services/materialStore';
 import { retryMaterialOperation, syncMaterialOperations, wordFromApi } from '../services/materialQueue';
@@ -107,8 +107,8 @@ export function useWords({ userId, isOnline = true, onLoadComplete, showToast, o
             const operation = await markWordDeleted(id, userId, UNDO_HOLD); if (!isCurrent()) return null;
             for (const fingerprint of intents.current.keys()) if (fingerprint.startsWith(`${userId}:`)) intents.current.delete(fingerprint);
             await loadLocal(); pendingNotice();
-            const forgetAudio = () => { void deleteCachedAudio(generateCacheKey(word.language, word.word)).catch(() => {}); };
-            if (operation) sendAfterUndo(operation, forgetAudio); else forgetAudio();
+            const forget = () => { void forgetAudio(word.language, word.word, 'word').catch(() => {}); };
+            if (operation) sendAfterUndo(operation, forget); else forget();
             return word;
         } catch { if (isCurrent()) showToast?.('error', '无法保存删除操作，词汇仍保留。'); return null; }
     }, [userId, isCurrent, loadLocal, sendAfterUndo, onPendingChange, showToast]);

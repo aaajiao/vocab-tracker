@@ -81,7 +81,7 @@ describe('复习页面', () => {
                 expect(labels().some((text) => text?.startsWith('朗读'))).toBe(false);
                 await wait(); await click('看答案'); await click(kind === 'sentence' ? '朗读整句' : '朗读单词');
             }
-            expect(speak.mock.calls.map((call) => call.slice(0, 2))).toEqual([['das Haus', 'de'], ['Ich komme gleich.', 'de']]);
+            expect(speak.mock.calls.map((call) => call.slice(0, 3))).toEqual([['das Haus', 'de', 'word'], ['Ich komme gleich.', 'de', 'sentence']]);
             await session(ask('recall'));
             expect(labels()).toContain('朗读单词');
         });
@@ -125,7 +125,7 @@ describe('复习页面', () => {
             // 原来的例句只在这句被否掉时才出现
             expect(host.textContent).not.toContain('neben dem');
             await click('朗读整句');
-            expect(speak.mock.calls[0].slice(0, 2)).toEqual([fresh.sentence, 'de']);
+            expect(speak.mock.calls[0].slice(0, 3)).toEqual([fresh.sentence, 'de', 'sentence']);
             await wait(); await click('想起来了');
             expect(grade).toHaveBeenCalledExactlyOnceWith('gap:a#1', 'known');
         });

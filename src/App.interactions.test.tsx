@@ -11,7 +11,9 @@ import { STORAGE_KEYS } from './constants';
 
 const mocks = vi.hoisted(() => ({ findSaved: vi.fn((_sentence: string, _language: 'en' | 'de') => null as SavedSentence | null), unsaveSentence: vi.fn(async (_id: string) => null as SavedSentence | null), today: { mode: 'steady', practice: 0, triage: 0, repeats: 0, remaining: 0, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 } as ReviewToday, home: null as HomeQuestion | null, story: null as unknown as StoryView, gradeWord: vi.fn(async () => true), grade: vi.fn(async () => true), session: null as ReviewSessionData | null, addWord: vi.fn(), addWords: vi.fn(), saveSentence: vi.fn(), showToast: vi.fn(), detectAndAnalyze: vi.fn(), getAIContent: vi.fn(), syncNow: vi.fn(), syncComplete: (() => {}) as (result: SyncResult) => void, applyEdits: vi.fn(), generateVocabularyExpansion: vi.fn(), isOnline: true, pendingWordIds: new Set<string>(), sentences: [] as SavedSentence[], pendingSentenceIds: new Set<string>(), pendingCount: 0, failedCount: 0, wordsLoading: false, syncing: false, savingId: null as string | null, words: [] as unknown[], user: { id: 'user-a', email: 'test@example.invalid' } }));
 const stable = vi.hoisted(() => ({ noop: () => {}, refresh: async () => {}, reviewRefresh: vi.fn(async () => {}) }));
+const speak = vi.hoisted(() => vi.fn());
 vi.mock('./supabaseClient', () => ({ supabase: { auth: {} } }));
+vi.mock('./services/tts', async (original) => ({ ...await original<typeof import('./services/tts')>(), speakWord: speak }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user, loading: false, showPasswordUpdate: false, setShowPasswordUpdate: stable.noop, logout: stable.refresh }) }));
 vi.mock('./hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light', toggleTheme: stable.noop }) }));
 vi.mock('./hooks/useToast', () => ({ useToast: () => ({ toasts: [], showToast: mocks.showToast, dismissToast: stable.noop }) }));
@@ -678,6 +680,16 @@ describe('App draft and save recovery', () => {
             await swipe(speaker.parentElement!); expect(mocks.unsaveSentence).toHaveBeenCalledTimes(1);
             await swipe(host.querySelector('[aria-label="把 sich lohnen 加入生词本"]')!); expect(mocks.unsaveSentence).toHaveBeenCalledTimes(2);
             expect(mocks.addWord).not.toHaveBeenCalled();
+        });
+
+        it('列表里点单词按单词朗读，点句子按句子朗读，各用各的录音', async () => {
+            mocks.words = [{ id: 'w1', word: 'Sorge', meaning: '担忧', language: 'de', example: '', exampleCn: '', category: '', date: '2027-03-10', timestamp: 1 }]; mocks.sentences = [sentences[0]];
+            await act(async () => root.render(<App />));
+            for (const text of ['Sorge', 'Mach dir keine Sorgen.']) await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="朗读 ${text}"]`)!.click());
+            expect(speak.mock.calls.map((call) => call.slice(0, 3))).toEqual([['Sorge', 'de', 'word'], ['Mach dir keine Sorgen.', 'de', 'sentence']]);
+            // 录音存好后，喇叭变成“已缓存”的样子
+            const icon = () => host.querySelector('[aria-label="朗读 Sorge"] span[aria-hidden]')!.className, before = icon();
+            await act(async () => speak.mock.calls[0][6]('word_de_sorge')); expect(icon()).not.toBe(before);
         });
 
         it('存过的句子里，还没存的重点词点一下就加进生词本，用这句话作例句', async () => {
