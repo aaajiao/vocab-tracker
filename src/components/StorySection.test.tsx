@@ -75,6 +75,14 @@ describe('连载小故事', () => {
         await show(); await click('Um drei klingelt'); expect(host.textContent).toContain('三点，电话响了。'); expect(host.querySelectorAll('[aria-label=朗读这句]')).toHaveLength(1);
         await click('Es ist'); expect(host.textContent).toContain('偏偏是12号房。'); expect(host.querySelectorAll('[aria-label=朗读这句]')).toHaveLength(1);
     });
+    it('摆出来的选项不因为别处存了新词而换位置；选项里的词删掉了才重新挑，刚换上的先不算点', async () => {
+        await show(); const before = options(), more = [...words, ...['Nebel', 'rennen', 'mutig', 'Zaun', 'gestern'].map((word, index) => make(`new-${index}`, word, `新词${'甲乙丙丁戊'[index]}`))];
+        for (let count = words.length + 1; count <= more.length; count++) { await show({ library: more.slice(0, count) }); expect(options()).toEqual(before); }
+        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+        const gone = before.find((word) => word !== 'ausgerechnet')!; await show({ library: more.filter(({ word }) => word !== gone) });
+        expect(options()).toHaveLength(4); expect(options()).toContain('ausgerechnet'); expect(options()).not.toContain(gone);
+        await act(async () => button('ausgerechnet').click()); expect(grade).not.toHaveBeenCalled(); await click('ausgerechnet'); expect(grade).toHaveBeenCalledOnce();
+    });
     it('写好之后删掉的词不再问，照原文显示', async () => {
         await show({ library: words.filter(({ id }) => id !== 'b') });
         expect(host.textContent).toContain('Es ist ausgerechnet Zimmer 12.'); expect(host.querySelector('[role=img]')!.textContent).toBe('低声说');

@@ -115,8 +115,8 @@ const SEPARABLE = /^(?!antworten$|hindern$|herrschen$|angeln$)(?:zusammen|entgeg
 const NOT_VERBS = /^(?:mein(?:e[nrsm]?)?|weil|schon|mehr|während|mal|acht|leid|heiß|buch|schein|fall)$/;
 /** 碰巧像是加了词尾的：letter 不是 let，early 不是 ear。 */
 const NOT_FORMS = /^(?:early|(?:letter|matter|corner|flower|number|summer|tower|shower|manner|counter|dinner|better)s?)$/;
-/** 「Kommst du mit nach Hause?」：紧跟着又是一个介词，前面那个也是可分前缀。 */
-const PREPOSITION = /^\s+(?:nach|zu|zum|zur|in|ins|im|bei|beim|von|vom|aus|auf|an|am|mit|für)(?!\p{L})/iu;
+/** 「Kommst du mit nach Hause?」「Er sieht aus wie ein Clown.」：紧跟着又是一个介词或 wie、als，前面那个也是可分前缀。 */
+const PREPOSITION = /^\s+(?:nach|zu|zum|zur|in|ins|im|bei|beim|von|vom|aus|auf|an|am|ans|mit|damit|für|durch|über|unter|vor|gegen|ohne|statt|wegen|wie|als|so)(?!\p{L})/iu;
 /** 一句话里有没有这个词的别的形式。按词类各用各的词尾，免得把 sich 当成 sicher、把 store 当成 story。太短的认不准，不查。 */
 function inflected(word: Word): (text: string) => boolean {
     const base = withoutArticle(word.word).toLowerCase().replace(/^sich\s+/, '');

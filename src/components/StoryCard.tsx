@@ -100,7 +100,14 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
     }, [content, words]);
     const current = asked.find(({ index }) => !(index in answers));
     const count = current ? current.gap.sentence + 1 : content.sentences.length;
-    const options = useMemo(() => current ? gapOptions(current.gap, words) : [], [current?.gap, words]);
+    // 一个空的选项摆出来就不动：读到一半存了或同步来一个新词，也不在手指下面换位置。选项里的词删掉了才重新挑
+    const [offered, setOffered] = useState({ gap: '', ids: [] as string[] });
+    const gapId = current ? `${story.id}-${number}-${current.index}` : '';
+    let options = offered.gap === gapId ? offered.ids.flatMap((id) => words.filter((word) => word.id === id)) : [];
+    if (current && (offered.gap !== gapId || options.length < offered.ids.length)) {
+        options = gapOptions(current.gap, words);
+        setOffered({ gap: gapId, ids: options.map(({ id }) => id) });
+    }
     const gaps = new Map(asked.filter(({ index }) => index in answers || index === current?.index).map(({ gap, index }) => {
         const right = answers[index], wrong = picked[index], word = words.find(({ id }) => id === gap.wordId);
         const note = right === false ? `${wrong ? `${wrong.word} 是「${shortMeaning(wrong)}」，` : ''}这里是 ${word?.word}：${gap.cn}` : undefined;
@@ -116,6 +123,7 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
         (solvedRef.current ?? footRef.current)?.focus({ preventScroll: true });
         footRef.current?.scrollIntoView?.({ block: 'nearest', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     }, [step]);
+    useEffect(() => { changedAt.current = Date.now(); }, [offered]);
 
     const choose = useCallback(async (word: Word | null) => {
         // 选项就在手指下面换了内容：连点的第二下不算
