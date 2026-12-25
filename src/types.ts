@@ -155,7 +155,7 @@ export interface VirtualEntryListProps {
     /** 句子卡片上的重点词：是否已在生词本，点一下加进去。 */
     keywordStatus: (word: string, language: 'en' | 'de') => 'saved' | 'pending' | null;
     addKeyword: (keyword: SentenceKeyword, sentence: SavedSentence) => void;
-    savingKeyword: string | null;
+    savingKeywords: string[];
 }
 
 export interface SentenceInput {

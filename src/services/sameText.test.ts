@@ -19,12 +19,18 @@ describe('同一句话', () => {
 });
 
 describe('同一个词', () => {
-    const word = (text: string, language: 'en' | 'de' = 'de'): Word => ({ id: `${language}:${text}`, word: text, meaning: '', language, example: '', exampleCn: '', category: '', date: '', timestamp: 0 });
+    const word = (text: string, language: 'en' | 'de' = 'de', meaning = ''): Word => ({ id: `${language}:${text}`, word: text, meaning, language, example: '', exampleCn: '', category: '', date: '', timestamp: 0 });
     const find = wordFinder([word('Haus'), word('die Zutat'), word('essen'), word('der See'), word('die'), word('Appointment', 'en')]);
     it('德语名词带不带冠词都算，大小写不算区别', () => {
         for (const text of ['Haus', ' haus ', 'das Haus', 'Das Haus']) expect(find(text, 'de')?.word).toBe('Haus');
         expect(find('Zutat', 'de')?.word).toBe('die Zutat'); expect(find('die zutat', 'de')?.word).toBe('die Zutat');
         expect(find('appointment', 'en')?.word).toBe('Appointment');
+    });
+    it('存的不带冠词、释义里写着冠词的，冠词不同就是另一个词', () => {
+        const named = wordFinder([word('Steuer', 'de', 'das Steuer; 方向盘'), word('Joghurt', 'de', 'der/das Joghurt; 酸奶'), word('Band', 'de', '乐队')]);
+        expect(named('das Steuer', 'de')).toBeDefined(); expect(named('Steuer', 'de')).toBeDefined(); expect(named('die Steuer', 'de')).toBeUndefined();
+        expect(named('das Joghurt', 'de')).toBeDefined(); expect(named('Der Joghurt', 'de')).toBeDefined(); expect(named('die Joghurt', 'de')).toBeUndefined();
+        expect(named('die Band', 'de')).toBeDefined();
     });
     it('动词和名词、冠词不同的名词、另一种语言的都不算', () => {
         expect(find('das Essen', 'de')).toBeUndefined(); expect(find('die See', 'de')).toBeUndefined();

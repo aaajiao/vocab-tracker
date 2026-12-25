@@ -629,6 +629,10 @@ describe('App draft and save recovery', () => {
             await act(async () => tab('复习').click()); await act(async () => finish(true));
             expect(current()).toContain('复习');
             await act(async () => tab('全部').click()); expect(host.querySelector('[aria-label="单词、短语或句子原文"]')).toBeNull();
+            // 在别的标签里接着搜的内容也留着
+            await act(async () => button('添加').click()); await input('单词、短语或句子原文', 'neu'); await input('中文翻译', '新的'); await act(async () => button('保存').click());
+            await act(async () => tab('德语').click()); await search('Sorge'); await act(async () => finish(true));
+            expect(current()).toContain('德语'); expect(host.querySelector<HTMLInputElement>('[aria-label="搜索词汇或输入新内容"]')!.value).toBe('Sorge');
         });
 
         it('存过「Vorsicht!」这样一句话，仍然可以把 Vorsicht 当单词添加', async () => {
@@ -680,6 +684,20 @@ describe('App draft and save recovery', () => {
             await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="把 sich lohnen 加入生词本"]')!.click());
             expect(mocks.addWord).toHaveBeenCalledWith(expect.objectContaining({ word: 'sich lohnen', meaning: '值得', language: 'de', example: 'Mach dir keine Sorgen.', exampleCn: '别担心。', category: 'formal' }), expect.objectContaining({ silent: true }));
             expect(mocks.showToast).toHaveBeenLastCalledWith('success', '已加入生词本');
+        });
+
+        it('接连点几个重点词，一个一个都存上；没轮到就换了账号的不存', async () => {
+            mocks.sentences = [sentence('s-many', { sentence: 'Ich brauche Mehl und Zucker.', keywords: ['das Mehl', 'der Zucker', 'brauchen'].map((word) => ({ word, meaning: word })) })];
+            const finish: ((ok: boolean) => void)[] = [];
+            mocks.addWord.mockImplementation(() => new Promise<boolean>((done) => finish.push(done)));
+            await act(async () => root.render(<App />));
+            const chip = (word: string) => host.querySelector<HTMLButtonElement>(`[aria-label="把 ${word} 加入生词本"]`)!, added = () => mocks.addWord.mock.calls.map(([{ word }]) => word);
+            await act(async () => chip('das Mehl').click()); await act(async () => { chip('das Mehl').click(); chip('der Zucker').click(); });
+            expect(added()).toEqual(['das Mehl']); expect([chip('das Mehl').disabled, chip('der Zucker').disabled, chip('brauchen').disabled]).toEqual([true, true, false]);
+            await act(async () => finish[0](true)); expect(added()).toEqual(['das Mehl', 'der Zucker']); expect(chip('das Mehl').disabled).toBe(false);
+            await act(async () => chip('brauchen').click());
+            mocks.user = { id: 'user-b', email: 'b@example.invalid' }; await act(async () => root.render(<App />)); expect(chip('brauchen').disabled).toBe(false);
+            mocks.showToast.mockClear(); await act(async () => finish[1](true)); expect(added()).toHaveLength(2); expect(mocks.showToast).not.toHaveBeenCalled();
         });
 
         it('首页正在问的词，重点词里写着它意思的句子先遮住', async () => {

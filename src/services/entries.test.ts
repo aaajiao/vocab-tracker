@@ -97,6 +97,9 @@ describe('搜索', () => {
         const hits = (query: string) => list([], saved, { query }).flatMap(([, ids]) => String(ids).split(' '));
         expect(hits("I'm")).toEqual(['im']); expect(hits('i’m late')).toEqual(['im']); expect(hits("it's")).toEqual(['fine']); expect(hits('its fine')).toEqual(['fine']);
         expect(hits("'Ich bin im Haus'")).toEqual(['haus']); expect(hits('c#')).toEqual(['c']);
+        // 符号两边的空格写法不一，都找得到
+        const signs = [sentence('percent', { sentence: 'Die Preise sind um 10 % gestiegen.' }), sentence('or', { sentence: 'Bar und/oder mit Karte.' })];
+        expect(list([], signs, { query: 'um 10% gestiegen' })).toEqual([['句子', 'percent']]); expect(list([], signs, { query: 'und oder' })).toEqual([['句子', 'or']]);
     });
     it('只搜标点时按原样找，不会列出全部', () => {
         expect(found('!')).toEqual([['句子', 'nase']]); expect(found('?')).toEqual([]);

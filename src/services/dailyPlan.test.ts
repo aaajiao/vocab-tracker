@@ -363,9 +363,9 @@ it('列表里会露出答案的：题目本身，用同一句例句的，和重�
     expect(givesAway(item, asked)).toBe(true);
     expect(givesAway(item, word('b', { example: ' Das Haus ist groß. ' }))).toBe(true);
     expect(givesAway(item, sentence('s', { sentence: 'Das Haus ist groß.' }))).toBe(true);
-    expect(givesAway(item, word('c'))).toBe(false);
+    expect(givesAway(item, word('c', { word: 'Baum' }))).toBe(false);
     // 都没有例句不算同一句
-    expect(givesAway({ ...item, word: word('a', { example: '' }) }, word('d', { example: '' }))).toBe(false);
+    expect(givesAway({ ...item, word: word('a', { example: '' }) }, word('d', { word: 'Baum', example: '' }))).toBe(false);
     // 句子卡片上直接写着重点词的意思
     const listed = sentence('k', { sentence: 'Wir suchen ein Haus.', language: asked.language, keywords: [{ word: ` ${asked.word.toUpperCase()}`, meaning: '房子' }] });
     expect(givesAway(item, listed)).toBe(true);
@@ -376,5 +376,7 @@ it('列表里会露出答案的：题目本身，用同一句例句的，和重�
     expect(givesAway(noun, sentence('z', { sentence: 'Die Zutaten sind da.', language: 'de', keywords: [{ word: 'die Zutat', meaning: '配料' }] }))).toBe(true);
     expect(givesAway(noun, sentence('c', { sentence: 'Die Zutaten sind da.', language: 'de', source_type: 'combined', source_words: ['Zutat', 'gemütlich'] }))).toBe(true);
     expect(givesAway(item, sentence('t', { sentence: 'das Haus ist groß' }))).toBe(true);
+    // 同一个名词带冠词又存了一遍
+    expect(givesAway(noun, word('m', { word: 'die Zutat', language: 'de', example: 'Noch eine Zutat.' }))).toBe(true); expect(givesAway(noun, word('o', { word: 'die Zutaten', language: 'de' }))).toBe(false);
     expect(givesAway({ key: 'sentence:x', kind: 'sentence', sentence: sentence('x', { sentence: 'Ein anderer Satz.' }) }, listed)).toBe(false);
 });

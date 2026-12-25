@@ -244,8 +244,9 @@ function App() {
     const accountRef = useRef(user?.id);
     accountRef.current = user?.id;
     const generationSeq = useRef(0);
-    const [savingKeyword, setSavingKeyword] = useState<string | null>(null);
-    const keywordLock = useRef(false);
+    // 正在加进生词本的重点词。可以接连点几个，按先后一个一个存
+    const [savingKeywords, setSavingKeywords] = useState<string[]>([]);
+    const keywordQueue = useRef<{ words: string[]; last: Promise<void> }>({ words: [], last: Promise.resolve() });
     const aiTimeoutRef = useRef<NodeJS.Timeout | null>(null);
     // 由程序填入、已有解析结果的「语言:文本」，防抖自动翻译跳过它；用户一改动文本就失效
     const filledKeyRef = useRef<string | null>(null);
@@ -270,7 +271,7 @@ function App() {
     useLayoutEffect(() => {
         aiSeqRef.current++; generationSeq.current++;
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
-        setIsAdding(false); setShowSettings(false); setEditing(null); setSearchQuery(''); setNewPassword(''); setPasswordError(''); setSavingKeyword(null); keywordLock.current = false;
+        setIsAdding(false); setShowSettings(false); setEditing(null); setSearchQuery(''); setNewPassword(''); setPasswordError(''); setSavingKeywords([]); keywordQueue.current = { words: [], last: Promise.resolve() };
         setInputMode('word'); setSentenceDraft(null); setAiLoading(false); setSentenceAiLoading(false);
         setNewWord(emptyWord('en')); setCorrection(null); chosenLanguageRef.current = null;
         setShowSentence(false); setSentenceData(null); setShowExpansion(false); setExpansionData(null);
@@ -371,8 +372,8 @@ function App() {
         } finally { setRegeneratingId(null); }
     }, [words, apiKey, updateWordExample, regeneratingId, showToast]);
 
-    // 重置并关闭添加表单（单词/句子两种模式共用）
-    const resetAddForm = useCallback(() => {
+    // 关闭添加表单并清空草稿（单词/句子两种模式共用）
+    const closeAddForm = useCallback(() => {
         aiSeqRef.current++;
         chosenLanguageRef.current = null;
         if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
@@ -384,9 +385,9 @@ function App() {
         setAiLoading(false);
         setNewWord(prev => emptyWord(prev.language));
         setCorrection(null);
-        // 搜索框兼作句子/单词输入框，退出添加态时一并清空，否则残留的整句会把列表过滤到只剩这一条。覆盖成功/取消/失败全路径。
-        setSearchQuery('');
     }, []);
+    // 搜索框兼作句子/单词输入框，退出添加态时一并清空，否则残留的整句会把列表过滤到只剩这一条。覆盖成功/取消/失败全路径。
+    const resetAddForm = useCallback(() => { closeAddForm(); setSearchQuery(''); }, [closeAddForm]);
 
     // 句子草稿与表单的语言保持一致，切回单词或再次编辑时不会沿用旧语言
     const fillSentence = (result: DetectResult, sentence: string) => {
@@ -626,31 +627,37 @@ function App() {
     const draftKeywordStatus = useCallback((word: string) => sentenceDraft && keywordStatus(word, sentenceDraft.language), [sentenceDraft, keywordStatus]);
 
     // 把重点词加入生词本，用这句话作例句。正在添加的句子和存过的句子都从这里加
-    const addKeyword = useCallback(async (kw: SentenceKeyword, source: { language: 'en' | 'de'; sentence: string; sentenceCn: string; category: Word['category'] }) => {
-        if (keywordLock.current) return;
-        const trimmed = kw.word.trim();
-        const owner = accountRef.current;
-        keywordLock.current = true; setSavingKeyword(trimmed);
-        try {
-        let kept = false;
-        const saved = await addWord({
-            word: trimmed, // 保留词典原型大小写（德语名词首字母大写不被归一）
-            meaning: kw.meaning,
-            language: source.language,
-            example: source.sentence,
-            exampleCn: source.sentenceCn,
-            category: source.category || 'daily',
-            etymology: '',
-            date: new Date().toLocaleDateString('sv-SE')
-        }, { silent: true, onKept: () => { kept = true; } });
-        if (saved && accountRef.current === owner) showToast(isOnline && !kept ? 'success' : 'info', kept ? '该词已在生词本中，保留原来的内容' : isOnline ? '已加入生词本' : '已保存到本机，联网后同步');
-        } finally { if (accountRef.current === owner) { keywordLock.current = false; setSavingKeyword(null); } }
-    }, [addWord, showToast, isOnline]);
+    const latest = useRef({ addWord, isOnline }); latest.current = { addWord, isOnline };
+    const addKeyword = useCallback((kw: SentenceKeyword, source: { language: 'en' | 'de'; sentence: string; sentenceCn: string; category: Word['category'] }) => {
+        const trimmed = kw.word.trim(), queue = keywordQueue.current;
+        if (queue.words.includes(trimmed)) return;
+        // 换了账号就换一条新队列，旧队列里没轮到的不再存
+        const current = () => keywordQueue.current === queue;
+        const show = (next: string[]) => { queue.words = next; if (current()) setSavingKeywords(next); };
+        show([...queue.words, trimmed]);
+        queue.last = queue.last.then(async () => {
+            if (!current()) return;
+            let kept = false;
+            const saved = await latest.current.addWord({
+                word: trimmed, // 保留词典原型大小写（德语名词首字母大写不被归一）
+                meaning: kw.meaning,
+                language: source.language,
+                example: source.sentence,
+                exampleCn: source.sentenceCn,
+                category: source.category || 'daily',
+                etymology: '',
+                date: new Date().toLocaleDateString('sv-SE')
+            }, { silent: true, onKept: () => { kept = true; } });
+            if (!saved || !current()) return;
+            const { isOnline } = latest.current;
+            showToast(isOnline && !kept ? 'success' : 'info', kept ? '该词已在生词本中，保留原来的内容' : isOnline ? '已加入生词本' : '已保存到本机，联网后同步');
+        }).catch(() => {}).finally(() => show(queue.words.filter(word => word !== trimmed)));
+    }, [showToast]);
     const handleAddKeyword = useCallback((kw: SentenceKeyword) => {
-        if (sentenceDraft) void addKeyword(kw, { language: sentenceDraft.language, sentence: textToSave, sentenceCn: sentenceDraft.translation, category: sanitizeCategory(sentenceDraft.register) });
+        if (sentenceDraft) addKeyword(kw, { language: sentenceDraft.language, sentence: textToSave, sentenceCn: sentenceDraft.translation, category: sanitizeCategory(sentenceDraft.register) });
     }, [sentenceDraft, textToSave, addKeyword]);
     const handleAddSavedKeyword = useCallback((kw: SentenceKeyword, sentence: SavedSentence) => {
-        void addKeyword(kw, { language: sentence.language, sentence: sentence.sentence, sentenceCn: sentence.sentence_cn, category: registerFromScene(sentence.scene) ?? '' });
+        addKeyword(kw, { language: sentence.language, sentence: sentence.sentence, sentenceCn: sentence.sentence_cn, category: registerFromScene(sentence.scene) ?? '' });
     }, [addKeyword]);
 
     // 句子卡片的 draft：sentenceDraft 为空时回退到基于当前输入的占位对象。
@@ -682,15 +689,15 @@ function App() {
 
     // 存好以后留在原来的标签，接着查下一个；这里看不到刚存的内容时才换到「全部」
     const finishAdding = useCallback((kind: 'word' | 'sentence', language: 'en' | 'de') => {
-        // 没等存好就去了别的标签，或者已经开始复习：不把人拉回来
-        if (activeTabRef.current !== activeTab) { resetAddForm(); return; }
+        // 没等存好就去了别的标签，或者已经开始复习：不把人拉回来，在那边搜的也留着
+        if (activeTabRef.current !== activeTab) { closeAddForm(); return; }
         const hidden = activeTab === 'saved' ? kind === 'word' : (activeTab === 'en' || activeTab === 'de') && activeTab !== language;
         const tab = hidden ? 'all' : activeTab;
         if (kind === 'sentence') setSavedLanguageFilter(previous => previous === language ? previous : 'all');
         resetAddForm();
         setActiveTab(tab);
         noteSaved(tab);
-    }, [activeTab, resetAddForm, noteSaved]);
+    }, [activeTab, closeAddForm, resetAddForm, noteSaved]);
 
     // 保存输入的句子
     const handleSaveSentenceInput = useCallback(async () => {
@@ -1444,7 +1451,7 @@ function App() {
                             speaking={speakingId === 'input-sentence'}
                             cached={cachedKeys.has(generateCacheKey(sentenceDraft?.language ?? newWord.language, textToSave))}
                             saving={savingId !== null}
-                            savingKeyword={savingKeyword}
+                            savingKeywords={savingKeywords}
                             onAnalyze={apiKey && isOnline ? () => void handleSwitchInputMode('sentence', true) : undefined}
                             onSpeak={handleSpeakSentenceInput}
                             onTranslationChange={handleSentenceTranslationChange}
@@ -1608,7 +1615,7 @@ function App() {
                     isConcealed={isConcealed}
                     keywordStatus={keywordStatus}
                     addKeyword={handleAddSavedKeyword}
-                    savingKeyword={savingKeyword}
+                    savingKeywords={savingKeywords}
                 /> : <div className="text-center py-16">
                     <div className="text-6xl text-slate-200 dark:text-slate-700 mb-4">{empty.icon}</div>
                     <div className="text-slate-500 font-medium mb-1">{empty.title}</div>

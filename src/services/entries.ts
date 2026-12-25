@@ -31,12 +31,12 @@ const LETTER = /\p{L}/u;
 /** 词中间的撇号，像 I'm、geht's。两端的是引号。 */
 const innerApostrophe = (text: string, at: number) => LETTER.test(text.charAt(at - 1)) && LETTER.test(text.charAt(at + 1));
 /**
- * 搜句子时不计较标点和大小写：整句贴进来，差一个句号也要能搜到。C# 这类符号留着。
+ * 搜句子时不计较标点和大小写：整句贴进来，差一个句号也要能搜到。# 留着，不然搜 C# 会列出所有带 c 的句子。
  * 撇号平时也不计较，搜 its 找得到 it's；搜的内容里写了撇号就照着找，不然 I'm 会变成 im，搜出一堆德语句子。
  */
 const loose = (text: string, apostrophes: boolean) => text.normalize('NFC').toLowerCase()
     .replace(/['’‘´`]/g, (_mark, at: number, all: string) => apostrophes && innerApostrophe(all, at) ? "'" : '')
-    .replace(/[^\p{L}\p{M}\p{N}\p{S}'#@&%*/_]+/gu, ' ').trim();
+    .replace(/[^\p{L}\p{M}\p{N}\p{S}'#]+/gu, ' ').trim();
 const matchesWord = (word: Word, query: string) => plain(word.word).includes(query) || plain(word.meaning).includes(query);
 function sentenceMatcher(query: string): (sentence: SavedSentence) => boolean {
     // 中文连空格也不计较

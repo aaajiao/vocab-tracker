@@ -17,7 +17,7 @@ function VirtualEntryList({
     speakingId, apiKey, setCachedKeys, cachedKeys, getCategoryClass,
     getCategoryLabel, handleRegenerate, regeneratingId,
     deleteSentence, findSaved, toggleStar, savingId, isConcealed,
-    keywordStatus, addKeyword, savingKeyword
+    keywordStatus, addKeyword, savingKeywords
 }: VirtualEntryListProps) {
     const listRef = useRef<HTMLDivElement>(null);
     const [scrollMargin, setScrollMargin] = useState(0);
@@ -75,7 +75,7 @@ function VirtualEntryList({
     }, []);
 
     // 从句子里加重点词，新卡片会插到列表最上面：正在看的这句留在原处，可以接着点下一个
-    const keepInPlace = useKeepInPlace(savingKeyword !== null);
+    const keepInPlace = useKeepInPlace(savingKeywords.length > 0);
 
     const cacheKey = (key: string) => setCachedKeys(prev => new Set(prev).add(key));
 
@@ -142,7 +142,7 @@ function VirtualEntryList({
                                     cached={cachedKeys.has(generateCacheKey(sentence.language, sentence.sentence))}
                                     keywordStatus={keywordStatus}
                                     onAddKeyword={(keyword) => { keepInPlace(listRef.current?.querySelector(`[data-index="${virtualRow.index}"]`)); addKeyword(keyword, sentence); }}
-                                    savingKeyword={savingKeyword}
+                                    savingKeywords={savingKeywords}
                                     expanded={expanded.has(sentence.id)}
                                     onToggle={() => toggleExpanded(sentence.id)}
                                 />}

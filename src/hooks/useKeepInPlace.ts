@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
-// 用户自己要滚动或点别处时，先有这几种输入
-const INPUTS = ['touchstart', 'wheel', 'mousedown', 'keydown'] as const;
+// 用户自己滚动时，先有这几种输入。只是点一下不算，接着点下一个重点词时还要留在原处
+const INPUTS = ['touchmove', 'wheel', 'keydown'] as const;
 // 保存结束后同步提示才收起，等页面稳下来
 const SETTLE = 600;
 
@@ -17,6 +17,8 @@ export function useKeepInPlace(busy: boolean): (element: Element | null | undefi
         for (const type of INPUTS) window.removeEventListener(type, release);
     }, []);
     const hold = useCallback((element: Element | null | undefined) => {
+        // 已经留着这一条：以第一次点的时候为准，中间可能正好在挪
+        if (element && held.current?.element === element) return;
         release();
         if (!element) return;
         held.current = { element, top: element.getBoundingClientRect().top };

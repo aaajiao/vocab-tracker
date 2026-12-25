@@ -13,14 +13,14 @@ interface SwipeableSentenceCardProps {
     cached: boolean;
     keywordStatus: (word: string, language: 'en' | 'de') => 'saved' | 'pending' | null;
     onAddKeyword: (keyword: SentenceKeyword) => void;
-    savingKeyword: string | null;
+    savingKeywords: string[];
     /** 语法点是否展开。由列表记着，卡片滚出屏幕再回来还是原样。 */
     expanded: boolean;
     onToggle: () => void;
 }
 
 // 句子卡片：外形和操作与单词卡片一致，重点词可以随时加进生词本。句子是普通文字，可以选中复制，也能从上面开始滑动
-function SwipeableSentenceCard({ sentence: s, onDelete, onEdit, onSpeak, speakingId, cached, keywordStatus, onAddKeyword, savingKeyword, expanded, onToggle }: SwipeableSentenceCardProps) {
+function SwipeableSentenceCard({ sentence: s, onDelete, onEdit, onSpeak, speakingId, cached, keywordStatus, onAddKeyword, savingKeywords, expanded, onToggle }: SwipeableSentenceCardProps) {
     const register = registerFromScene(s.scene);
     const speaking = speakingId === s.id;
     const own = s.source_type === 'input';
@@ -56,14 +56,14 @@ function SwipeableSentenceCard({ sentence: s, onDelete, onEdit, onSpeak, speakin
                     {keywords.map((keyword, index) => {
                         const status = keywordStatus(keyword.word, s.language);
                         const added = status === 'pending' ? '已加入，待同步' : '已在生词本';
-                        const saving = savingKeyword === keyword.word.trim();
+                        const saving = savingKeywords.includes(keyword.word.trim());
                         const text = <span className="min-w-0 wrap-anywhere">{keyword.word} · {keyword.meaning}</span>;
                         // 已经在生词本里的只作说明，其余点一下就加进去
                         return status
                             ? <span key={index} title={added} className="inline-flex max-w-full items-center gap-1 text-xs px-2.5 py-1.5 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 rounded-full">
                                 <span role="img" aria-label={added}>✓</span>{text}
                             </span>
-                            : <button key={index} type="button" data-swipe title="加入生词本" aria-label={`把 ${keyword.word} 加入生词本`} disabled={savingKeyword !== null} onClick={() => onAddKeyword(keyword)}
+                            : <button key={index} type="button" data-swipe title="加入生词本" aria-label={`把 ${keyword.word} 加入生词本`} disabled={saving} onClick={() => onAddKeyword(keyword)}
                                 className={`inline-flex max-w-full items-center gap-1 text-left text-xs px-2.5 py-1.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 rounded-full active:scale-95 transition-all ${saving ? 'opacity-50' : ''}`}>
                                 <span aria-hidden="true">＋</span>{text}
                             </button>;
