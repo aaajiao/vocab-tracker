@@ -94,6 +94,25 @@ export interface ReviewSentenceDraft {
     others: { word: string; text: string }[];
 }
 
+// ---- 连载小故事 ----
+
+/** 剧本：谁在讲、真相是什么、每一集发生什么（英文，只给模型看）。title 和 tease 给用户看。 */
+export interface StoryScript {
+    /** 内置剧本的名字，自己写的为空。 */
+    key: string;
+    title: string;
+    tease: string;
+    narrator: string;
+    setting: string;
+    cast: string[];
+    truth: string;
+    beats: string[];
+}
+export interface StorySentence { text: string; cn: string }
+/** 要填的一个词。sentence 是第几句（从 0 数），parts 是它在句子里的样子，拆开的词分成几段，cn 是在这里的意思。 */
+export interface StoryGap { wordId: string; word: string; sentence: number; parts: string[]; cn: string }
+export interface EpisodeContent { title: string; sentences: StorySentence[]; gaps: StoryGap[] }
+
 // Vocabulary expansion types
 export interface ExpansionNewWord {
     word: string;

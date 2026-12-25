@@ -911,4 +911,72 @@ describe('useReview', () => {
             expect(current.today).toMatchObject({ reviewed: 33, done: true });
         });
     });
+
+    describe('旧词一屏问几个', () => {
+        const old = Array.from({ length: 60 }, (_, index) => another(`old-${index}`, { timestamp: index + 1 }));
+        const practice = [another('learned-a', { timestamp: Date.UTC(2027, 1, 1) }), another('learned-b', { timestamp: Date.UTC(2027, 1, 1) })];
+        const seed = async (learned = practice) => {
+            for (const { id } of old) await upsert(fromReviewRow(baseline({ word_id: id })), 'synced', 'user-a');
+            for (const { id } of learned) await upsert(fromReviewRow(learning(id)), 'synced', 'user-a');
+            await render({ list: [...old, ...learned] }); await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+        };
+        const ids = (group: { item: Parameters<typeof itemId>[0] }[]) => group.map(({ item }) => itemId(item));
+        const answerAll = async (group: { id: string }[], unknown: number[] = []) => { let result = false; await act(async () => { result = await current.gradeGroup(group.map(({ id }, index) => ({ questionId: id, grade: unknown.includes(index) ? 'forgot' : 'known' }))); }); return result; };
+
+        it('练习一次一道，旧词复习页一屏 8 个，一起记下，没想起来的只记一次', async () => {
+            await seed(); await act(async () => current.startSession());
+            for (let index = 0; index < 2; index++) { expect(current.currentGroup).toHaveLength(1); await grade('known'); }
+            const first = current.currentGroup; expect(first).toHaveLength(8); expect(current.currentQuestion).toBe(first[0]);
+            expect(await answerAll(first, [1, 4])).toBe(true);
+            expect((await events()).slice(2)).toEqual(ids(first).map((id, index) => [id, [1, 4].includes(index) ? 'forgot' : 'known']));
+            expect(current.session!.index).toBe(10); expect(ids(current.currentGroup).some((id) => ids(first).includes(id))).toBe(false);
+            // 连点两下时第二下不算到后面一屏上
+            expect(await answerAll(first)).toBe(false); expect(await events()).toHaveLength(10);
+        });
+        it('首页一屏 6 个，和复习页是同一份；换一组排到今天最后', async () => {
+            await seed([]); const first = current.home!.group; expect(first).toHaveLength(6);
+            await act(async () => current.skipHome()); const second = current.home!.group;
+            expect(second).toHaveLength(6); expect(ids(second).some((id) => ids(first).includes(id))).toBe(false);
+            expect(await answerAll(second, [0])).toBe(true); expect(await events()).toHaveLength(6);
+            const seen: string[] = [];
+            while (current.home) { seen.push(...ids(current.home.group)); await answerAll(current.home.group); }
+            expect(new Set(seen).size).toBe(seen.length); expect(seen.slice(-6).sort()).toEqual(ids(first).sort());
+            expect(current.today.done).toBe(true);
+        });
+        it('这一屏里的一个词在别处答过或删掉了，只少这一个，其余的不动', async () => {
+            await seed([]); const before = ids(current.home!.group);
+            await act(async () => { await current.gradeWord(before[2], 'forgot'); });
+            expect(ids(current.home!.group)).toEqual(before.filter((id) => id !== before[2]));
+            await render({ list: old.filter(({ id }) => id !== before[0]) });
+            expect(ids(current.home!.group)).toEqual(before.slice(1).filter((id) => id !== before[2]));
+        });
+        it('存到一半本机存不下了：存进去的算，剩下的还在这一屏', async () => {
+            await seed([]); const group = current.home!.group; await act(async () => current.holdHome(true));
+            const add = IDBObjectStore.prototype.add; let count = 0;
+            vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (this: IDBObjectStore, ...args) { if (++count === 3) throw new DOMException('quota', 'QuotaExceededError'); return add.apply(this, args); });
+            expect(await answerAll(group)).toBe(false); expect(onError).toHaveBeenCalled(); expect(await events()).toHaveLength(2);
+            expect(await answerAll(current.home!.group)).toBe(true);
+            expect((await events()).map(([id]) => id).sort()).toEqual(ids(group).sort());
+        });
+    });
+
+    describe('在小故事里答一个词', () => {
+        const answer = async (value: ReviewGrade, id = word.id) => { let result = false; await act(async () => { result = await current.gradeWord(id, value); }); return result; };
+        it('到期的词记入同一份排期，同一天只记一次，今天的一份里不再问', async () => {
+            await render(); expect(current.today.remaining).toBe(1);
+            expect(await answer('known')).toBe(true); expect(await answer('forgot')).toBe(true);
+            expect(await events()).toEqual([[word.id, 'known']]); expect(current.states[0]).toMatchObject({ wordId: word.id, reps: 1 });
+            expect(current.today).toMatchObject({ remaining: 0, done: true }); expect(current.home).toBeNull();
+        });
+        it('还没到期的词答对了不算，免得推得太远；没想起来的要算', async () => {
+            await upsert(fromReviewRow(learning(word.id, { due: '2099-01-01', reps: 2, interval_days: 30 })), 'synced', 'user-a'); await render();
+            expect(await answer('known')).toBe(true); expect(await events()).toEqual([]);
+            expect(await answer('forgot')).toBe(true); expect(await events()).toEqual([[word.id, 'forgot']]);
+        });
+        it('词已经删掉时照样往下读；存不下时说明，可以再点一次', async () => {
+            await render(); expect(await answer('known', 'gone')).toBe(true); expect(await events()).toEqual([]);
+            vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+            expect(await answer('known')).toBe(false); expect(onError).toHaveBeenCalledWith(expect.stringContaining('无法保存这次作答')); expect(await answer('known')).toBe(true);
+        });
+    });
 });

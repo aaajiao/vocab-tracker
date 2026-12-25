@@ -34,7 +34,7 @@ interface OpenAIResponse {
 }
 
 // Utility: Convert language code to full language name
-function getLanguageName(langCode: string): string {
+export function getLanguageName(langCode: string): string {
     return langCode === 'en' ? 'English' : 'German';
 }
 
@@ -57,19 +57,19 @@ export function parseJSONResponse<T>(content: string): T | null {
 }
 
 // ---- 模型输出不可信：字段可能缺失、为 null 或类型不符，先整理成约定的形状再交给界面 ----
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 
 function fields(value: unknown): Fields {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : {};
 }
 
-function text(value: unknown): string {
+export function text(value: unknown): string {
     // 多个释义有时会以数组返回
     if (Array.isArray(value)) return value.map(text).filter(Boolean).join('; ');
     return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
 }
 
-function list<T>(value: unknown, read: (item: Fields) => T | null): T[] {
+export function list<T>(value: unknown, read: (item: Fields) => T | null): T[] {
     return Array.isArray(value) ? value.map(item => read(fields(item))).filter((item): item is NonNullable<typeof item> => item !== null) : [];
 }
 
@@ -196,12 +196,13 @@ function isTimeout(error: unknown): boolean {
 // Core API call wrapper
 // read：把模型返回的 JSON 整理成约定的形状，缺少必要字段时返回 null
 // onError：可选回调，失败时以中文提示分发到调用方（保持返回类型 T|null 不变、向后兼容）
-async function callOpenAI<T>(
+export async function callOpenAI<T>(
     messages: OpenAIMessage[],
     apiKey: string,
     effort: ReasoningEffort,
     read: (data: Fields) => T | null,
-    onError?: (message: string) => void
+    onError?: (message: string) => void,
+    timeout = REQUEST_TIMEOUT
 ): Promise<T | null> {
     try {
         const response = await fetch(OPENAI_API_ENDPOINT, {
@@ -216,7 +217,7 @@ async function callOpenAI<T>(
                 reasoning_effort: effort,
                 messages
             }),
-            signal: AbortSignal.timeout(REQUEST_TIMEOUT)
+            signal: AbortSignal.timeout(timeout)
         });
 
         // HTTP 层错误：按状态码区分（body 可能不是 JSON，先判 ok 再解析）

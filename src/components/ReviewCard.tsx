@@ -1,13 +1,13 @@
 import { useState, useMemo, useRef, useEffect, memo, Fragment } from 'react';
 import type { ReviewGrade, Word } from '../types';
 import { Icons } from './Icons';
+import SpeakButton, { type SpeechProps } from './SpeakButton';
 import { GRADE_GUARD, LANGUAGE_CONFIG } from '../constants';
-import { speakWord, stopSpeaking } from '../services/tts';
-import { generateCacheKey } from '../services/audioCache';
+import { stopSpeaking } from '../services/tts';
 import { findTargets, locateParts, type Span } from '../services/cloze';
 import type { ReviewItem } from '../services/dailyPlan';
 
-interface ReviewCardProps {
+interface ReviewCardProps extends SpeechProps {
     item: ReviewItem;
     /** 当次末尾的重复：只问记住没有，不影响长期排期。 */
     repeat: boolean;
@@ -23,12 +23,6 @@ interface ReviewCardProps {
     seen?: boolean;
     /** 开始写（false）或翻开了答案（true）。 */
     onProgress?: (revealed: boolean) => void;
-    // TTS 三件套（复用现有管线与状态感知 SpeakerIcon）
-    speakingId: string | null;
-    setSpeakingId: (id: string | null) => void;
-    apiKey: string;
-    cachedKeys: Set<string>;
-    setCachedKeys: React.Dispatch<React.SetStateAction<Set<string>>>;
     getCategoryClass: (cat: string) => string;
     getCategoryLabel: (cat: string) => string;
 }
@@ -130,26 +124,10 @@ function ReviewCard({
         return <>{fresh.sentenceCn.slice(0, at)}<span className="underline decoration-2 decoration-amber-400 dark:decoration-amber-500 underline-offset-4">{fresh.targetCn}</span>{fresh.sentenceCn.slice(at + fresh.targetCn.length)}</>;
     };
 
-    const speaker = (text: string, label: string, id = `review-${item.key}`) => {
-        const speaking = speakingId === id;
-        const cached = cachedKeys.has(generateCacheKey(language, text));
-        return (
-            <button
-                type="button"
-                className={`shrink-0 p-2 rounded-full active:scale-90 transition-all ${speaking
-                    ? 'text-blue-600 bg-blue-50 dark:bg-blue-900/30 animate-pulse-ring'
-                    : cached
-                        ? 'text-blue-400/80 dark:text-blue-400/60 hover:bg-slate-100 dark:hover:bg-slate-700'
-                        : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700'
-                    }`}
-                onClick={() => { readingHere.current = true; void speakWord(text, language, setSpeakingId, id, apiKey, (key) => setCachedKeys((previous) => new Set(previous).add(key))); }}
-                aria-label={label}
-                title={label}
-            >
-                <Icons.Speaker playing={speaking} cached={cached} />
-            </button>
-        );
-    };
+    const speaker = (text: string, label: string, id = `review-${item.key}`) => (
+        <SpeakButton id={id} text={text} language={language} label={label} onStart={() => { readingHere.current = true; }}
+            speakingId={speakingId} setSpeakingId={setSpeakingId} apiKey={apiKey} cachedKeys={cachedKeys} setCachedKeys={setCachedKeys} />
+    );
 
     // 要写出来的题：写不写都行，写了翻开后可以对照
     const answer = kind === 'cloze' && word ? word.example.slice(targets[0].start, targets[0].end)

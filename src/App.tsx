@@ -14,6 +14,7 @@ import SwipeableSentenceCard from './components/SwipeableSentenceCard';
 import SentenceCard from './components/SentenceCard';
 import ReviewSession from './components/ReviewSession';
 import QuickQuestion from './components/QuickQuestion';
+import StorySection, { hasHomeStory } from './components/StorySection';
 import ConcealedRow from './components/ConcealedRow';
 import PracticeHistoryPanel from './components/PracticeHistoryPanel';
 import { PageSkeleton } from './components/Skeleton';
@@ -39,7 +40,9 @@ import { useTheme } from './hooks/useTheme';
 import { useAuth } from './hooks/useAuth';
 import { useWords } from './hooks/useWords';
 import { useSentences } from './hooks/useSentences';
-import { useReview } from './hooks/useReview';
+import { useReview, type ReviewAnswer } from './hooks/useReview';
+import { useStory } from './hooks/useStory';
+import { useHomeSlot } from './hooks/useHomeSlot';
 import { useDebounce } from './hooks/useDebounce';
 import { useToast } from './hooks/useToast';
 import { useUndo } from './hooks/useUndo';
@@ -131,8 +134,9 @@ function App() {
         totalTracked,
         today: reviewToday,
         session: reviewSession,
-        currentQuestion: reviewQuestion,
-        startSession, startExtraSession, endSession, gradeQuestion, rejectSentence,
+        currentGroup: reviewGroup,
+        startSession, startExtraSession, endSession, gradeGroup, gradeWord, rejectSentence,
+        states: reviewStates, day: reviewDay,
         home: homeQuestion, holdHome, skipHome, quietHome,
         refreshFromServer: refreshReviewFromServer, legacyPendingCount, failedEventCount,
     } = useReview({
@@ -146,6 +150,8 @@ function App() {
         onPendingChange: refreshPendingCount,
         onError: message => showToast('error', message)
     });
+    const materialsReady = !wordsLoading && !reviewLoading;
+    const storyView = useStory({ userId: user?.id, words, states: reviewStates, day: reviewDay, ready: materialsReady, apiKey, isOnline });
 
     // Local state
     const [activeTab, setActiveTab] = useState<'all' | 'en' | 'de' | 'saved' | 'review'>('all');
@@ -189,14 +195,15 @@ function App() {
     const bannerShown = useRef(false);
     const answeringTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
     useEffect(() => () => clearTimeout(answeringTimer.current), []);
-    const gradeHomeQuestion = useCallback((questionId: string, grade: ReviewGrade) => {
+    const beginAnswer = useCallback(() => {
         setJustSaved(false);
         // 提示已经在的话就让它留着，一收一放反而会跳
         setAnswering(previous => previous || !bannerShown.current);
         clearTimeout(answeringTimer.current);
         answeringTimer.current = setTimeout(() => setAnswering(false), ANSWER_SYNC_QUIET);
-        return gradeQuestion(questionId, grade);
-    }, [gradeQuestion]);
+    }, []);
+    const gradeHome = useCallback((answers: ReviewAnswer[]) => { beginAnswer(); return gradeGroup(answers); }, [beginAnswer, gradeGroup]);
+    const gradeStoryWord = useCallback((wordId: string, grade: ReviewGrade) => { beginAnswer(); return gradeWord(wordId, grade); }, [beginAnswer, gradeWord]);
 
     // 从 Codex 回到网页时，重新读取云端学习结果及新收藏的句子。
     const lastFocusRefresh = useRef(0);
@@ -941,8 +948,20 @@ function App() {
     // 首页上的一题。正在添加、搜索或筛选时让开；存完词句后，在当前标签下也出现
     const showQuickQuestion = !homeQuestionOff && (activeTab === 'all' || (savedOn === activeTab && activeTab !== 'review')) && !isAdding && !searchQuery.trim() && !todayFilter;
     useEffect(() => { if (!showQuickQuestion) setJustSaved(false); }, [showQuickQuestion]);
-    const askedItem = showQuickQuestion && homeQuestion && !homeQuestion.revealed ? homeQuestion.question.item : null;
-    const isConcealed = useCallback((entry: Word | SavedSentence) => askedItem !== null && givesAway(askedItem, entry), [askedItem]);
+    // 今天这一集故事也放在这里，只在「全部」下；词表读好之前不知道哪些词已经删掉，先等一等
+    const storyHere = activeTab === 'all' && !reviewToday.quiet && words.length > 0 && !wordsLoading;
+    const { storyOpen, storyFirst, openStory } = useHomeSlot({ visible: showQuickQuestion, hasStory: storyHere && hasHomeStory(storyView), hasEpisode: storyHere && storyView.phase === 'reading', hasQuestion: homeQuestion !== null, held: homeQuestion?.held === true });
+    // 列表里会露出答案的几条先遮住：正在问的题，或故事里还没填的空
+    const asked = useMemo((): ((entry: Word | SavedSentence) => boolean) | null => {
+        if (!showQuickQuestion) return null;
+        if (storyOpen) {
+            const open = new Set(storyView.episode?.content.gaps.filter((_, index) => !(index in storyView.answers)).map(({ wordId }) => wordId));
+            return open.size ? ({ id }) => open.has(id) : null;
+        }
+        const items = homeQuestion && !homeQuestion.revealed ? homeQuestion.group.map(({ item }) => item) : [];
+        return items.length ? (entry) => items.some((item) => givesAway(item, entry)) : null;
+    }, [showQuickQuestion, storyOpen, storyView.episode, storyView.answers, homeQuestion]);
+    const isConcealed = useCallback((entry: Word | SavedSentence) => asked !== null && asked(entry), [asked]);
 
     // Show auth form if not logged in
     if (!user && !loading) {
@@ -957,6 +976,42 @@ function App() {
     const showSyncBanner = isOnline && !((inReview || answering) && failedCount === 0);
     bannerShown.current = showSyncBanner && pendingCount > 0;
     const showBanner = !isOnline || (showSyncBanner && (networkSyncing || pendingCount > 0));
+
+    const homeStory = showQuickQuestion && storyHere && <StorySection
+        key="story"
+        place="home"
+        view={storyView}
+        words={words}
+        gradeWord={gradeStoryWord}
+        folded={!storyOpen}
+        onOpen={openStory}
+        onQuiet={quietForToday}
+        speakingId={speakingId}
+        setSpeakingId={setSpeakingId}
+        apiKey={apiKey}
+        cachedKeys={cachedKeys}
+        setCachedKeys={setCachedKeys}
+    />;
+    const homeQuestionCard = !homeQuestionOff && <QuickQuestion
+        key="question"
+        visible={showQuickQuestion && !storyOpen}
+        home={homeQuestion}
+        today={reviewToday}
+        justSaved={justSaved}
+        gradeGroup={gradeHome}
+        onProgress={holdHome}
+        onSkip={skipHome}
+        onQuiet={quietForToday}
+        onEdit={editReviewItem}
+        onReject={rejectSentence}
+        speakingId={speakingId}
+        setSpeakingId={setSpeakingId}
+        apiKey={apiKey}
+        cachedKeys={cachedKeys}
+        setCachedKeys={setCachedKeys}
+        getCategoryClass={getCategoryClass}
+        getCategoryLabel={getCategoryLabel}
+    />;
 
     return (
         <div className={inReview ? 'max-w-xl mx-auto px-4 pt-4 [@media(hover:hover)]:pt-8 min-h-dvh -mb-[env(safe-area-inset-bottom)] flex flex-col' : 'max-w-xl mx-auto p-4 py-8'}>
@@ -1505,25 +1560,8 @@ function App() {
                 </div>
             )}
 
-            {!homeQuestionOff && activeTab !== 'review' && <QuickQuestion
-                visible={showQuickQuestion}
-                home={homeQuestion}
-                today={reviewToday}
-                justSaved={justSaved}
-                gradeQuestion={gradeHomeQuestion}
-                onProgress={holdHome}
-                onSkip={skipHome}
-                onQuiet={quietForToday}
-                onEdit={editReviewItem}
-                onReject={rejectSentence}
-                speakingId={speakingId}
-                setSpeakingId={setSpeakingId}
-                apiKey={apiKey}
-                cachedKeys={cachedKeys}
-                setCachedKeys={setCachedKeys}
-                getCategoryClass={getCategoryClass}
-                getCategoryLabel={getCategoryLabel}
-            />}
+            {/* 换位置时靠 key 保住各自的状态 */}
+            {storyFirst ? [homeStory, homeQuestionCard] : [homeQuestionCard, homeStory]}
 
             </>}
 
@@ -1556,16 +1594,27 @@ function App() {
                         await discardLegacyReviewBackup(); await refreshReviewFromServer();
                     }}>清理已备份的旧状态</button>}
                 </div>}
+                {!inReview && words.length > 0 && !wordsLoading && <StorySection
+                    place="review"
+                    view={storyView}
+                    words={words}
+                    gradeWord={gradeStoryWord}
+                    speakingId={speakingId}
+                    setSpeakingId={setSpeakingId}
+                    apiKey={apiKey}
+                    cachedKeys={cachedKeys}
+                    setCachedKeys={setCachedKeys}
+                />}
                 <ReviewSession
                     loading={reviewLoading}
                     totalTracked={totalTracked}
                     today={reviewToday}
                     session={reviewSession}
-                    currentQuestion={reviewQuestion}
+                    currentGroup={reviewGroup}
                     startSession={startSession}
                     startExtraSession={startExtraSession}
                     endSession={endSession}
-                    gradeQuestion={gradeQuestion}
+                    gradeGroup={gradeGroup}
                     onEdit={editReviewItem}
                     onReject={rejectSentence}
                     speakingId={speakingId}

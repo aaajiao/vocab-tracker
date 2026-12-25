@@ -283,7 +283,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     return { mode, practice, triage, reviewedToday: reviewed, knownToday };
 }
 
-/** 练习题约半分钟一道，摸底约 8 秒一个。 */
+/** 练习题约半分钟一道；没问过的词一屏几个，约 4 秒一个。 */
 export function estimateMinutes(practice: number, triage: number): number {
-    return Math.max(1, Math.round(practice * 0.55 + triage * 0.14));
+    return Math.max(1, Math.round(practice * 0.55 + triage * 0.06));
 }

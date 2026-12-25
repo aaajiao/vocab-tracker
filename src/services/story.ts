@@ -1,0 +1,197 @@
+// 连载小故事：每天一集，用要复习的词写成，边读边填。这里决定拿哪些词给模型用、写好的一集合不合格、填空时给哪几个选项。
+// 填空就是复习这个词，记入同一份排期；剧情和进度的保存见 storyStore.ts。
+import type { EpisodeContent, StoryGap, StoryScript, Word } from '../types';
+import type { ReviewState } from './srs';
+import { addDays } from './srs';
+import { findTargets, locateParts, type Span } from './cloze';
+import { AI_CONTENT_ERROR } from './openai';
+import { checkEpisode, writeEpisode, type EpisodeDraft } from './storyWriter';
+
+export interface StoryEpisode {
+    number: number;
+    language: 'en' | 'de';
+    content: EpisodeContent;
+    /** 哪天读完的（YYYY-MM-DD），null 表示还没读完。 */
+    readOn: string | null;
+}
+export interface Story { id: string; script: StoryScript; episodes: StoryEpisode[] }
+
+/** 每集一种语言，德语、英语 6:4，与每天的一份相同。 */
+const LANGUAGE_PATTERN = ['de', 'en', 'de', 'de', 'en'] as const;
+/** 给模型挑的词数。太少时它会硬凑，太多时总是挑中同样几个。 */
+const OFFERED = 30;
+const OFFERED_MISSED = 8;
+const OFFERED_LEARNING = 8;
+/** 要复习的词少于这么多，就从记牢了的词里补，免得硬凑。补来的词没到期，只读不计。 */
+const ENOUGH = 12;
+const MAX_WORD_LENGTH = 3;
+/** 连续答对这么多次后改成看中文说整句，比选词难，不再放进故事。与 dailyPlan 相同。 */
+const SAY_AFTER = 3;
+const MIN_GAPS = 2;
+const MAX_CN = 12;
+
+const countWords = (text: string) => text.trim().split(/\s+/).length;
+const withoutArticle = (word: string) => word.trim().replace(/^(der|die|das|to|an?)\s+/i, '');
+function shuffled<T>(items: T[], random: () => number): T[] {
+    const pool = items.slice();
+    for (let index = pool.length - 1; index > 0; index--) {
+        const swap = Math.floor(random() * (index + 1));
+        [pool[index], pool[swap]] = [pool[swap], pool[index]];
+    }
+    return pool;
+}
+
+/** 至少一种语言里存够了词，才写得成故事：一集要从里面挑三五个，还得放得进剧情。 */
+export function hasStoryWords(words: Word[], states: ReviewState[]): boolean {
+    const tracked = new Set(states.map((state) => state.wordId)), count = { en: 0, de: 0 };
+    for (const word of words) if (tracked.has(word.id) && countWords(word.word) <= MAX_WORD_LENGTH) count[word.language]++;
+    return Math.max(count.en, count.de) >= ENOUGH;
+}
+
+export interface OfferInput {
+    words: Word[];
+    states: ReviewState[];
+    today: string;
+    /** 还没读的一集里已经用上的词。 */
+    exclude: Set<string>;
+    random?: () => number;
+}
+/** 一种语言里拿给模型挑的词：先是没想起来的，再是正在学的，其余从没问过的里面随机拿。 */
+export function offerStoryWords(language: 'en' | 'de', { words, states, today, exclude, random = Math.random }: OfferInput): Word[] {
+    const stateById = new Map(states.map((state) => [state.wordId, state]));
+    // 这一集最早今天读，多半是明天读
+    const soon = addDays(today, 1);
+    const missed: Word[] = [], learning: Word[] = [], unseen: Word[] = [], solid: Word[] = [];
+    for (const word of words) {
+        const state = stateById.get(word.id);
+        if (word.language !== language || !state || exclude.has(word.id) || countWords(word.word) > MAX_WORD_LENGTH) continue;
+        if (state.due > soon || state.reps >= SAY_AFTER) solid.push(word);
+        else if (state.lastReviewedAt === null) unseen.push(word);
+        else (state.reps === 0 ? missed : learning).push(word);
+    }
+    const picked = [...shuffled(missed, random).slice(0, OFFERED_MISSED), ...shuffled(learning, random).slice(0, OFFERED_LEARNING)];
+    picked.push(...shuffled(unseen, random).slice(0, OFFERED - picked.length));
+    if (picked.length < ENOUGH) picked.push(...shuffled(solid, random).slice(0, ENOUGH - picked.length));
+    // 打乱次序：模型爱用排在前面的
+    return shuffled(picked, random);
+}
+/** 这一集用哪种语言、拿哪些词。轮到的语言词太少时换另一种。 */
+export function planEpisode(number: number, input: OfferInput): { language: 'en' | 'de'; offered: Word[] } {
+    const language = LANGUAGE_PATTERN[(number - 1) % LANGUAGE_PATTERN.length], other = language === 'de' ? 'en' : 'de';
+    const offered = offerStoryWords(language, input);
+    if (offered.length >= ENOUGH) return { language, offered };
+    const instead = offerStoryWords(other, input);
+    return instead.length > offered.length ? { language: other, offered: instead } : { language, offered };
+}
+
+/** 代码能查的部分：每个空都找得到、答案没有露在别处。空太少或句子不像样时返回 null。 */
+export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered: Word[]): EpisodeContent | null {
+    if (sentences.length < 4 || sentences.length > 16 || sentences.some(({ text, cn }) => text.length > 400 || cn.length > 400 || !/\p{Script=Han}/u.test(cn))) return null;
+    // 模型有时把释义也抄进来：「reluctant (不情愿的)」「reluctant = 不情愿的」
+    const nameOf = (word: string) => withoutArticle(word.replace(/\s*[=(（].*$/s, '')).toLowerCase();
+    const accepted: StoryGap[] = [];
+    for (const gap of gaps) {
+        const word = offered.find((entry) => nameOf(entry.word) === nameOf(gap.word));
+        const sentence = sentences[gap.sentence];
+        if (!word || !sentence || accepted.some((other) => other.wordId === word.id || other.sentence === gap.sentence)) continue;
+        const spans = locateParts(sentence.text, gap.parts, word.word);
+        if (!spans.length || gap.parts.reduce((sum, part) => sum + countWords(part), 0) > countWords(word.word) + 2) continue;
+        // 同一个词在别处又出现一次，等于把答案写在旁边
+        const longest = gap.parts.reduce((found, part) => part.length > found.length ? part : found);
+        const elsewhere = [...sentences.filter((other) => other !== sentence).map(({ text }) => text), without(sentence.text, spans)];
+        if (elsewhere.some((text) => findTargets(text, withoutArticle(word.word), word.language).length || findTargets(text, longest, 'en').length)) continue;
+        const cn = gap.cn.length <= MAX_CN && /\p{Script=Han}/u.test(gap.cn) ? gap.cn : shortMeaning(word);
+        accepted.push({ wordId: word.id, word: word.word, sentence: gap.sentence, parts: gap.parts, cn });
+    }
+    if (accepted.length < MIN_GAPS) return null;
+    return { title: title.slice(0, 40) || '无题', sentences, gaps: accepted.sort((a, b) => a.sentence - b.sentence) };
+}
+function without(text: string, spans: Span[]): string {
+    let rest = '', cursor = 0;
+    for (const { start, end } of spans) { rest += `${text.slice(cursor, start)}|`; cursor = end; }
+    return rest + text.slice(cursor);
+}
+/** 释义里最前面的一个意思，不带德语名词前面的「der Bahnhof; 」。 */
+export function shortMeaning(word: Pick<Word, 'meaning'>): string {
+    const parts = word.meaning.split(/[;；,，、]/).map((part) => part.trim()).filter(Boolean);
+    return (parts.find((part) => /\p{Script=Han}/u.test(part)) || parts[0] || '').slice(0, 20);
+}
+
+/** unfit 写得不合格；unavailable 服务或网络有问题，先停下来；stopped 中途不需要了。 */
+export type ComposedEpisode = StoryEpisode | 'unfit' | 'unavailable' | 'stopped';
+/** 写一集并校对。wanted 在两次请求之间再问一遍：换了故事、删掉 Key 或退出登录后不再发送。 */
+export async function composeEpisode(story: Story, input: OfferInput, apiKey: string, wanted: () => boolean = () => true): Promise<ComposedEpisode> {
+    const number = story.episodes.length + 1;
+    const { language, offered } = planEpisode(number, input);
+    let failure: ComposedEpisode = 'unavailable';
+    const fail = (message: string) => { failure = message === AI_CONTENT_ERROR ? 'unfit' : 'unavailable'; };
+    const request = { script: story.script, number, language, last: story.episodes.at(-1)?.content.sentences.slice(-2) ?? [], offered };
+    const draft = await writeEpisode(request, apiKey, fail);
+    if (!wanted()) return 'stopped';
+    if (!draft) return failure;
+    if (!acceptEpisode(draft, offered)) return 'unfit';
+    const checked = await checkEpisode(request, draft, apiKey, fail);
+    if (!wanted()) return 'stopped';
+    if (!checked) return failure;
+    const content = acceptEpisode({ ...draft, ...checked }, offered);
+    return content ? { number, language, content, readOn: null } : 'unfit';
+}
+
+// ---- 读的时候 ----
+
+export type StoryPhase =
+    /** 还没选故事。 */
+    | 'none'
+    /** 今天这一集还没写好，或用户的一句话还没变成剧本。 */
+    | 'writing'
+    | 'reading'
+    /** 今天的读完了，明天接着讲。 */
+    | 'tomorrow'
+    /** 全部讲完了，挑下一个。 */
+    | 'ended';
+/** 今天读哪一集。一天一集；漏了几天就从上次的地方接着读。 */
+export function storyToday(story: Story | null, today: string): { phase: StoryPhase; episode: StoryEpisode | null } {
+    if (!story) return { phase: 'none', episode: null };
+    const episode = story.episodes.find(({ readOn }) => !readOn) ?? null;
+    const last = story.episodes.reduce((latest, { readOn }) => readOn && readOn > latest ? readOn : latest, '');
+    if (!episode && story.episodes.length >= story.script.beats.length) return { phase: 'ended', episode: null };
+    if (last >= today) return { phase: 'tomorrow', episode: null };
+    return episode ? { phase: 'reading', episode } : { phase: 'writing', episode: null };
+}
+
+const isNoun = ({ meaning }: Word) => /^(der|die|das)[ /]/.test(meaning.trim());
+/** 粗略的词类，只为了让几个选项放进句子里都说得通。 */
+function wordClass(word: Word): string {
+    const text = word.word.trim();
+    if (countWords(text) > 1 && !/^(to|sich|der|die|das|an?)\s/i.test(text)) return 'phrase';
+    if (word.language === 'de') return isNoun(word) || /^\p{Lu}/u.test(text) ? 'noun' : /(en|ern|eln)$/.test(text) ? 'verb' : 'other';
+    return /^to\s/i.test(text) ? 'verb' : 'other';
+}
+const hanPairs = (text: string): Set<string> => {
+    const pairs = new Set<string>();
+    for (const run of text.match(/\p{Script=Han}+/gu) || []) for (let index = 0; index < Math.max(1, run.length - 1); index++) pairs.add(run.slice(index, index + 2));
+    return pairs;
+};
+/** 同一个空每次打开都给同样的选项。 */
+function seeded(seed: string): () => number {
+    let state = 2166136261;
+    for (const char of seed) state = Math.imul(state ^ char.codePointAt(0)!, 16777619);
+    return () => {
+        state = Math.imul(state ^ (state >>> 15), 2246822519) + 0x9e3779b9 | 0;
+        return ((state ^ (state >>> 13)) >>> 0) / 4294967296;
+    };
+}
+const OPTIONS = 4;
+/** 选项都来自自己存过的词：对的那个，加上几个同类、意思不沾边的。 */
+export function gapOptions(gap: StoryGap, words: Word[]): Word[] {
+    const answer = words.find(({ id }) => id === gap.wordId);
+    if (!answer) return [];
+    const random = seeded(`${gap.wordId}${gap.sentence}${gap.parts.join('')}`);
+    const meant = new Set([...hanPairs(answer.meaning), ...hanPairs(gap.cn)]);
+    const shown = withoutArticle(answer.word).toLowerCase();
+    const pool = shuffled(words.filter((word) => word.id !== answer.id && word.language === answer.language && countWords(word.word) <= MAX_WORD_LENGTH
+        && withoutArticle(word.word).toLowerCase() !== shown && ![...hanPairs(word.meaning)].some((pair) => meant.has(pair))), random);
+    const kind = wordClass(answer);
+    const others = [...pool.filter((word) => wordClass(word) === kind), ...pool.filter((word) => wordClass(word) !== kind)].slice(0, OPTIONS - 1);
+    return shuffled([answer, ...others], random);
+}

@@ -2,7 +2,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import QuickQuestion from './QuickQuestion';
-import type { HomeQuestion, ReviewToday } from '../hooks/useReview';
+import type { HomeQuestion, ReviewQuestion, ReviewToday } from '../hooks/useReview';
 import type { Word } from '../types';
 
 const { stop } = vi.hoisted(() => ({ stop: vi.fn() }));
@@ -10,8 +10,10 @@ vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('../services/tts', () => ({ speakWord: vi.fn(), stopSpeaking: stop }));
 
 const word: Word = { id: 'a', word: 'Haus', meaning: '房子', language: 'de', example: 'Das Haus ist groß.', exampleCn: '房子很大。', category: 'daily', date: '2026-09-23', timestamp: 1 };
-const ask = (id: string): HomeQuestion => ({ day: '2027-03-10', held: false, revealed: false, question: { id: `word:${id}#1`, attempt: 1, item: { key: `word:${id}`, kind: 'recall', word: { ...word, id, word: `Haus${id}` } } } });
-const idle: ReviewToday = { mode: 'steady', practice: 2, triage: 0, repeats: 0, remaining: 2, minutes: 1, reviewed: 0, done: false, canPractiseMore: false, knownAlready: 0 };
+const entry = (id: string, kind: 'recall' | 'triage' = 'recall'): ReviewQuestion => ({ id: `word:${id}#1`, attempt: 1, item: { key: `word:${id}`, kind, word: { ...word, id, word: `Haus${id}` } } });
+const page = (...group: ReviewQuestion[]): HomeQuestion => ({ day: '2027-03-10', held: false, revealed: false, question: group[0], group });
+const ask = (id: string) => page(entry(id));
+const idle: ReviewToday = { mode: 'steady', practice: 2, triage: 0, repeats: 0, remaining: 2, minutes: 1, reviewed: 0, done: false, quiet: false, canPractiseMore: false, knownAlready: 0 };
 
 describe('首页上的一题', () => {
     let host: HTMLDivElement, root: Root;
@@ -29,7 +31,7 @@ describe('首页上的一题', () => {
         const [index, setIndex] = useState(0), [revealed, setRevealed] = useState(false);
         const home = questions[index] ? { ...questions[index], revealed: questions[index].revealed || revealed } : null;
         return <QuickQuestion visible={visible} home={home} today={{ ...idle, remaining: questions.length - index, reviewed: index, done: !home, ...today }} justSaved={justSaved}
-            gradeQuestion={async (id, value) => { grade(id, value); setRevealed(false); setIndex((old) => old + 1); return true; }} onProgress={(now) => { if (now) setRevealed(true); }} onSkip={skip} onQuiet={quiet}
+            gradeGroup={async (answers) => { answers.forEach(({ questionId, grade: value }) => grade(questionId, value)); setRevealed(false); setIndex((old) => old + 1); return true; }} onProgress={(now) => { if (now) setRevealed(true); }} onSkip={skip} onQuiet={quiet}
             onEdit={() => {}} onReject={() => {}} speakingId={speakingId} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => '日常'} />;
     }
     const show = async (props: Parameters<typeof Harness>[0]) => { await act(async () => root.render(<Harness {...props} />)); };

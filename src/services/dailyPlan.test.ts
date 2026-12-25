@@ -353,7 +353,7 @@ describe('长期表现', () => {
 });
 
 it('时间按练习和摸底分别估算', () => {
-    expect(estimateMinutes(3, 30)).toBe(6);
+    expect(estimateMinutes(3, 30)).toBe(3);
     expect(estimateMinutes(7, 3)).toBe(4);
     expect(estimateMinutes(1, 0)).toBe(1);
 });
