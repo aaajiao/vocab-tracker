@@ -108,7 +108,7 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
     const stateById = new Map(states.map((state) => [state.wordId, state]));
     const reviewedToday = (state: ReviewState) => state.lastReviewedAt !== null && dayOf(state.lastReviewedAt) === today;
     const done = { sentences: 0, words: 0, fresh: 0 };
-    let backlog = 0, unsureBacklog = 0;
+    let backlog = 0, unsureBacklog = 0, solidDone = 0;
     // 今天第一次答又没想起来的词，各道练习题的作答时间，第一个答上来的旧词的时间。
     const unsure: { at: number; old: boolean }[] = [], practisedAt: number[] = [];
     let firstKnown = Infinity, knownToday = 0;
@@ -134,6 +134,8 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         if (reviewedToday(state)) {
             noteText(word);
             if (firstReviewedToday) done.fresh++; else { done.words++; practisedAt.push(Date.parse(state.lastReviewedAt!)); }
+            // 答之前是记牢了的：今天以前没忘过，难度也没降过（今天忘了降 0.2）。今天答「模糊」的分不清是不是，不算，最多多问一个记牢的。
+            if (!firstReviewedToday && (state.reps === 0 ? state.lapses === 1 && state.ease > INITIAL_EASE - 0.21 : state.lapses === 0 && state.reps > 1 && state.ease >= INITIAL_EASE)) solidDone++;
             continue;
         }
         const candidate: Candidate = { item: wordItem(word, state), language: word.language, state, createdAt: word.timestamp || 0 };
@@ -224,6 +226,9 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         wordSlots = left - sentenceSlots - freshSlots;
     }
 
+    // 小故事里填的也是练习，可以一道句子都没有就把名额用完：还有句子可问时仍留一句。
+    if (triaging && !extra && sentenceSlots === 0 && past.sentences === 0 && dueSentences.length + newSentences.length > 0) sentenceSlots = 1;
+
     const onlyOld = triaging && freshSlots === oldFresh.length;
     // 换到最后的题先占好位置，不然每答一题重新排的时候会被别的挤掉。
     const postponed: ReviewItem[] = [], due = extra ? [] : [...dueSentences, ...newSentences, ...missed, ...shaky, ...solid, ...fresh];
@@ -243,8 +248,9 @@ export function buildDailyPlan({ words, sentences, states, today, timezone, pend
         ? take(dueSentences) || take(newSentences) : take(newSentences) || take(dueSentences);
     const learning = [recentMisses, shaky, oldMisses, shaky];
     // 平时每份的第一个词是已经记牢的，其余都给还在学的。
-    const solidSlot = !triaging && past.words === 0;
-    let turn = Math.max(0, past.words - (!triaging ? 1 : 0));
+    // 按答过的是哪一类来算，不按次序：先在小故事里答了几个还在学的，这个位置也还在。
+    const solidSlot = !triaging && (extra || solidDone === 0);
+    let turn = Math.max(0, past.words - (!triaging && !extra ? Math.min(1, solidDone) : 0));
     const nextLearning = () => {
         for (let step = 0; step < learning.length; step++) {
             const item = take(learning[(turn + step) % learning.length]);

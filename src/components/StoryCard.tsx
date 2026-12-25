@@ -30,9 +30,12 @@ interface StoryTextProps extends SpeechProps {
     count: number;
     /** 各句里的空：undefined 是正在问的，true/false 是答过的。没列出来的照常显示。 */
     gaps?: Map<number, { gap: StoryGap; right: boolean | undefined; note?: string }>;
+    /** 刚填好的那一句。 */
+    solvedRef?: React.Ref<HTMLButtonElement>;
+    solved?: number;
 }
 /** 故事正文。点一句话可以看中文、听朗读；正在问的那句挖空，空里写着中文意思。 */
-export function StoryText({ id, language, content, count, gaps, ...speech }: StoryTextProps) {
+export function StoryText({ id, language, content, count, gaps, solved, solvedRef, ...speech }: StoryTextProps) {
     const [open, setOpen] = useState<Set<number>>(new Set());
     const toggle = (index: number) => setOpen((before) => { const next = new Set(before); if (!next.delete(index)) next.add(index); return next; });
     const render = (index: number) => {
@@ -48,6 +51,8 @@ export function StoryText({ id, language, content, count, gaps, ...speech }: Sto
             cursor = span.end;
         });
         nodes.push(text.slice(cursor));
+        // 对错在屏幕上只看得出颜色；答错的下面另有一行说明
+        if (entry.right) nodes.push(<span key="right" lang="zh" className="sr-only">（填对了）</span>);
         return nodes;
     };
     return (
@@ -56,7 +61,7 @@ export function StoryText({ id, language, content, count, gaps, ...speech }: Sto
                 const entry = gaps?.get(index), asking = entry && entry.right === undefined;
                 return (
                     <div key={index} className="animate-slide-up">
-                        <button type="button" className="block w-full text-left rounded-lg -mx-1 px-1 hover:bg-slate-50 dark:hover:bg-slate-700/40 focus-visible:ring-2 focus-visible:ring-blue-400 outline-none" aria-expanded={open.has(index)} onClick={() => toggle(index)}>
+                        <button ref={index === solved ? solvedRef : undefined} type="button" className="block w-full text-left rounded-lg -mx-1 px-1 hover:bg-slate-50 dark:hover:bg-slate-700/40 focus-visible:ring-2 focus-visible:ring-blue-400 outline-none" aria-expanded={open.has(index)} onClick={() => toggle(index)}>
                             <span lang={language} className="text-lg leading-relaxed text-slate-800 dark:text-slate-100 wrap-anywhere">{render(index)}</span>
                         </button>
                         {entry?.note && <div role="status" className="text-sm text-slate-500 dark:text-slate-400 break-words">{entry.note}</div>}
@@ -83,6 +88,9 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
     const busyRef = useRef(false);
     const changedAt = useRef(0);
     const footRef = useRef<HTMLDivElement>(null);
+    const solvedRef = useRef<HTMLButtonElement>(null);
+    /** 刚填好的是第几句。 */
+    const [solved, setSolved] = useState<number>();
     const acted = useRef(false);
 
     // 写好之后又删掉的词不再问，照原文显示
@@ -99,13 +107,13 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
         return [gap.sentence, { gap, right, note }] as const;
     }));
 
-    // 往下讲之后，按钮和新的一段都要看得见；键盘和读屏用户接着往下读
+    // 往下讲之后，按钮和新的一段都要看得见；键盘和读屏用户从刚填好的那句接着往下读，后面才是新的选项
     const step = current?.index ?? 'end';
     useEffect(() => {
         changedAt.current = Date.now();
         if (!acted.current) return;
         acted.current = false;
-        footRef.current?.focus({ preventScroll: true });
+        (solvedRef.current ?? footRef.current)?.focus({ preventScroll: true });
         footRef.current?.scrollIntoView?.({ block: 'nearest', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     }, [step]);
 
@@ -117,6 +125,7 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
         try {
             if (!await gradeWord(current.gap.wordId, right ? 'known' : 'forgot')) return;
             acted.current = true;
+            setSolved(current.gap.sentence);
             setPicked((before) => ({ ...before, [current.index]: right ? null : word }));
             onAnswer(current.index, right);
         } finally { busyRef.current = false; setBusy(false); }
@@ -134,7 +143,7 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
                 </div>
                 <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 break-words">{content.title}</h3>
                 <p className="text-sm text-slate-500 dark:text-slate-400 break-words">{before ? `上集最后：${before}` : story.script.tease}</p>
-                <StoryText id={`${story.id}-${number}`} language={language} content={content} count={count} gaps={gaps} {...speech} />
+                <StoryText id={`${story.id}-${number}`} language={language} content={content} count={count} gaps={gaps} solved={solved} solvedRef={solvedRef} {...speech} />
             </div>
             <div ref={footRef} tabIndex={-1} className="px-4 pb-4 outline-none scroll-mb-6">
                 {current ? (

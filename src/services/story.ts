@@ -3,9 +3,9 @@
 import type { EpisodeContent, StoryGap, StoryScript, Word } from '../types';
 import type { ReviewState } from './srs';
 import { addDays } from './srs';
-import { findTargets, locateParts, type Span } from './cloze';
+import { findTargets, inLatinText, locateParts, withoutArticle, type Span } from './cloze';
 import { AI_CONTENT_ERROR } from './openai';
-import { checkEpisode, writeEpisode, type EpisodeDraft } from './storyWriter';
+import { checkEpisode, findOffered, writeEpisode, type EpisodeDraft } from './storyWriter';
 
 export interface StoryEpisode {
     number: number;
@@ -22,7 +22,7 @@ const LANGUAGE_PATTERN = ['de', 'en', 'de', 'de', 'en'] as const;
 const OFFERED = 30;
 const OFFERED_MISSED = 8;
 const OFFERED_LEARNING = 8;
-/** 要复习的词少于这么多，就从记牢了的词里补，免得硬凑。补来的词没到期，只读不计。 */
+/** 要复习的词少于这么多，就从记牢了的词里补，免得硬凑。先补没到期的，那些只读不计。 */
 const ENOUGH = 12;
 const MAX_WORD_LENGTH = 3;
 /** 连续答对这么多次后改成看中文说整句，比选词难，不再放进故事。与 dailyPlan 相同。 */
@@ -31,7 +31,6 @@ const MIN_GAPS = 2;
 const MAX_CN = 12;
 
 const countWords = (text: string) => text.trim().split(/\s+/).length;
-const withoutArticle = (word: string) => word.trim().replace(/^(der|die|das|to|an?)\s+/i, '');
 function shuffled<T>(items: T[], random: () => number): T[] {
     const pool = items.slice();
     for (let index = pool.length - 1; index > 0; index--) {
@@ -61,17 +60,18 @@ export function offerStoryWords(language: 'en' | 'de', { words, states, today, e
     const stateById = new Map(states.map((state) => [state.wordId, state]));
     // 这一集最早今天读，多半是明天读
     const soon = addDays(today, 1);
-    const missed: Word[] = [], learning: Word[] = [], unseen: Word[] = [], solid: Word[] = [];
+    const missed: Word[] = [], learning: Word[] = [], unseen: Word[] = [], solid: Word[] = [], solidDue: Word[] = [];
     for (const word of words) {
         const state = stateById.get(word.id);
         if (word.language !== language || !state || exclude.has(word.id) || countWords(word.word) > MAX_WORD_LENGTH) continue;
-        if (state.due > soon || state.reps >= SAY_AFTER) solid.push(word);
+        if (state.due > soon) solid.push(word);
+        else if (state.reps >= SAY_AFTER) solidDue.push(word);
         else if (state.lastReviewedAt === null) unseen.push(word);
         else (state.reps === 0 ? missed : learning).push(word);
     }
     const picked = [...shuffled(missed, random).slice(0, OFFERED_MISSED), ...shuffled(learning, random).slice(0, OFFERED_LEARNING)];
     picked.push(...shuffled(unseen, random).slice(0, OFFERED - picked.length));
-    if (picked.length < ENOUGH) picked.push(...shuffled(solid, random).slice(0, ENOUGH - picked.length));
+    if (picked.length < ENOUGH) picked.push(...[...shuffled(solid, random), ...shuffled(solidDue, random)].slice(0, ENOUGH - picked.length));
     // 打乱次序：模型爱用排在前面的
     return shuffled(picked, random);
 }
@@ -87,11 +87,9 @@ export function planEpisode(number: number, input: OfferInput): { language: 'en'
 /** 代码能查的部分：每个空都找得到、答案没有露在别处。空太少或句子不像样时返回 null。 */
 export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered: Word[]): EpisodeContent | null {
     if (sentences.length < 4 || sentences.length > 16 || sentences.some(({ text, cn }) => text.length > 400 || cn.length > 400 || !/\p{Script=Han}/u.test(cn))) return null;
-    // 模型有时把释义也抄进来：「reluctant (不情愿的)」「reluctant = 不情愿的」
-    const nameOf = (word: string) => withoutArticle(word.replace(/\s*[=(（].*$/s, '')).toLowerCase();
     const accepted: StoryGap[] = [];
     for (const gap of gaps) {
-        const word = offered.find((entry) => nameOf(entry.word) === nameOf(gap.word));
+        const word = findOffered(gap.word, offered);
         const sentence = sentences[gap.sentence];
         if (!word || !sentence || accepted.some((other) => other.wordId === word.id || other.sentence === gap.sentence)) continue;
         const spans = locateParts(sentence.text, gap.parts, word.word);
@@ -100,11 +98,23 @@ export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered:
         const longest = gap.parts.reduce((found, part) => part.length > found.length ? part : found);
         const elsewhere = [...sentences.filter((other) => other !== sentence).map(({ text }) => text), without(sentence.text, spans)];
         if (elsewhere.some((text) => findTargets(text, withoutArticle(word.word), word.language).length || findTargets(text, longest, 'en').length)) continue;
+        // 变了形的也一样：前面讲过 klopft，就不用想 klopfen 了。后面的句子要等填完才出现
+        const stem = stemOf(word), shown = [...sentences.slice(0, gap.sentence).map(({ text }) => text), without(sentence.text, spans)].join(' ').toLowerCase();
+        if (stem && (shown.match(/\p{L}+/gu) || []).some((token) => token.startsWith(stem) && token.length <= stem.length + 4)) continue;
         const cn = gap.cn.length <= MAX_CN && /\p{Script=Han}/u.test(gap.cn) ? gap.cn : shortMeaning(word);
+        // 中文里照写的外文词也会露出答案
+        if ([title, sentence.cn, cn].some((text) => inLatinText(text, withoutArticle(word.word)) || inLatinText(text, longest))) continue;
         accepted.push({ wordId: word.id, word: word.word, sentence: gap.sentence, parts: gap.parts, cn });
     }
     if (accepted.length < MIN_GAPS) return null;
     return { title: title.slice(0, 40) || '无题', sentences, gaps: accepted.sort((a, b) => a.sentence - b.sentence) };
+}
+/** 去掉词尾，用来认出同一个词的别的形式。太短的认不准，返回空。 */
+function stemOf({ word, language }: Word): string {
+    const text = withoutArticle(word).toLowerCase().replace(/^sich\s+/, '');
+    if (/\s/.test(text)) return '';
+    const stem = text.replace(language === 'de' ? /(?:en|ern|eln|e|n|er)$/ : /(?:ing|ed|es|e|y|s)$/, (ending) => ending === 'ern' ? 'er' : ending === 'eln' ? 'el' : '');
+    return stem.length >= 4 ? stem : '';
 }
 function without(text: string, spans: Span[]): string {
     let rest = '', cursor = 0;
@@ -120,11 +130,11 @@ export function shortMeaning(word: Pick<Word, 'meaning'>): string {
 /** unfit 写得不合格；unavailable 服务或网络有问题，先停下来；stopped 中途不需要了。 */
 export type ComposedEpisode = StoryEpisode | 'unfit' | 'unavailable' | 'stopped';
 /** 写一集并校对。wanted 在两次请求之间再问一遍：换了故事、删掉 Key 或退出登录后不再发送。 */
-export async function composeEpisode(story: Story, input: OfferInput, apiKey: string, wanted: () => boolean = () => true): Promise<ComposedEpisode> {
+export async function composeEpisode(story: Story, input: OfferInput, apiKey: string, wanted: () => boolean = () => true, onError?: (message: string) => void): Promise<ComposedEpisode> {
     const number = story.episodes.length + 1;
     const { language, offered } = planEpisode(number, input);
     let failure: ComposedEpisode = 'unavailable';
-    const fail = (message: string) => { failure = message === AI_CONTENT_ERROR ? 'unfit' : 'unavailable'; };
+    const fail = (message: string) => { failure = message === AI_CONTENT_ERROR ? 'unfit' : 'unavailable'; onError?.(message); };
     const request = { script: story.script, number, language, last: story.episodes.at(-1)?.content.sentences.slice(-2) ?? [], offered };
     const draft = await writeEpisode(request, apiKey, fail);
     if (!wanted()) return 'stopped';
@@ -167,11 +177,9 @@ function wordClass(word: Word): string {
     if (word.language === 'de') return isNoun(word) || /^\p{Lu}/u.test(text) ? 'noun' : /(en|ern|eln)$/.test(text) ? 'verb' : 'other';
     return /^to\s/i.test(text) ? 'verb' : 'other';
 }
-const hanPairs = (text: string): Set<string> => {
-    const pairs = new Set<string>();
-    for (const run of text.match(/\p{Script=Han}+/gu) || []) for (let index = 0; index < Math.max(1, run.length - 1); index++) pairs.add(run.slice(index, index + 2));
-    return pairs;
-};
+/** 释义里有实际意思的字，去掉冠词、括号里的说明和「的、地、使」这类虚字。 */
+const hanChars = (text: string): Set<string> => new Set((text.replace(/[（(][^）)]*[）)]/g, '').match(/\p{Script=Han}/gu) || []).filter((char) => !'的地得了着过使把被在有不一是人事物子某或和与及等'.includes(char)));
+const hanPairs = (text: string): string[] => (text.match(/\p{Script=Han}+/gu) || []).flatMap((run) => Array.from({ length: Math.max(0, run.length - 1) }, (_, index) => run.slice(index, index + 2)));
 /** 同一个空每次打开都给同样的选项。 */
 function seeded(seed: string): () => number {
     let state = 2166136261;
@@ -182,16 +190,21 @@ function seeded(seed: string): () => number {
     };
 }
 const OPTIONS = 4;
-/** 选项都来自自己存过的词：对的那个，加上几个同类、意思不沾边的。 */
+/** 选项都来自自己存过的词：对的那个，加上几个同类、意思不沾边的。意思相近的混进来，选了它不算错却会记成没想起来。 */
 export function gapOptions(gap: StoryGap, words: Word[]): Word[] {
     const answer = words.find(({ id }) => id === gap.wordId);
     if (!answer) return [];
     const random = seeded(`${gap.wordId}${gap.sentence}${gap.parts.join('')}`);
-    const meant = new Set([...hanPairs(answer.meaning), ...hanPairs(gap.cn)]);
-    const shown = withoutArticle(answer.word).toLowerCase();
-    const pool = shuffled(words.filter((word) => word.id !== answer.id && word.language === answer.language && countWords(word.word) <= MAX_WORD_LENGTH
-        && withoutArticle(word.word).toLowerCase() !== shown && ![...hanPairs(word.meaning)].some((pair) => meant.has(pair))), random);
-    const kind = wordClass(answer);
-    const others = [...pool.filter((word) => wordClass(word) === kind), ...pool.filter((word) => wordClass(word) !== kind)].slice(0, OPTIONS - 1);
+    const meant = `${answer.meaning}；${gap.cn}`, pairs = new Set(hanPairs(meant)), chars = hanChars(meant);
+    const shown = withoutArticle(answer.word).toLowerCase(), kind = wordClass(answer);
+    const pool = shuffled(words.filter((word) => {
+        const other = withoutArticle(word.word).toLowerCase();
+        // klopfen 和 anklopfen、Zug 和 Aufzug：一个包着另一个的，多半沾边
+        return word.id !== answer.id && word.language === answer.language && countWords(word.word) <= MAX_WORD_LENGTH && !(shown.length >= 3 && other.includes(shown)) && !(other.length >= 3 && shown.includes(other)) && other !== shown
+            && !hanPairs(word.meaning).some((pair) => pairs.has(pair));
+    }), random);
+    // 一个字都不重合的最稳妥；词类其次。存的词少、凑不够时才放宽
+    const apart = (word: Word) => ![...hanChars(word.meaning)].some((char) => chars.has(char)), alike = (word: Word) => wordClass(word) === kind;
+    const others = [...pool.filter((word) => apart(word) && alike(word)), ...pool.filter((word) => apart(word) && !alike(word)), ...pool.filter((word) => !apart(word))].slice(0, OPTIONS - 1);
     return shuffled([answer, ...others], random);
 }

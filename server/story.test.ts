@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '@supabase/supabase-js';
 import { createHandler } from './api';
 
@@ -17,7 +17,7 @@ describe('连载小故事接口', () => {
     let clock: number;
     let handler: ReturnType<typeof createHandler>;
     beforeEach(() => {
-        clock = Date.parse('2027-01-01T00:00:00Z'); missing = false;
+        clock = Date.parse('2027-01-01T00:00:00Z'); missing = false; vi.useFakeTimers({ now: new Date('2027-01-03T09:00:00Z'), toFake: ['Date'] });
         tables = { stories: [], story_episodes: [] };
         const primary: Record<string, string[]> = { stories: ['id'], story_episodes: ['story_id', 'number'] };
         const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -40,6 +40,7 @@ describe('连载小故事接口', () => {
                 for (const [key, value] of url.searchParams) {
                     if (value.startsWith('eq.')) rows = rows.filter((row) => String(row[key]) === value.slice(3));
                     if (value === 'is.null') rows = rows.filter((row) => row[key] === null);
+                    if (value === 'not.is.null') rows = rows.filter((row) => row[key] !== null);
                 }
                 if (init?.method === 'PATCH') { rows.forEach((row) => Object.assign(row, JSON.parse(String(init.body)))); return new Response(null, { status: 204 }); }
                 for (const order of (url.searchParams.get('order') || '').split(',').filter(Boolean).reverse()) {
@@ -52,12 +53,13 @@ describe('连载小故事接口', () => {
         });
         handler = createHandler(() => db);
     });
+    afterEach(() => { vi.useRealTimers(); });
     const call = async (path: string, method = 'GET', body?: unknown, bearer = 'session-jwt') => {
         const response = await handler(new Request(`https://vocab.example/api/v1/${path}`, { method, headers: { Authorization: `Bearer ${bearer}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }));
         return { status: response.status, ...await response.json() as { data: any; error?: any } };
     };
     const script = { tease: '邻居的猫每天上班。', narrator: 'I', setting: 'Berlin', cast: ['Milo: a cat'], truth: 'It is a debt.', beats: ['One.', 'Two.'] };
-    const story = (overrides: Row = {}) => ({ id: STORY, key: 'cat', title: '猫的工资', script, ...overrides });
+    const story = (overrides: Row = {}) => ({ id: STORY, key: 'cat', title: '猫的工资', script, after: null, ...overrides });
     const episode = (overrides: Row = {}) => ({ number: 1, language: 'de', content: { title: '早晨', sentences: [{ text: 'Der Kater geht zur Arbeit.', cn: '猫去上班。' }], gaps: [{ wordId: WORD, word: 'Arbeit', sentence: 0, parts: ['Arbeit'], cn: '工作' }] }, ...overrides });
 
     it('选故事、存一集、记下读完，再读出来是同一份', async () => {
@@ -80,9 +82,25 @@ describe('连载小故事接口', () => {
     });
     it('最近选的是当前故事，之前的只留名字；重发同一个故事不会变成新的', async () => {
         await call('stories', 'POST', story());
-        await call('stories', 'POST', story({ id: uuid(2), key: '', title: '机器人面包店' }));
+        await call(`stories/${STORY}/episodes`, 'POST', episode()); await call(`stories/${STORY}/episodes/1`, 'PATCH', { read_on: '2027-01-02' });
+        await call('stories', 'POST', story({ id: uuid(2), key: 'key', title: '没读就换掉的', after: STORY }));
+        // 回应丢了再发一次，还是同一个
+        expect((await call('stories', 'POST', story({ id: uuid(2), key: 'key', title: '没读就换掉的', after: STORY }))).status).toBe(200);
+        await call('stories', 'POST', story({ id: uuid(3), key: '', title: '机器人面包店', after: uuid(2) }));
+        expect((await call('stories')).data).toMatchObject({ story: { id: uuid(3), key: '', episodes: [] }, past: [{ key: 'cat', title: '猫的工资' }] });
+        expect((await call('stories')).data.past).toHaveLength(1);
+    });
+    it('选的时候不知道别的设备已经换了故事：不接受，那边读到一半的还在', async () => {
         await call('stories', 'POST', story());
-        expect((await call('stories')).data).toMatchObject({ story: { id: uuid(2), key: '' }, past: [{ key: 'cat', title: '猫的工资' }] });
+        for (const after of [null, uuid(9)]) expect(await call('stories', 'POST', story({ id: uuid(2), after }))).toMatchObject({ status: 409, error: { code: 'story_changed' } });
+        expect((await call('stories')).data.story.id).toBe(STORY); expect(tables.stories).toHaveLength(1);
+        // 已经被换掉的那个迟到了也不算
+        await call('stories', 'POST', story({ id: uuid(2), after: STORY })); expect((await call('stories', 'POST', story())).status).toBe(409);
+    });
+    it('设备日期走快了时，读完的日期最晚只记到此刻最靠前的时区', async () => {
+        await call('stories', 'POST', story()); await call(`stories/${STORY}/episodes`, 'POST', episode()); await call(`stories/${STORY}/episodes`, 'POST', episode({ number: 2 }));
+        expect((await call(`stories/${STORY}/episodes/1`, 'PATCH', { read_on: '2031-05-01' })).data.read_on).toBe('2027-01-03');
+        vi.setSystemTime(new Date('2027-01-03T11:00:00Z')); expect((await call(`stories/${STORY}/episodes/2`, 'PATCH', { read_on: '2027-01-04' })).data.read_on).toBe('2027-01-04');
     });
     it('别人的故事不能读也不能写', async () => {
         await call('stories', 'POST', story());
@@ -96,7 +114,7 @@ describe('连载小故事接口', () => {
     it('只接受网页登录和约定的内容', async () => {
         for (const [path, method, body] of [['stories', 'GET', undefined], ['stories', 'POST', story()], [`stories/${STORY}/episodes`, 'POST', episode()], [`stories/${STORY}/episodes/1`, 'PATCH', { read_on: '2027-01-02' }]] as const) expect((await call(path, method, body, PAT)).status).toBe(403);
         await call('stories', 'POST', story());
-        for (const change of [{ id: 'x' }, { title: '' }, { user_id: OTHER }, { script: { ...script, beats: [] } }, { script: { ...script, extra: 1 } }, { script: { ...script, beats: Array(21).fill('x') } }]) expect((await call('stories', 'POST', story(change))).status).toBe(400);
+        for (const change of [{ id: 'x' }, { title: '' }, { user_id: OTHER }, { after: 'x' }, { after: undefined }, { script: { ...script, beats: [] } }, { script: { ...script, extra: 1 } }, { script: { ...script, beats: Array(21).fill('x') } }]) expect((await call('stories', 'POST', story(change))).status).toBe(400);
         const content = episode().content;
         for (const change of [{ number: 0 }, { number: 21 }, { language: 'fr' }, { content: { ...content, sentences: [] } }, { content: { ...content, gaps: [{ ...content.gaps[0], sentence: 1 }] } }, { content: { ...content, gaps: [{ ...content.gaps[0], wordId: 'x' }] } }]) expect((await call(`stories/${STORY}/episodes`, 'POST', episode(change))).status).toBe(400);
         expect((await call(`stories/${STORY}/episodes/1`, 'PATCH', { read_on: 'gestern' })).status).toBe(400);

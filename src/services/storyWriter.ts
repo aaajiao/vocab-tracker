@@ -1,5 +1,6 @@
 // 连载小故事的提示词：每天一集，另外请求一次校对；用户自己写一句想看的时，先把它变成剧本。
 import type { StoryGap, StoryScript, StorySentence, Word } from '../types';
+import { withoutArticle } from './cloze';
 import { callOpenAI, getLanguageName, list, text } from './openai';
 import { STORY_SCRIPTS } from './storyScripts';
 
@@ -25,8 +26,15 @@ export interface EpisodeRequest {
 /** 模型写的一集，还没核对过填空的位置。 */
 export interface EpisodeDraft { title: string; sentences: StorySentence[]; gaps: Omit<StoryGap, 'wordId'>[] }
 
-/** 模型爱给标题加书名号，界面上已经有了。 */
-const readTitle = (value: unknown) => text(value).replace(/^[《〈“「"\s]+|[》〉”」"\s]+$/g, '');
+/** 模型爱给标题加书名号，界面上已经有了。只去掉整个包在外面的一对，《“九点”见》里面的引号要留着。 */
+const readTitle = (value: unknown): string => {
+    const title = text(value), pair = ['《》', '〈〉', '“”', '「」', '""'].find(([open, close]) => title.length > 2 && title.startsWith(open) && title.endsWith(close));
+    return pair && ![...title.slice(1, -1)].some((char) => pair.includes(char)) ? readTitle(title.slice(1, -1)) : title;
+};
+/** 模型有时把释义也抄进来：「reluctant (不情愿的)」「reluctant = 不情愿的」 */
+const nameOf = (word: string) => withoutArticle(word.replace(/\s*[=(（].*$/s, '')).toLowerCase();
+/** 模型说的是给它的哪一个词。 */
+export const findOffered = (name: string, offered: Word[]): Word | undefined => offered.find(({ word }) => word === name) ?? offered.find(({ word }) => nameOf(word) === nameOf(name));
 const readSentence = (item: Record<string, unknown>): StorySentence | null => {
     // 汉字中间偶尔多出一个空格
     const sentence = text(item.text), cn = text(item.cn).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '');
@@ -67,7 +75,9 @@ JSON: {"title":"","sentences":[{"text":"","cn":""}],"gaps":[{"word":"","sentence
         const sentences = list(data.sentences, readSentence);
         // 有一句读不出来就对不上编号了，整集不要
         if (!Array.isArray(data.sentences) || !sentences.length || sentences.length !== data.sentences.length) return null;
-        return { title: readTitle(data.title), sentences, gaps: list(data.gaps, readGap) };
+        // 名字对不上的不是拿给它的词；对得上的一律用存着的写法，后面按这个名字核对
+        const gaps = list(data.gaps, readGap).flatMap((gap) => { const word = findOffered(gap.word, offered); return word ? [{ ...gap, word: word.word }] : []; });
+        return { title: readTitle(data.title), sentences, gaps };
     }, onError, WRITING_TIMEOUT);
 }
 
@@ -84,8 +94,10 @@ The learner fills in these saved words while reading and sees only the Chinese h
 ${draft.gaps.map(({ word, sentence, parts, cn }) => `- ${word}${meaningOf(word) ? ` (saved as: ${meaningOf(word)})` : ''}: "${parts.join(' … ')}" in sentence ${sentence + 1}, hint ${cn}`).join('\n')}
 
 First judge every one of these words, in "words":
-- ok: true only if a native author would use exactly this word here, in a sense the dictionary gives it, in its usual construction, and the sentence tells something the story needs. A word that merely decorates the sentence, or that is bent to fit, is false.
-- hint: 1 to 6 Chinese characters, a true dictionary meaning of the word that fits here, not the meaning of the whole phrase and not a meaning of some other word (zuverlässig is 可靠, not 守时).
+- usual: a few English words on what the word is normally used for: who does it, to what, where, with which preposition, in which kind of sentence ("to overhear: to hear by accident what others say"; "der Kellner: serves in a restaurant or café, not in a shop").
+- here: what it has to mean in this sentence.
+- ok: true only if "here" really is a case of "usual", a native author would use exactly this word here, in its usual construction, and the sentence tells something the story needs. A word that merely decorates the sentence, or that is bent to fit, is false.
+- hint: 1 to 6 Chinese characters for the meaning in "here", which must also be a true dictionary meaning of the word; not the meaning of the whole phrase and not a meaning of some other word (zuverlässig is 可靠, not 守时; eigentlich in a question is 到底, not 其实).
 If ok is false, also report its sentence below, rewritten without the word, or with it used properly.
 A word that is ok must stay in its sentence.
 
@@ -96,14 +108,16 @@ Go through every sentence. Look for:
 - translation: the Chinese says something else, leaves something out, adds something, gives a word a meaning it does not have, uses another name, or does not sound like natural Chinese.
 Report only real defects that a careful editor would correct, not matters of taste; the dry, simple voice is intended. For each one give the whole corrected sentence and its corrected Chinese, changing as little as possible.
 
-JSON: {"words":[{"word":"","reason":"","ok":true,"hint":""}],"defects":[{"sentence":1,"detail":"","text":"","cn":""}]}` }], apiKey, 'medium', (data) => {
+JSON: {"words":[{"word":"","usual":"","here":"","ok":true,"hint":""}],"defects":[{"sentence":1,"detail":"","text":"","cn":""}]}` }], apiKey, 'medium', (data) => {
         if (!Array.isArray(data.defects)) return null;
         const sentences = draft.sentences.slice();
         for (const { index, fixed } of list(data.defects, (item) => ({ index: Number(item.sentence) - 1, fixed: { text: text(item.text), cn: text(item.cn) } }))) {
-            if (sentences[index]) sentences[index] = { text: fixed.text || sentences[index].text, cn: fixed.cn || sentences[index].cn };
+            // 同一句可能报了两处：各改各的，照抄原文的那一半不能把前一处的改动冲掉
+            const before = draft.sentences[index];
+            if (before) sentences[index] = { text: fixed.text && fixed.text !== before.text ? fixed.text : sentences[index].text, cn: fixed.cn && fixed.cn !== before.cn ? fixed.cn : sentences[index].cn };
         }
         // 用得勉强的词留在句子里也不拿来考；没有评到的照旧
-        const verdicts = new Map(list(data.words, (item) => ({ word: text(item.word), ok: item.ok !== false, hint: text(item.hint) })).map((entry) => [entry.word, entry]));
+        const verdicts = new Map(list(data.words, (item) => ({ word: findOffered(text(item.word), offered)?.word ?? '', ok: item.ok !== false, hint: text(item.hint) })).map((entry) => [entry.word, entry]));
         const gaps = draft.gaps.filter(({ word }) => verdicts.get(word)?.ok !== false).map((gap) => ({ ...gap, cn: verdicts.get(gap.word)?.hint || gap.cn }));
         return { sentences, gaps };
     }, onError, WRITING_TIMEOUT);
@@ -120,8 +134,8 @@ const readScript = (data: Record<string, unknown>): StoryScript | null => {
     return script.title && script.narrator && script.setting && script.truth && script.beats.length === EPISODES ? script : null;
 };
 
-/** 把用户的一句话变成十集的剧本：先写，再请求一次按读者的眼光改。改的那次没成时用第一稿。 */
-export async function writeScript(wish: string, apiKey: string, onError?: (message: string) => void): Promise<StoryScript | null> {
+/** 把用户的一句话变成十集的剧本：先写，再请求一次按读者的眼光改。改的那次没成时用第一稿。wanted 在两次请求之间再问一遍。 */
+export async function writeScript(wish: string, apiKey: string, onError?: (message: string) => void, wanted: () => boolean = () => true): Promise<StoryScript | null> {
     const examples = STORY_SCRIPTS.filter(({ key }) => key === 'cat' || key === 'shoe').map(asPlan).join('\n');
     const draft = await callOpenAI<StoryScript>([{ role: 'system', content: WRITER }, { role: 'user', content: `Plan a serial story of ${EPISODES} episodes. One episode is read per day, in one minute, on a phone, by an adult Chinese speaker who learns German and English. Each episode will later be told in 7 to 10 very simple sentences.
 
@@ -142,7 +156,7 @@ What makes them work:
 title: 中文剧名，4 到 10 个字，不剧透。tease: 一到两句中文，像书封底，说出第一集那件怪事，30 到 45 个字。narrator, setting, cast (each "Name (中文名): who, one habit"), truth and beats (exactly ${EPISODES}, 30 to 60 words each) in English.
 
 JSON: ${SCRIPT_SHAPE}` }], apiKey, 'medium', readScript, onError, WRITING_TIMEOUT);
-    if (!draft) return null;
+    if (!draft || !wanted()) return null;
     const better = await callOpenAI<StoryScript>([{ role: 'system', content: 'You are a demanding script editor. Always respond with valid JSON only.' }, { role: 'user', content: `This is the plan of a serial story of ${EPISODES} very short episodes. The reader's wish was: ${wish}
 
 ${asPlan(draft)}

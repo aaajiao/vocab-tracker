@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface UseHomeSlotProps {
     /** 首页那个位置现在看得见。 */
     visible: boolean;
+    /** 在哪个标签下。换了标签就重新决定。 */
+    place: string;
     /** 小故事有要说的：挑一个、正在写、今天的一集。 */
     hasStory: boolean;
     /** 有一集今天没读的。 */
@@ -22,18 +24,22 @@ interface HomeSlot {
 
 /** 首页上故事和题怎么摆。没读的故事优先；题已经摆出来以后故事才写好或才从云端读到的，
  *  不把题换掉也不把它往下推，只在下面说一声，点了再打开。 */
-export function useHomeSlot({ visible, hasStory, hasEpisode, hasQuestion, held }: UseHomeSlotProps): HomeSlot {
+export function useHomeSlot({ visible, place, hasStory, hasEpisode, hasQuestion, held }: UseHomeSlotProps): HomeSlot {
     /** 先摆出来的是哪一样。 */
     const [first, setFirst] = useState<'story' | 'question' | null>(null);
     /** 在没有故事可读的时候，题已经摆出来了。 */
     const [asking, setAsking] = useState(false);
     const [opened, setOpened] = useState(false);
+    const decidedAt = useRef<string | null>(null);
     useEffect(() => {
-        // 离开再回来时重新决定
+        // 离开再回来、或换了标签时重新决定：在别的标签下只出题，不能因此把故事收起来
+        const fresh = decidedAt.current !== place;
+        decidedAt.current = visible ? place : null;
         if (!visible) { setFirst(null); setAsking(false); return; }
-        setFirst((before) => before ?? (hasStory ? 'story' : hasQuestion ? 'question' : null));
-        if (hasQuestion && !hasEpisode) setAsking(true);
-    }, [visible, hasStory, hasEpisode, hasQuestion]);
+        const now = hasStory ? 'story' : hasQuestion ? 'question' : null;
+        setFirst((before) => fresh ? now : before ?? now);
+        setAsking((before) => (hasQuestion && !hasEpisode) || (!fresh && before));
+    }, [visible, place, hasStory, hasEpisode, hasQuestion]);
     useEffect(() => { if (!hasEpisode) setOpened(false); }, [hasEpisode]);
     const openStory = useCallback(() => setOpened(true), []);
     return { storyOpen: hasEpisode && (opened || (!asking && !held)), storyFirst: first !== 'question', openStory };

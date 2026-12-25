@@ -31,12 +31,18 @@ export interface ReviewSessionData {
     extra: boolean;
     questions: ReviewQuestion[];
     index: number;
+    /** 这一屏摆出来时有哪几题。答完之前只会变少，不补新的：补进来的没问过，却会跟着记成认识。 */
+    page: string[];
 }
 /** 首页上的那一题。和复习页是同一份、同一个进度，一次只拿一道（旧词是一屏），答完再按最新的进度拿下一道。 */
 export interface HomeQuestion {
+    /** 每拿出一题或一屏换一个。同一屏里删掉一个词，点过的还在。 */
+    id: number;
     question: ReviewQuestion;
     /** 同一屏里一起问的，第一个就是 question。只有旧词会多于一个。 */
     group: ReviewQuestion[];
+    /** 摆出来时是一屏几个。中途只剩一个也还是那一屏，点过的标记不丢。 */
+    grid: boolean;
     day: string;
     /** 已经在写或翻开了答案：别处的变化不再换掉这一题。 */
     held: boolean;
@@ -122,6 +128,11 @@ const groupAt = (questions: ReviewQuestion[], index: number, size: number): Revi
     const page = questions.slice(index, index + size), end = page.findIndex(({ item }) => item.kind !== 'triage');
     return page.slice(0, end < 0 ? size : Math.max(1, end));
 };
+/** 正在问的这一屏：摆出来的那几题里还没去掉的。 */
+const pageOf = ({ questions, index, page }: ReviewSessionData): ReviewQuestion[] => {
+    const rest = questions.slice(index), end = rest.findIndex(({ id }) => !page.includes(id));
+    return end < 0 ? rest : rest.slice(0, end);
+};
 const planSize = (plan: DailyPlan) => plan.practice.length + plan.triage.length;
 
 export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWordIds, wordsLoading = false, isOnline = true, apiKey = '', onLoadComplete, onPendingChange, onError }: UseReviewProps): UseReviewReturn {
@@ -140,6 +151,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     const sessionRef = useRef<ReviewSessionData | null>(null);
     const homeRef = useRef<HomeQuestion | null>(null);
     const sessionIdRef = useRef(0);
+    const homeIdRef = useRef(0);
     const gradingRef = useRef(false);
     const refreshRef = useRef<AbortController | null>(null);
     const callbacks = useRef({ onLoadComplete, onPendingChange, onError });
@@ -181,7 +193,8 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         setHomeView({ userId: userRef.current, home: next });
     }, []);
     const commitSession = useCallback((wanted: ReviewSessionData | null) => {
-        const next = wanted && settleQuestion(wanted);
+        const settled = wanted && settleQuestion(wanted);
+        const next = settled && !pageOf(settled).length ? { ...settled, page: groupAt(settled.questions, settled.index, PAGE_SIZE).map(({ id }) => id) } : settled;
         sessionRef.current = next;
         setSessionView({ userId: userRef.current, session: next });
     }, [settleQuestion]);
@@ -357,11 +370,12 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         // 开始时本机的记录可能还是旧的。当天的一份只会排没答过或已到期的题，所以后面的题若前几天答过又没到期，说明整份都排错了：
         // 保留已经答的和正在看的这一题，其余按刚取到的记录重新排。
         const early = new Set(elsewhere.filter((state) => state.due > current.day && dayOf(state.lastReviewedAt!) < current.day).map((state) => state.wordId));
-        if (!current.extra && words.length > 0 && dayOf(new Date()) === current.day && current.questions.some((entry, index) => index > current.index && entry.attempt === 1 && early.has(itemId(entry.item)))) {
+        const isEarly = ({ item, attempt }: ReviewQuestion, index: number) => index > current.index && attempt === 1 && early.has(itemId(item));
+        if (!current.extra && words.length > 0 && dayOf(new Date()) === current.day && current.questions.some(isEarly)) {
             updateRecord(current.day, { mode: undefined });
             const plan = currentPlan();
             updateRecord(current.day, { mode: plan.mode });
-            const kept = current.questions.slice(0, current.index + 1), keys = new Set(kept.map(({ item }) => item.key));
+            const kept = current.questions.slice(0, current.index + pageOf(current).length).filter((entry, index) => !isEarly(entry, index)), keys = new Set(kept.map(({ item }) => item.key));
             const fresh = [...plan.practice, ...plan.triage].filter((item) => !keys.has(item.key)).map((item) => question(item, 1));
             moveTo({ ...current, questions: [...kept, ...fresh, ...current.questions.slice(current.index + 1).filter((entry) => entry.attempt > 1)] });
             return;
@@ -416,7 +430,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         if (!questions.length) return;
         if (!extra) updateRecord(day, { mode });
         commitHome(null);
-        commitSession({ id: ++sessionIdRef.current, day, extra, questions, index: 0 });
+        commitSession({ id: ++sessionIdRef.current, day, extra, questions, index: 0, page: [] });
     }, [commitHome, commitSession, remainingQuestions, updateRecord]);
     const startSession = useCallback(() => begin(false), [begin]);
     const startExtraSession = useCallback(() => begin(true), [begin]);
@@ -435,7 +449,8 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         if (!asked || quiet) commitHome(null);
         else {
             const settled = { ...asked, item: settleItem(asked, rest) };
-            commitHome({ question: settled, group: [settled, ...groupAt(questions, 0, HOME_PAGE_SIZE).slice(1)], day, held: false, revealed: false });
+            const group = [settled, ...groupAt(questions, 0, HOME_PAGE_SIZE).slice(1)];
+            commitHome({ id: ++homeIdRef.current, question: settled, group, grid: group.length > 1, day, held: false, revealed: false });
         }
         return asked !== undefined;
     }, [commitHome, remainingQuestions, settleItem]);
@@ -486,7 +501,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     const gradeGroup = useCallback(async (answers: ReviewAnswer[]) => {
         if (!userId || userRef.current !== userId || gradingRef.current) return false;
         const started = sessionRef.current;
-        const asked = started ? groupAt(started.questions, started.index, PAGE_SIZE) : homeRef.current?.group ?? [];
+        const asked = started ? pageOf(started) : homeRef.current?.group ?? [];
         const graded = asked.flatMap((entry) => { const answer = answers.find(({ questionId }) => questionId === entry.id); return answer ? [{ ...entry, grade: answer.grade }] : []; });
         if (!graded.length) return false;
         gradingRef.current = true;
@@ -541,8 +556,14 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         if (!userId || userRef.current !== userId) return false;
         const zone = timezoneRef.current.timezone, now = new Date(), day = dayFormatter(zone)(now);
         const state = statesRef.current.find((entry) => entry.wordId === wordId);
+        if (!state) {
+            // 词已经删掉就不用记；记录还没读到时不能当作记下了
+            if (!materials.current.words.some(({ id }) => id === wordId)) return true;
+            callbacks.current.onError?.('复习记录还没读完，稍等一下再选。');
+            return false;
+        }
         // 今天已经答过的不再计；还没到期又答对的也不计，不然排期会被提前推远
-        if (!state || answeredToday(wordId, now, zone) || (state.due > day && grade !== 'forgot')) return true;
+        if (answeredToday(wordId, now, zone) || (state.due > day && grade !== 'forgot')) return true;
         const record = loadTodayRecord(userId, day);
         if (!record.mode) updateRecord(day, { mode: currentPlan().mode });
         try { if (!await recordAnswers([{ id: wordId, grade }], now, zone)) return false; }
@@ -615,7 +636,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
         shelf.prepare({ userId, apiKey, words, targets: [...targets.values()], soon: new Set(items.map(itemId)) });
     }, [userId, apiKey, isOnline, loading, wordsLoading, words, sentences, pendingWordIds, states, today, timezone, shelf]);
 
-    const currentGroup = useMemo(() => session ? groupAt(session.questions, session.index, PAGE_SIZE) : [], [session]);
+    const currentGroup = useMemo(() => session ? pageOf(session) : [], [session]);
     return { loading, totalTracked, today: todayView, session, currentQuestion: currentGroup[0] ?? null, currentGroup, startSession, startExtraSession, endSession, gradeQuestion, gradeGroup, gradeWord, states, day: today, home: session ? null : home, holdHome, skipHome, quietHome, rejectSentence: shelf.reject, refreshFromServer,
         legacyPendingCount, failedEventCount: failedView.userId === userId ? failedView.count : 0 };
 }

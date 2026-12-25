@@ -6,8 +6,8 @@ import { STORY_SCRIPTS } from './storyScripts';
 import type { EpisodeDraft } from './storyWriter';
 
 const { write, check } = vi.hoisted(() => ({ write: vi.fn(), check: vi.fn() }));
-vi.mock('./openai', () => ({ AI_CONTENT_ERROR: '内容不能用' }));
-vi.mock('./storyWriter', () => ({ writeEpisode: write, checkEpisode: check }));
+vi.mock('./openai', async (original) => ({ ...await original<typeof import('./openai')>(), AI_CONTENT_ERROR: '内容不能用' }));
+vi.mock('./storyWriter', async (original) => ({ ...await original<typeof import('./storyWriter')>(), writeEpisode: write, checkEpisode: check }));
 
 const make = (id: string, word: string, meaning = `${id}的意思`, language: 'en' | 'de' = 'de'): Word => ({ id, word, meaning, language, example: '', exampleCn: '', category: '', date: '2027-01-01', timestamp: 1 });
 const state = (wordId: string, change: Partial<ReviewState> = {}): ReviewState => ({ wordId, due: '2027-03-01', intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, lastReviewedAt: null, updatedAt: '', ...change } as ReviewState);
@@ -32,6 +32,9 @@ describe('拿哪些词给模型挑', () => {
         const words = many(20), states = words.map(({ id }, index) => state(id, index < 5 ? {} : { due: '2027-05-01', lastReviewedAt: 'x', reps: 4 }));
         const offered = offerStoryWords('de', { ...input(words, states), exclude: new Set(['de0', 'de7']) }).map(({ id }) => id);
         expect(offered).toHaveLength(12); expect(offered).toEqual(expect.arrayContaining(['de1', 'de2', 'de3', 'de4'])); expect(offered).not.toContain('de0'); expect(offered).not.toContain('de7');
+        // 到期该说整句的最后才拿：在故事里选对一次就会记成认识
+        const due = words.map(({ id }, index) => state(id, index < 9 ? { lastReviewedAt: 'x', reps: 4 } : { due: '2027-05-01', lastReviewedAt: 'x', reps: 4 }));
+        expect(offerStoryWords('de', input(words, due)).filter((word) => Number(word.id.slice(2)) < 9)).toHaveLength(1);
     });
     it('德语英语 6:4 轮着来，一种语言的词不够时用另一种', () => {
         const both = input([...many(20), ...many(20, 'en')]);
@@ -62,6 +65,12 @@ describe('写好的一集能不能用', () => {
         expect(accept({ sentences })).toBeNull();
         sentences[3] = { text: 'Der Schlüssel fehlt.', cn: '钥匙不见了。' };
         expect(accept({ sentences, gaps: [...draft().gaps, { word: 'Schlüssel', sentence: 3, parts: ['Schlüssel'], cn: '' }] })!.gaps[2].cn).toBe('钥匙');
+    });
+    it('变了形也认得出来的、中文里照写外文的空也不要；后面才出现的形式不要紧', () => {
+        const mean = make('d', 'klopfen', '敲'), sentences = draft().sentences.slice(), gaps = [draft().gaps[0], { word: 'klopfen', sentence: 1, parts: ['klopft'], cn: '敲' }];
+        const said = (index: number, text: string, cn = '他说话。') => accept({ gaps, sentences: sentences.map((entry, at) => at === index ? { text, cn } : entry) }, [mean, quiet]);
+        expect(said(0, 'Er klopfte schon gestern.')).toBeNull(); expect(said(3, 'Er klopfte schon gestern.')!.gaps).toHaveLength(2); expect(said(0, 'Der Klub ist zu.')!.gaps).toHaveLength(2);
+        expect(said(1, 'Jemand klopft bei mir an.', '有人 klopft。')).toBeNull(); expect(accept({ gaps, title: 'Klopfen 的人' }, [mean, quiet])).toBeNull();
     });
     it('太短、没有中文的一集不要', () => {
         expect(accept({ sentences: draft().sentences.slice(0, 3) })).toBeNull();
@@ -112,5 +121,12 @@ describe('填空的选项', () => {
     it('同类的不够就用别的补，词已经删掉时没有选项', () => {
         expect(gapOptions(gap, [knock, quiet, key]).map(({ id }) => id).sort()).toEqual(['a', 'b', 'c']);
         expect(gapOptions(gap, [quiet, key])).toEqual([]);
+    });
+    it('只有一个字相同也多半沾边，一个包着另一个的更是：有别的可选就不拿', () => {
+        const strike = make('s', 'schlagen', '敲打；击'), bare = make('k', 'klopfen', '拍打'), noun = make('n', 'Baum', '树');
+        const options = gapOptions(gap, [knock, strike, bare, noun, ...verbs.slice(0, 2)]).map(({ id }) => id);
+        expect(options).toHaveLength(4); expect(options).toContain('n'); expect(options).not.toContain('s'); expect(options).not.toContain('k');
+        // 实在凑不够才放宽到同一个字，包着的仍然不要
+        expect(gapOptions(gap, [knock, make('s', 'schlagen', '敲'), bare, noun]).map(({ id }) => id).sort()).toEqual(['a', 'n', 's']);
     });
 });

@@ -933,6 +933,14 @@ describe('useReview', () => {
             // 连点两下时第二下不算到后面一屏上
             expect(await answerAll(first)).toBe(false); expect(await events()).toHaveLength(10);
         });
+        it('摆出来的一屏里删掉一个就少一个，不补没问过的进来：补进来的会跟着记成认识', async () => {
+            await seed([]); await act(async () => current.startSession()); const before = ids(current.currentGroup), { id } = current.session!;
+            // 第一个也一样，点过的标记要留着
+            await render({ list: old.filter((entry) => entry.id !== before[0]) });
+            expect(ids(current.currentGroup)).toEqual(before.slice(1)); expect(current.session!.id).toBe(id); expect(current.session!.page[0]).toBe(`word:${before[0]}#1`);
+            expect(await answerAll(current.currentGroup, [0])).toBe(true); expect((await events()).map(([wordId]) => wordId)).toEqual(before.slice(1));
+            expect(current.currentGroup).toHaveLength(8); expect(ids(current.currentGroup).some((wordId) => before.includes(wordId))).toBe(false);
+        });
         it('首页一屏 6 个，和复习页是同一份；换一组排到今天最后', async () => {
             await seed([]); const first = current.home!.group; expect(first).toHaveLength(6);
             await act(async () => current.skipHome()); const second = current.home!.group;
@@ -949,6 +957,12 @@ describe('useReview', () => {
             expect(ids(current.home!.group)).toEqual(before.filter((id) => id !== before[2]));
             await render({ list: old.filter(({ id }) => id !== before[0]) });
             expect(ids(current.home!.group)).toEqual(before.slice(1).filter((id) => id !== before[2]));
+        });
+        it('首页删到只剩一个也还是那一屏，换了一屏才算新的', async () => {
+            await seed([]); const { id, group } = current.home!, before = ids(group);
+            await render({ list: old.filter((entry) => !before.slice(0, 5).includes(entry.id)) });
+            expect(current.home).toMatchObject({ id, grid: true }); expect(ids(current.home!.group)).toEqual(before.slice(5));
+            expect(await answerAll(current.home!.group)).toBe(true); expect(current.home!.id).not.toBe(id); expect(current.home!.group).toHaveLength(6);
         });
         it('存到一半本机存不下了：存进去的算，剩下的还在这一屏', async () => {
             await seed([]); const group = current.home!.group; await act(async () => current.holdHome(true));
@@ -972,6 +986,10 @@ describe('useReview', () => {
             await upsert(fromReviewRow(learning(word.id, { due: '2099-01-01', reps: 2, interval_days: 30 })), 'synced', 'user-a'); await render();
             expect(await answer('known')).toBe(true); expect(await events()).toEqual([]);
             expect(await answer('forgot')).toBe(true); expect(await events()).toEqual([[word.id, 'forgot']]);
+        });
+        it('这个词的记录还没读到时不当作记下了，说明一声', async () => {
+            await render({ list: [word, another('unread')] }); expect(await answer('known', 'unread')).toBe(false);
+            expect(onError).toHaveBeenCalledWith(expect.stringContaining('复习记录还没读完')); expect(await events()).toEqual([]);
         });
         it('词已经删掉时照样往下读；存不下时说明，可以再点一次', async () => {
             await render(); expect(await answer('known', 'gone')).toBe(true); expect(await events()).toEqual([]);

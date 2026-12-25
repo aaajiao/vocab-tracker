@@ -67,7 +67,7 @@ function ReviewSession({
                 <div className="h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mb-4 overflow-hidden">
                     <div className="h-full bg-amber-500 dark:bg-amber-400 rounded-full transition-all duration-300" style={{ width: `${progress}%` }} />
                 </div>
-                {currentGroup.length > 1 ? <WordGrid key={`${session.id}:${currentQuestion.id}`} questions={currentGroup} onGrade={gradeGroup} {...speech} /> : <ReviewCard
+                {session.page.length > 1 ? <WordGrid key={`${session.id}:${session.page[0]}`} questions={currentGroup} onGrade={gradeGroup} {...speech} /> : <ReviewCard
                     key={`${session.id}:${currentQuestion.id}`}
                     item={currentQuestion.item}
                     repeat={repeating}

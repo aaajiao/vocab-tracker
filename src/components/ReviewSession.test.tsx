@@ -41,7 +41,7 @@ describe('复习页面', () => {
 
     function Harness({ questions, saved = async () => true, size = 1 }: { questions: ReviewQuestion[]; saved?: () => Promise<boolean>; size?: number }) {
         const [index, setIndex] = useState(0);
-        return <ReviewSession loading={false} totalTracked={2} today={idle} session={{ id: 1, day: '2027-03-10', extra: false, questions, index }} currentGroup={questions.slice(index, index + size)}
+        return <ReviewSession loading={false} totalTracked={2} today={idle} session={{ id: 1, day: '2027-03-10', extra: false, questions, index, page: questions.slice(index, index + size).map(({ id }) => id) }} currentGroup={questions.slice(index, index + size)}
             startSession={start} startExtraSession={extra} endSession={end} gradeGroup={async (answers) => { answers.forEach(({ questionId, grade: value }) => grade(questionId, value)); const ok = await saved(); if (ok) setIndex((old) => old + answers.length); return ok; }} onEdit={edit} onReject={reject}
             speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} getCategoryClass={() => ''} getCategoryLabel={() => '日常'} />;
     }

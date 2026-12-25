@@ -183,7 +183,7 @@ function App() {
         setHomeQuestionOff(off);
         if (off) localStorage.setItem(STORAGE_KEYS.HOME_QUESTION_OFF, 'true'); else localStorage.removeItem(STORAGE_KEYS.HOME_QUESTION_OFF);
     }, []);
-    const quietForToday = useCallback(() => { quietHome(); showToast('info', '今天不出题了。想一直关掉，可以到设置里'); }, [quietHome, showToast]);
+    const quietForToday = useCallback(() => { quietHome(); showToast('info', '今天首页不再出题和故事，复习页里还能接着练。想一直关掉，可以到设置里'); }, [quietHome, showToast]);
     // 在哪个标签下刚存完词句：那里也出一题，切走就收起
     const [savedOn, setSavedOn] = useState<typeof activeTab | null>(null);
     useEffect(() => { setSavedOn(previous => previous === activeTab ? previous : null); }, [activeTab]);
@@ -949,8 +949,14 @@ function App() {
     const showQuickQuestion = !homeQuestionOff && (activeTab === 'all' || (savedOn === activeTab && activeTab !== 'review')) && !isAdding && !searchQuery.trim() && !todayFilter;
     useEffect(() => { if (!showQuickQuestion) setJustSaved(false); }, [showQuickQuestion]);
     // 今天这一集故事也放在这里，只在「全部」下；词表读好之前不知道哪些词已经删掉，先等一等
-    const storyHere = activeTab === 'all' && !reviewToday.quiet && words.length > 0 && !wordsLoading;
-    const { storyOpen, storyFirst, openStory } = useHomeSlot({ visible: showQuickQuestion, hasStory: storyHere && hasHomeStory(storyView), hasEpisode: storyHere && storyView.phase === 'reading', hasQuestion: homeQuestion !== null, held: homeQuestion?.held === true });
+    // 排期记录也一样：填空要记进去，新设备第一次打开时先等这几个词的记录
+    const storyRecorded = useMemo(() => {
+        const tracked = new Set(reviewStates.map(({ wordId }) => wordId)), saved = new Set(words.map(({ id }) => id));
+        return (storyView.episode?.content.gaps ?? []).every(({ wordId }) => tracked.has(wordId) || !saved.has(wordId));
+    }, [reviewStates, words, storyView.episode]);
+    const storyReady = words.length > 0 && !wordsLoading && (storyRecorded || !reviewLoading);
+    const storyHere = activeTab === 'all' && !reviewToday.quiet && storyReady;
+    const { storyOpen, storyFirst, openStory } = useHomeSlot({ visible: showQuickQuestion, place: activeTab, hasStory: storyHere && hasHomeStory(storyView), hasEpisode: storyHere && storyView.phase === 'reading', hasQuestion: homeQuestion !== null, held: homeQuestion?.held === true });
     // 列表里会露出答案的几条先遮住：正在问的题，或故事里还没填的空
     const asked = useMemo((): ((entry: Word | SavedSentence) => boolean) | null => {
         if (!showQuickQuestion) return null;
@@ -1594,17 +1600,6 @@ function App() {
                         await discardLegacyReviewBackup(); await refreshReviewFromServer();
                     }}>清理已备份的旧状态</button>}
                 </div>}
-                {!inReview && words.length > 0 && !wordsLoading && <StorySection
-                    place="review"
-                    view={storyView}
-                    words={words}
-                    gradeWord={gradeStoryWord}
-                    speakingId={speakingId}
-                    setSpeakingId={setSpeakingId}
-                    apiKey={apiKey}
-                    cachedKeys={cachedKeys}
-                    setCachedKeys={setCachedKeys}
-                />}
                 <ReviewSession
                     loading={reviewLoading}
                     totalTracked={totalTracked}
@@ -1625,6 +1620,18 @@ function App() {
                     getCategoryClass={getCategoryClass}
                     getCategoryLabel={getCategoryLabel}
                 />
+                {/* 放在开始按钮下面：故事有一屏长，放上面会把按钮挤出去 */}
+                {!inReview && storyReady && <StorySection
+                    place="review"
+                    view={storyView}
+                    words={words}
+                    gradeWord={gradeStoryWord}
+                    speakingId={speakingId}
+                    setSpeakingId={setSpeakingId}
+                    apiKey={apiKey}
+                    cachedKeys={cachedKeys}
+                    setCachedKeys={setCachedKeys}
+                />}
                 {user && !inReview && <PracticeHistoryPanel userId={user.id} />}
                 </div>
             ) : activeTab === 'saved' ? (

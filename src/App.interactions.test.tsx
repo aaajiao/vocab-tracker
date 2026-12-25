@@ -44,7 +44,7 @@ describe('App draft and save recovery', () => {
         vi.clearAllMocks();
         const storage = new Map<string, string>();
         vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, String(value)), removeItem: (key: string) => storage.delete(key), clear: () => storage.clear() });
-        mocks.story = { phase: 'none', story: null, episode: null, answers: {}, wish: null, wishFailed: false, past: [], declined: false, blocked: 'key', choose: vi.fn(), wishFor: vi.fn(), answer: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), dismiss: vi.fn() };
+        mocks.story = { phase: 'none', story: null, episode: null, answers: {}, wish: null, wishFailed: false, draft: '', past: [], declined: false, blocked: 'key', trouble: null, choose: vi.fn(), wishFor: vi.fn(), keepDraft: vi.fn(), answer: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), dismiss: vi.fn() };
         mocks.home = null; mocks.session = null; mocks.today = { ...mocks.today, remaining: 0, done: false, quiet: false };
         mocks.isOnline = true; mocks.pendingWordIds = new Set(); mocks.words = []; mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
         mocks.user = { id: 'user-a', email: 'test@example.invalid' };
@@ -543,13 +543,13 @@ describe('App draft and save recovery', () => {
     });
 
     describe('复习页面', () => {
-        const session: ReviewSessionData = { id: 1, day: '2027-03-10', extra: false, index: 0, questions: [{ id: 'word:a#1', attempt: 1, item: { key: 'word:a', kind: 'recall',
+        const session: ReviewSessionData = { id: 1, day: '2027-03-10', extra: false, index: 0, page: ['word:a#1'], questions: [{ id: 'word:a#1', attempt: 1, item: { key: 'word:a', kind: 'recall',
             word: { id: 'a', word: 'Haus', meaning: '房子', language: 'de', example: '', exampleCn: '', category: '', date: '2027-01-01', timestamp: 1 } } }] };
         const dot = () => host.querySelector('[aria-label="今天的还没做"]');
         const openReview = async () => { await act(async () => root.render(<App />)); await act(async () => button('📖 复习').click()); };
 
         it('存好了只说一次；关掉首页的题以后，存完也不再出', async () => {
-            mocks.home = { day: '2027-03-10', held: false, revealed: false, question: session.questions[0], group: session.questions };
+            mocks.home = { id: 1, grid: false, day: '2027-03-10', held: false, revealed: false, question: session.questions[0], group: session.questions };
             mocks.addWord.mockResolvedValue(true);
             const heading = () => host.querySelector<HTMLElement>('section:not([hidden]) h2')?.textContent;
             const add = async () => { await act(async () => button('添加').click()); await input('单词、短语或句子原文', 'Baum'); await input('中文翻译', '树'); };
@@ -570,7 +570,7 @@ describe('App draft and save recovery', () => {
             const make = (id: string, word: string) => ({ id, word, meaning: `${word}的意思`, language: 'de' as const, example: '', exampleCn: '', category: '' as const, date: '2027-01-01', timestamp: 1 });
             const story = { id: 'story', script: STORY_SCRIPTS[0], episodes: [{ number: 1, language: 'de' as const, readOn: null, content: { title: '敲门', sentences: [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft.', cn: '他敲门。' }, { text: 'Niemand kommt.', cn: '没人来。' }],
                 gaps: [{ wordId: 'a', word: 'klopfen', sentence: 1, parts: ['klopft'], cn: '敲' }, { wordId: 'gone', word: 'kommen', sentence: 2, parts: ['kommt'], cn: '来' }] } }] };
-            mocks.words = ['klopfen', 'Baum', 'rennen', 'leise'].map((word, index) => make('abcd'[index], word)); mocks.home = { day: '2027-03-10', held: false, revealed: false, question: session.questions[0], group: session.questions };
+            mocks.words = ['klopfen', 'Baum', 'rennen', 'leise'].map((word, index) => make('abcd'[index], word)); mocks.home = { id: 1, grid: false, day: '2027-03-10', held: false, revealed: false, question: session.questions[0], group: session.questions };
             mocks.story = { ...mocks.story, blocked: null, phase: 'reading', story, episode: story.episodes[0] };
             const headings = () => Array.from(host.querySelectorAll('section:not([hidden]) h2')).map((item) => item.textContent), find = (label: string) => Array.from(host.querySelectorAll('button')).find((item) => (item.getAttribute('aria-label') || item.textContent)!.includes(label));
             await act(async () => root.render(<App />)); expect(headings()).toEqual(['今天的故事《猫的工资》']);
@@ -592,7 +592,7 @@ describe('App draft and save recovery', () => {
         });
 
         it('同步提示已经在的话，答题时不收起，免得一收一放', async () => {
-            mocks.home = { day: '2027-03-10', held: true, revealed: true, question: session.questions[0], group: session.questions };
+            mocks.home = { id: 1, grid: false, day: '2027-03-10', held: true, revealed: true, question: session.questions[0], group: session.questions };
             const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
             await act(async () => root.render(<App />)); now.mockReturnValue(Date.now() + 5000);
             await act(async () => button('✅想起来了').click()); expect(mocks.grade).toHaveBeenCalledOnce();

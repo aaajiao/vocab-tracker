@@ -13,13 +13,13 @@ const { request, compose, script } = vi.hoisted(() => ({ request: vi.fn(), compo
 vi.mock('../constants', async (original) => ({ ...await original<typeof import('../constants')>(), SENTENCE_WRITING_DELAY: 0 }));
 vi.mock('../services/learningApi', async (original) => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
 vi.mock('../services/story', async (original) => ({ ...await original<typeof import('../services/story')>(), composeEpisode: compose }));
-vi.mock('../services/storyWriter', () => ({ writeScript: script }));
+vi.mock('../services/storyWriter', async (original) => ({ ...await original<typeof import('../services/storyWriter')>(), writeScript: script }));
 vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
 
 const [cat, colleague] = STORY_SCRIPTS;
 const words: Word[] = Array.from({ length: 12 }, (_, index) => ({ id: `w${index}`, word: `Wort${index}`, meaning: '词', language: 'de', example: '', exampleCn: '', category: '', date: '2026-01-01', timestamp: 0 }));
 const states = words.map(({ id }) => ({ wordId: id, due: '2020-01-01', reps: 0, lastReviewedAt: null }) as unknown as ReviewState);
-const episode = (number: number): StoryEpisode => ({ number, language: 'de', readOn: null, content: { title: `第${number}集`, sentences: [], gaps: [{ wordId: `w${number}`, word: `Wort${number}`, sentence: 0, parts: ['x'], cn: '词' }] } });
+const episode = (number: number): StoryEpisode => ({ number, language: 'de', readOn: null, content: { title: `第${number}集`, sentences: [{ text: `Wort${number}.`, cn: '词。' }], gaps: [{ wordId: `w${number}`, word: `Wort${number}`, sentence: 0, parts: ['x'], cn: '词' }] } });
 
 describe('useStory', () => {
     let root: Root, current: ReturnType<typeof useStory>;
@@ -32,10 +32,10 @@ describe('useStory', () => {
     beforeEach(() => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); localStorage.clear(); vi.resetAllMocks();
         // 云端照单全收，读取时说的就是本机这一份
-        request.mockImplementation(async (path: string, options?: { method?: string; body?: { number: number } }) => {
+        request.mockImplementation(async (path: string, options: { userId: string; method?: string; body?: { number: number } }) => {
             if (path.endsWith('/episodes')) return { data: { ...options!.body, read_on: null } };
-            if (options?.method) return { data: {} };
-            const { story, past } = loadStory('user-a'); if (!story) return { data: { story: null, past } };
+            if (options.method) return { data: {} };
+            const { story, past } = loadStory(options.userId); if (!story) return { data: { story: null, past } };
             const { key, title, ...rest } = story.script;
             return { data: { story: { id: story.id, key, title, script: rest, episodes: story.episodes.map(({ number, language, content, readOn }) => ({ number, language, content, read_on: readOn })) }, past } };
         });
@@ -64,7 +64,7 @@ describe('useStory', () => {
     it('云端连不上时不写：别的设备可能已经写好了', async () => {
         const online = request.getMockImplementation()!; request.mockRejectedValue(new TypeError('offline'));
         await show(); await act(async () => current.choose(cat)); await rest();
-        expect(compose).not.toHaveBeenCalled(); expect(current).toMatchObject({ blocked: 'loading', phase: 'writing' });
+        expect(compose).not.toHaveBeenCalled(); expect(current).toMatchObject({ blocked: 'unreachable', phase: 'writing' });
         // 换了 Key 就不再等
         request.mockImplementation(online); await show({ apiKey: 'sk-new' }); await until(() => count() === 2); expect(compose.mock.calls[0][2]).toBe('sk-new');
     });
@@ -72,7 +72,7 @@ describe('useStory', () => {
         compose.mockResolvedValue('unavailable'); await show(); await act(async () => current.choose(cat)); await until(() => compose.mock.calls.length > 0);
         await rest(); expect(compose).toHaveBeenCalledOnce(); expect(loadStory('user-a').writing.count).toBe(0);
         compose.mockResolvedValue('unfit'); await show({ apiKey: 'sk-new' }); await until(() => current.blocked === 'limit');
-        await rest(); expect(compose).toHaveBeenCalledTimes(9); expect(count()).toBe(0);
+        await rest(); expect(compose).toHaveBeenCalledTimes(11); expect(count()).toBe(0);
     });
     it('写到一半换了故事，写好的旧一集不要', async () => {
         let finish!: (value: StoryEpisode) => void; compose.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -84,7 +84,7 @@ describe('useStory', () => {
     });
     it('自己写的一句先变成剧本，再接着写第一集', async () => {
         script.mockResolvedValue({ ...cat, key: '', title: '会说话的电梯' });
-        await show(); await act(async () => current.wishFor('电梯会说话')); expect(current).toMatchObject({ phase: 'writing', wish: '电梯会说话' });
+        await show(); await act(async () => current.wishFor('电梯会说话')); expect(current).toMatchObject({ phase: 'none', wish: '电梯会说话' });
         await until(() => count() === 2); expect(script).toHaveBeenCalledOnce(); expect(current).toMatchObject({ wish: null, phase: 'reading', story: { script: { title: '会说话的电梯' } } });
     });
     it('那句话两次都变不成剧本就请用户换一句，原来的故事还在', async () => {
@@ -99,6 +99,57 @@ describe('useStory', () => {
         await show(); await act(async () => current.wishFor('电梯会说话')); await until(() => script.mock.calls.length > 0);
         act(() => current.cancelWish()); await act(async () => finish({ ...cat, key: '' })); await rest();
         expect(current).toMatchObject({ phase: 'none', wish: null, story: null });
+    });
+    it('不等那句话以后马上挑一个，接着就写', async () => {
+        let finish!: (value: unknown) => void; script.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+        await show(); await act(async () => current.wishFor('电梯会说话')); await until(() => script.mock.calls.length > 0);
+        await act(async () => { current.cancelWish(); current.choose(colleague); }); expect(script.mock.calls[0][3]()).toBe(false);
+        await act(async () => finish(null)); await until(() => count() === 2);
+        expect(script).toHaveBeenCalledOnce(); expect(current).toMatchObject({ draft: '电梯会说话', story: { script: { key: colleague.key } } });
+    });
+    it('写着的时候又要写别的，写完这一回接着写', async () => {
+        // 登录着的另一个账号还在写时换了过来
+        let finish!: (value: StoryEpisode) => void; compose.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+        await show(); await act(async () => current.choose(cat)); await until(() => compose.mock.calls.length > 0);
+        await show({ userId: 'user-b' }); await act(async () => current.choose(colleague)); await rest(); expect(compose).toHaveBeenCalledOnce();
+        await act(async () => finish(episode(1))); await until(() => loadStory('user-b').story?.episodes.length === 2);
+    });
+    it('写了一句之后别的设备选了故事：那句作废但留着，读别的设备上那个', async () => {
+        await show({ apiKey: '' }); await act(async () => current.wishFor('电梯会说话')); await until(() => loadStory('user-a').checked);
+        const { key, title, ...rest } = cat; request.mockResolvedValue({ data: { story: { id: 'elsewhere', key, title, script: rest, episodes: [1, 2].map((number) => ({ ...episode(number), read_on: null })) }, past: [] } });
+        await show(); await until(() => current.phase === 'reading'); await until(() => current.wish === null);
+        expect(script).not.toHaveBeenCalled(); expect(request.mock.calls.filter(([path, options]) => path === '/stories' && options.method)).toEqual([]); expect(current).toMatchObject({ draft: '电梯会说话', story: { id: 'elsewhere' } });
+    });
+    it('那句话还在写时，原来的故事照样能读；写不成时说明原因', async () => {
+        await show(); await act(async () => current.choose(cat)); await until(() => count() === 2);
+        script.mockImplementation(async (_wish: string, _key: string, onError: (message: string) => void) => { onError('API Key 无效或已过期'); return null; });
+        await act(async () => current.wishFor('电梯会说话')); await until(() => current.trouble !== null);
+        expect(current).toMatchObject({ wish: '电梯会说话', phase: 'reading', trouble: 'API Key 无效或已过期', blocked: null }); expect(loadStory('user-a').writing.count).toBe(2);
+        script.mockResolvedValue({ ...colleague, key: '' }); await show({ apiKey: 'sk-new' }); await until(() => current.wish === null); expect(current).toMatchObject({ trouble: null, draft: '' });
+    });
+    it('写到一半关掉页面的也算一回', async () => {
+        compose.mockReturnValueOnce(new Promise(() => {})); await show(); await act(async () => current.choose(cat)); await until(() => compose.mock.calls.length > 0);
+        expect(loadStory('user-a').writing.count).toBe(1);
+    });
+    it('等云端回话时删掉了 Key，不再发送', async () => {
+        await show(); await act(async () => current.choose(cat)); await until(() => count() === 2); await rest(); compose.mockClear();
+        const online = request.getMockImplementation()!; let answered!: () => void; const gate = new Promise<void>((resolve) => { answered = resolve; });
+        request.mockImplementation(async (...args: unknown[]) => { await gate; return online(...args); });
+        await act(async () => current.finish()); await rest(); await show({ apiKey: '' }); await act(async () => answered()); await rest(); expect(compose).not.toHaveBeenCalled();
+    });
+    it('别的窗口正在写时先不写，过一会儿再看；它关掉了就接过来', async () => {
+        let held = true; vi.stubGlobal('navigator', { locks: { request: async (_name: string, _options: object, run: (lock: object | null) => unknown) => run(held ? null : {}) } });
+        await show(); await act(async () => current.choose(cat)); await rest(); expect(compose).not.toHaveBeenCalled();
+        vi.useFakeTimers(); held = false; await show({ day: '2027-03-11' }); await act(async () => { await vi.advanceTimersByTimeAsync(40_000); }); expect(count()).toBe(2);
+    });
+    it('第一次就连不上时说明读不到，自己再试', async () => {
+        vi.useFakeTimers(); const online = request.getMockImplementation()!; request.mockRejectedValue(new TypeError('offline'));
+        await show(); expect(current.blocked).toBe('unreachable'); expect(request).toHaveBeenCalledOnce();
+        await act(async () => { await vi.advanceTimersByTimeAsync(5_000); }); expect(request).toHaveBeenCalledTimes(2);
+        request.mockImplementation(online); await act(async () => { await vi.advanceTimersByTimeAsync(9_000); }); expect(request).toHaveBeenCalledTimes(2);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); expect(current.blocked).toBeNull();
+        // 对上过以后偶尔连不上，不影响挑故事
+        request.mockRejectedValue(new TypeError('offline')); await show({ isOnline: false }); await show(); await act(async () => { await vi.advanceTimersByTimeAsync(20_000); }); expect(current.blocked).toBeNull();
     });
     it('换了账号就换成那个账号的，不写上一个的', async () => {
         await show({ apiKey: '' }); await act(async () => current.choose(cat)); await show({ userId: 'user-b' }); await rest();

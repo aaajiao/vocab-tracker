@@ -22,7 +22,7 @@ const story: Story = { id: 'story-a', script, episodes: [
 
 describe('连载小故事', () => {
     let host: HTMLDivElement, root: Root;
-    const calls = { choose: vi.fn(), wishFor: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), dismiss: vi.fn() }, grade = vi.fn(async () => true);
+    const calls = { choose: vi.fn(), wishFor: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), dismiss: vi.fn(), keepDraft: vi.fn() }, grade = vi.fn(async () => true);
     beforeEach(() => {
         vi.clearAllMocks(); vi.useFakeTimers();
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,7 +31,7 @@ describe('连载小故事', () => {
     afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
     function Harness({ view = {}, library = words, place = 'home', folded, onOpen, onQuiet }: { view?: Partial<StoryView>; library?: Word[]; place?: 'home' | 'review'; folded?: boolean; onOpen?: () => void; onQuiet?: () => void }) {
         const [answers, setAnswers] = useState<Record<number, boolean>>({});
-        const full: StoryView = { phase: 'reading', story, episode: story.episodes[1], answers, wish: null, wishFailed: false, past: [], declined: false, blocked: null, ...calls, answer: (gap, right) => setAnswers((before) => ({ ...before, [gap]: right })), ...view };
+        const full: StoryView = { phase: 'reading', story, episode: story.episodes[1], answers, wish: null, wishFailed: false, draft: '', past: [], declined: false, blocked: null, trouble: null, ...calls, answer: (gap, right) => setAnswers((before) => ({ ...before, [gap]: right })), ...view };
         return <StorySection place={place} view={full} words={library} gradeWord={grade} folded={folded} onOpen={onOpen} onQuiet={onQuiet} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} />;
     }
     const show = async (props: Parameters<typeof Harness>[0] = {}) => { await act(async () => root.render(<Harness {...props} />)); };
@@ -107,5 +107,31 @@ describe('连载小故事', () => {
         await show({ place: 'review', view: { ...none, blocked: 'key' } }); expect(host.textContent).toContain('在设置里填好 API Key');
         await show({ place: 'review', view: { ...none, declined: true } }); await click('每天一集小故事'); expect(host.querySelectorAll('li')).toHaveLength(3);
         await show({ place: 'review', view: { phase: 'ended', episode: null } }); expect(host.textContent).toContain('《没有12号房》讲完了，下一个想看哪个？');
+    });
+    it('没读到第 1 集就换也行；正在读的那个标出来，不说看过', async () => {
+        await show({ place: 'review', view: { story: { ...story, episodes: [story.episodes[1]] }, past: [] } }); await click('换个故事'); expect(host.textContent).not.toContain('换掉以后就不接着讲了');
+        await click(`还有 ${STORY_SCRIPTS.length - 3} 个`); expect(host.querySelector('li:last-child')!.textContent).toContain(`${script.title}正在读`);
+        // 按钮没了，焦点交给刚出现的第一个
+        expect(document.activeElement).toBe(host.querySelectorAll('li button')[3]);
+        await click('自己写一句'); expect(document.activeElement).toBe(host.querySelector('textarea'));
+    });
+    it('写了一半的那句留着；没写成的那句还在输入框里，改一改就能再试', async () => {
+        await show({ view: { ...none, draft: '会说话的' } }); const area = () => host.querySelector('textarea')!; expect(area().value).toBe('会说话的');
+        await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area(), '会说话的电梯'); area().dispatchEvent(new Event('input', { bubbles: true })); });
+        await show({ view: { phase: 'tomorrow', episode: null } }); expect(calls.keepDraft).toHaveBeenLastCalledWith('会说话的电梯');
+        await show({ view: { ...none, wishFailed: true, draft: '会说话的电梯' } }); expect(area().value).toBe('会说话的电梯'); expect(host.querySelector('[role=alert]')).toBeTruthy();
+    });
+    it('那句话还在写时，今天的一集照样能读；停着时说明为什么', async () => {
+        await show({ view: { wish: '会说话的电梯' } }); expect(host.querySelector('h2')!.textContent).toContain('没有12号房'); expect(host.textContent).toContain('正在把你那句变成故事');
+        await show({ view: { ...none, wish: '会说话的电梯', blocked: 'offline' } }); expect(host.textContent).toContain('你写的那句还没变成故事，联网以后接着写。');
+        await show({ view: { ...none, wish: '会说话的电梯', trouble: '无效的 API Key' } }); expect(host.textContent).toContain('你写的那句还没变成故事，无效的 API Key，在设置里换一个就接着写。');
+        await show({ view: { phase: 'writing', episode: null, story: { ...story, episodes: [] }, trouble: 'AI 响应超时，请重试' } }); expect(host.textContent).toBe('《没有12号房》第 1 集还没写好，AI 响应超时，过一会儿自动再试。');
+    });
+    it('讲完了又挑不了下一个时也说一声；读不到云端时说清楚', async () => {
+        await show({ place: 'review', view: { phase: 'ended', episode: null, blocked: 'offline' } }); expect(host.textContent).toContain('《没有12号房》讲完了。联网以后可以挑一个小故事');
+        await show({ place: 'review', view: { ...none, blocked: 'unreachable' } }); expect(host.textContent).toContain('暂时读不到你的故事');
+    });
+    it('点了选项以后，焦点到刚填好的那句，读屏也听得出填对了', async () => {
+        await show(); await click('ausgerechnet'); expect(document.activeElement!.textContent).toBe('Es ist ausgerechnet Zimmer 12.（填对了）');
     });
 });

@@ -62,6 +62,13 @@ describe('摸底期间的一份', () => {
         expect([next.mode, next.triage.length]).toEqual(['triage', 15]);
     });
 
+    it('小故事里答的词占满了练习的名额，还有句子可问时仍留一句，答完就没有了', () => {
+        const { words: old, states } = backlog(200), told = many(3, (i) => word(`told-${i}`)), sentences = many(4, (i) => sentence(`s-${i}`));
+        const input = { words: [...old, ...told], sentences, states: [...states, ...sentences.map(({ id }) => state(id)), ...told.map(({ id }) => applyGrade(missed(id, '2027-03-05'), 'known', TODAY, at(TODAY)))] };
+        expect(plan(input).practice.map((item) => item.kind)).toEqual(['sentence']);
+        const [asked] = plan(input).practice;
+        expect(plan({ ...input, states: input.states.map((entry) => entry.wordId === itemId(asked) ? applyGrade(entry, 'known', TODAY, at(TODAY, '10:05')) : entry) }).practice).toEqual([]);
+    });
     it('没有可练习的内容时用旧词补足，答完当天就不再出', () => {
         const old = backlog(100);
         expect(plan(old)).toMatchObject({ practice: [], triage: { length: 33 } });
@@ -203,6 +210,14 @@ describe('平时的一份', () => {
         expect(ids(result.practice).filter((id) => id.startsWith('miss'))).toHaveLength(4);
     });
 
+    it('先在小故事里答了几个还在学的，记牢的那一个今天还会出；答过它就不再出第二个', () => {
+        const isSolid = (id: string) => id.startsWith('solid');
+        const after = (answered: string[], grade: ReviewGrade = 'known') => states.map((entry) => answered.includes(entry.wordId) ? applyGrade(entry, grade, TODAY, at(TODAY)) : entry);
+        const learning = states.map(({ wordId }) => wordId).filter((id) => id.startsWith('miss')).slice(0, 4);
+        expect(ids(plan({ words, sentences, states: after(learning) }).practice).filter(isSolid)).toHaveLength(1);
+        const first = ids(plan({ words, sentences, states }).practice).find(isSolid)!;
+        for (const grade of ['known', 'forgot'] as const) expect(ids(plan({ words, sentences, states: after([first], grade), practised: new Set([`word:${first}`]) }).practice).filter(isSolid)).toEqual([]);
+    });
     it('一边做一边重新出题，合计仍是 10 题且不重复', () => {
         const seen: string[] = [];
         let current = states;

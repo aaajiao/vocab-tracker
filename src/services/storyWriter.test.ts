@@ -25,6 +25,12 @@ describe('写一集', () => {
         reply({ title: '', sentences: [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft an.' }], gaps: [] });
         expect(await writeEpisode(request, 'sk-test')).toBeNull();
     });
+    it('词名多抄了释义也认得，存成词库里的写法；没给过的词不要；标题里的引号留着', async () => {
+        const sentences = [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft an.', cn: '他敲门。' }];
+        reply({ title: '《“九点”见》', sentences, gaps: [{ word: 'Anklopfen = 敲门', sentence: 2, text: ['klopft', 'an'], cn: '敲门' }, { word: 'neun', sentence: 1, text: ['neun'], cn: '九' }] });
+        expect(await writeEpisode(request, 'sk-test')).toMatchObject({ title: '“九点”见', gaps: [{ word: 'anklopfen' }] });
+        for (const [title, kept] of [['“九点”和“十点”', '“九点”和“十点”'], ['「回家」', '回家'], ['《》', '《》']]) { vi.restoreAllMocks(); reply({ title, sentences, gaps: [] }); expect((await writeEpisode(request, 'sk-test'))!.title).toBe(kept); }
+    });
 });
 
 describe('校对一集', () => {
@@ -38,6 +44,14 @@ describe('校对一集', () => {
     it('用得勉强的词不再拿来考，提示换成词典里有的意思', async () => {
         reply({ words: [{ word: 'anklopfen', ok: false, hint: '敲门' }, { word: 'zuverlässig', ok: true, hint: '可靠' }], defects: [] });
         expect((await checkEpisode(request, draft, 'sk-test'))!.gaps).toEqual([{ ...draft.gaps[1], cn: '可靠' }]);
+    });
+    it('评语里的词多抄了释义，照样对得上', async () => {
+        reply({ words: [{ word: 'anklopfen (敲门)', ok: false, hint: '' }, { word: 'zuverlässig = 可靠的', ok: true, hint: '' }], defects: [] });
+        expect((await checkEpisode(request, draft, 'sk-test'))!.gaps).toEqual([draft.gaps[1]]);
+    });
+    it('同一句报了两处时，两处都改上，照抄原文的那一半不冲掉前一处', async () => {
+        reply({ words: [], defects: [{ sentence: 2, text: 'Er klopft leise an die Tür.', cn: '他轻轻敲门。' }, { sentence: 2, text: 'Er klopft leise an.', cn: '他轻声敲了敲门。' }] });
+        expect((await checkEpisode(request, draft, 'sk-test'))!.sentences[1]).toEqual({ text: 'Er klopft leise an die Tür.', cn: '他轻声敲了敲门。' });
     });
     it('没有给出校对结果时不当作没有错', async () => {
         reply({ words: [] });
@@ -53,6 +67,9 @@ describe('把一句话变成剧本', () => {
         expect(send).toHaveBeenCalledTimes(2); expect(prompt(0)).toContain('会说话的电梯'); expect(prompt(1)).toContain('会说话的电梯');
         vi.restoreAllMocks(); reply(plan, { ...plan, beats: plan.beats.slice(1) });
         expect(await writeScript('会说话的电梯', 'sk-test')).toMatchObject({ title: plan.title });
+    });
+    it('写第一稿的时候就不需要了，不再请求第二次', async () => {
+        const { send } = reply(plan, plan); expect(await writeScript('会说话的电梯', 'sk-test', undefined, () => false)).toBeNull(); expect(send).toHaveBeenCalledOnce();
     });
     it('不足十集的不要；太长的截到云端收得下的长度', async () => {
         const { send } = reply({ ...plan, beats: plan.beats.slice(1) });

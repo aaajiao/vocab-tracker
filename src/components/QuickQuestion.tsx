@@ -47,7 +47,7 @@ function QuickQuestion({ home, today, visible, justSaved, gradeGroup, onProgress
             ? <div role="status" className="mb-6 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-5 text-center text-sm text-slate-600 dark:text-slate-300 shadow-sm">🎉 今天的做完了，一共答了 {today.reviewed} 个</div>
             : null;
     }
-    const grid = home.group.length > 1;
+    const { grid } = home;
     const link = 'px-2 py-2 -my-1 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-all';
     return (
         <section aria-label="顺手练一题" className="mb-6" hidden={!visible}>
@@ -59,7 +59,7 @@ function QuickQuestion({ home, today, visible, justSaved, gradeGroup, onProgress
                 <button type="button" className={link} onClick={onQuiet}>今天不练了</button>
             </div>
             {grid ? <WordGrid
-                key={`${home.day}:${question.id}`}
+                key={home.id}
                 questions={home.group}
                 inline
                 takeFocus={acted.current}

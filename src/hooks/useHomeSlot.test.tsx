@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useHomeSlot } from './useHomeSlot';
 
 type Props = Parameters<typeof useHomeSlot>[0];
-const nothing: Props = { visible: true, hasStory: false, hasEpisode: false, hasQuestion: false, held: false };
+const nothing: Props = { visible: true, place: 'all', hasStory: false, hasEpisode: false, hasQuestion: false, held: false };
 
 describe('首页上故事和题怎么摆', () => {
     let root: Root, current: ReturnType<typeof useHomeSlot>;
@@ -38,5 +38,11 @@ describe('首页上故事和题怎么摆', () => {
         show({ hasQuestion: true }); show({ hasQuestion: true, hasStory: true, hasEpisode: true });
         show({ visible: false, hasQuestion: true, hasStory: true, hasEpisode: true }); show({ hasQuestion: true, hasStory: true, hasEpisode: true });
         expect(current).toMatchObject({ storyOpen: true, storyFirst: true });
+    });
+    it('换了标签时也重新决定：别的标签下只出题，回来仍然先读故事', () => {
+        const story = { hasStory: true, hasEpisode: true, hasQuestion: true };
+        show({ hasQuestion: true }); show(story); expect(current).toMatchObject({ storyOpen: false, storyFirst: false });
+        show({ ...story, place: 'saved', hasStory: false, hasEpisode: false }); expect(current.storyOpen).toBe(false);
+        show(story); expect(current).toMatchObject({ storyOpen: true, storyFirst: true });
     });
 });

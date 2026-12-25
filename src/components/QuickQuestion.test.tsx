@@ -11,7 +11,7 @@ vi.mock('../services/tts', () => ({ speakWord: vi.fn(), stopSpeaking: stop }));
 
 const word: Word = { id: 'a', word: 'Haus', meaning: '房子', language: 'de', example: 'Das Haus ist groß.', exampleCn: '房子很大。', category: 'daily', date: '2026-09-23', timestamp: 1 };
 const entry = (id: string, kind: 'recall' | 'triage' = 'recall'): ReviewQuestion => ({ id: `word:${id}#1`, attempt: 1, item: { key: `word:${id}`, kind, word: { ...word, id, word: `Haus${id}` } } });
-const page = (...group: ReviewQuestion[]): HomeQuestion => ({ day: '2027-03-10', held: false, revealed: false, question: group[0], group });
+const page = (...group: ReviewQuestion[]): HomeQuestion => ({ id: group.reduce((sum, { id }) => sum * 31 + id.charCodeAt(5), 0), grid: group.length > 1, day: '2027-03-10', held: false, revealed: false, question: group[0], group });
 const ask = (id: string) => page(entry(id));
 const idle: ReviewToday = { mode: 'steady', practice: 2, triage: 0, repeats: 0, remaining: 2, minutes: 1, reviewed: 0, done: false, quiet: false, canPractiseMore: false, knownAlready: 0 };
 
