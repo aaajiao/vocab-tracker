@@ -145,6 +145,8 @@ export interface VirtualWordListProps {
     isSentenceSaved: (sentence: string) => boolean;
     getSavedSentenceId: (sentence: string) => string | null;
     savingId: string | null;
+    /** 正在上面问的那道题会从这一条里看到答案，答完再显示。 */
+    isConcealed: (word: Word) => boolean;
 }
 
 export interface SentenceInput {
@@ -159,6 +161,9 @@ export interface SentenceInput {
 }
 
 export interface SettingsPanelProps {
+    /** 首页和存完词句后要不要出一道复习题。 */
+    homeQuestion?: boolean;
+    onHomeQuestionChange?: (on: boolean) => void;
     /** 待同步、需要处理和词句的数量，有变化就重新读取本机数据。 */
     revision?: string;
     /** 立即同步并重新读取；只有把云端内容读完整才返回 true。 */

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Word } from '../types';
 import { SENTENCE_WRITING_DELAY } from '../constants';
 import { chooseSentence, composeSentence, countFailure, countWriting, hasUnused, loadNewSentences, mayWrite, offerWords, saveNewSentence, stillUsable, type NewSentence } from '../services/newSentences';
@@ -25,8 +25,9 @@ export interface NewSentenceShelf {
     prepare: (request: SentenceRequest | null) => void;
 }
 
-/** 本机备好的新句子。都在后台准备，不出现加载状态：没备好时复习照常进行。 */
-export function useNewSentences(userId: string | undefined): NewSentenceShelf {
+/** 本机备好的新句子。都在后台准备，不出现加载状态：没备好时复习照常进行。ready 表示本机存的已经读过。 */
+export function useNewSentences(userId: string | undefined): { shelf: NewSentenceShelf; ready: boolean } {
+    const [readyFor, setReadyFor] = useState<string>();
     const shelf = useRef<{ userId?: string; sentences: NewSentence[] }>({ sentences: [] });
     const request = useRef<SentenceRequest | null>(null);
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -50,9 +51,9 @@ export function useNewSentences(userId: string | undefined): NewSentenceShelf {
     }, []);
 
     useEffect(() => {
-        shelf.current = { userId, sentences: [] };
+        const own = shelf.current = { userId, sentences: [] };
         pausedUntil.current = 0;
-        void reload();
+        void reload().then(() => { if (shelf.current === own) setReadyFor(userId); });
         return () => { shelf.current = { sentences: [] }; request.current = null; clearTimeout(timer.current); };
     }, [userId, reload]);
 
@@ -93,7 +94,7 @@ export function useNewSentences(userId: string | undefined): NewSentenceShelf {
         }
     }, [reload]);
 
-    return useMemo(() => ({
+    const actions = useMemo<NewSentenceShelf>(() => ({
         choose: (word, later) => chooseSentence(word, shelf.current.sentences, later),
         find: (id, word) => shelf.current.sentences.find((entry) => entry.id === id && stillUsable(word, entry)),
         markShown: (id) => update(id, { shownAt: new Date().toISOString() }),
@@ -113,4 +114,5 @@ export function useNewSentences(userId: string | undefined): NewSentenceShelf {
             }, SENTENCE_WRITING_DELAY);
         },
     }), [update, work, reload]);
+    return { shelf: actions, ready: userId !== undefined && readyFor === userId };
 }

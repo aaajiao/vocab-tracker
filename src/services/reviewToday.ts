@@ -5,8 +5,18 @@ import type { DailyPlan, QuestionKind } from './dailyPlan';
 
 /** attempt 是接下来要问的第几遍，退出再继续也不会重新数。sentenceId 是用新句子问的那一句。 */
 export interface RepeatEntry { key: string; kind: QuestionKind; attempt: number; sentenceId?: string }
-/** mode 在当天第一次开始时记下。 */
-export interface TodayRecord { userId: string; day: string; done: boolean; mode?: DailyPlan['mode']; repeats: RepeatEntry[] }
+export interface TodayRecord {
+    userId: string;
+    day: string;
+    done: boolean;
+    /** 在当天第一次开始时记下。 */
+    mode?: DailyPlan['mode'];
+    repeats: RepeatEntry[];
+    /** 首页上点了「换一题」的，按点的先后排到今天的最后。 */
+    later: string[];
+    /** 点了「今天不练了」：今天不再主动出题，复习页照常。 */
+    quiet: boolean;
+}
 
 const KINDS: readonly string[] = ['recall', 'cloze', 'sentence', 'gap', 'say'] satisfies QuestionKind[];
 function isRepeat(value: unknown): value is RepeatEntry {
@@ -16,7 +26,7 @@ function isRepeat(value: unknown): value is RepeatEntry {
 }
 
 export function loadTodayRecord(userId: string, day: string): TodayRecord {
-    const empty: TodayRecord = { userId, day, done: false, repeats: [] };
+    const empty: TodayRecord = { userId, day, done: false, repeats: [], later: [], quiet: false };
     try {
         const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEYS.REVIEW_TODAY) || 'null');
         if (typeof saved !== 'object' || saved === null) return empty;
@@ -24,7 +34,8 @@ export function loadTodayRecord(userId: string, day: string): TodayRecord {
         // 隔天作废：昨天没补完的题本来就排在今天的到期内容里。
         if (record.userId !== userId || record.day !== day) return empty;
         const mode = record.mode === 'triage' || record.mode === 'steady' ? record.mode : undefined;
-        return { userId, day, done: record.done === true, mode, repeats: Array.isArray(record.repeats) ? record.repeats.filter(isRepeat) : [] };
+        return { userId, day, done: record.done === true, mode, repeats: Array.isArray(record.repeats) ? record.repeats.filter(isRepeat) : [],
+            later: Array.isArray(record.later) ? record.later.filter((key): key is string => typeof key === 'string') : [], quiet: record.quiet === true };
     } catch { return empty; }
 }
 

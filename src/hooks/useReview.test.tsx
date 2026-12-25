@@ -8,6 +8,7 @@ import { clearReviewEventQueue, enqueueReviewEvent, getReviewEvents } from '../s
 import { LearningApiError, type ApiReviewState } from '../services/learningApi';
 import { itemId } from '../services/dailyPlan';
 import { clearNewSentences, loadNewSentences, saveNewSentence, type NewSentence } from '../services/newSentences';
+import { loadTodayRecord, saveTodayRecord } from '../services/reviewToday';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('../services/learningApi', async (original) => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
@@ -705,6 +706,209 @@ describe('useReview', () => {
             expect(await events()).toHaveLength(10);
             // 午夜后答的 9 个算新一天的
             expect(current.today).toMatchObject({ reviewed: 9, repeats: 0, remaining: 1 });
+        });
+    });
+
+    describe('首页上的一题', () => {
+        const second = another('word-b'), third = another('word-c'), list = [word, second, third];
+        const id = () => current.home && itemId(current.home.question.item);
+        const answer = async (value: ReviewGrade) => { let result = false; await act(async () => { current.holdHome(true); }); await act(async () => { result = await current.gradeQuestion(current.home!.question.id, value); }); return result; };
+        const seed = async (ids = list.map((entry) => entry.id)) => { for (const entry of ids) await upsert(fromReviewRow(learning(entry)), 'synced', 'user-a'); };
+        const flush = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); }); };
+        const open = async (props: ProbeProps = {}) => { await render({ list, ...props }); await flush(); };
+        const reopen = async (props: ProbeProps = {}) => { await remount({ list, ...props }); await flush(); };
+
+        it('不用开始就有一题，答完接着出下一题，和复习页是同一份', async () => {
+            await seed(); await open();
+            expect(current.session).toBeNull();
+            const first = id()!;
+            expect(await answer('known')).toBe(true);
+            expect(await events()).toEqual([[first, 'known']]);
+            const next = id()!;
+            expect(next).not.toBe(first);
+            expect(current.today).toMatchObject({ reviewed: 1, remaining: 2 });
+            // 点进复习页接着做剩下的，首页这时不再出题；退出后又回来
+            await act(async () => current.startSession());
+            expect(current.home).toBeNull();
+            expect(current.session!.questions.map(({ item }) => itemId(item))).not.toContain(first);
+            await grade('known');
+            await act(async () => current.endSession()); await settle();
+            expect(id()).toBe(list.map((entry) => entry.id).find((entry) => entry !== first && entry !== next));
+            await answer('known');
+            expect(current.home).toBeNull();
+            expect(current.today).toMatchObject({ reviewed: 3, remaining: 0, done: true });
+            await reopen();
+            expect(current.home).toBeNull();
+            expect(current.today.done).toBe(true);
+        });
+
+        it('没想起来的在今天最后再来，只记一次，最多问四次', async () => {
+            await seed([word.id, second.id]); await open({ list: [word, second] });
+            const first = id()!;
+            await answer('forgot');
+            expect(id()).not.toBe(first);
+            await answer('known');
+            for (const attempt of [2, 3, 4]) {
+                expect(current.home!.question).toMatchObject({ attempt }); expect(id()).toBe(first);
+                if (attempt === 3) await reopen({ list: [word, second] });
+                await answer('forgot');
+            }
+            expect(current.home).toBeNull();
+            expect(current.today.done).toBe(true);
+            expect((await events()).filter(([entry]) => entry === first)).toEqual([[first, 'forgot']]);
+        });
+
+        it('换一题把它排到今天最后，重新打开也一样；只剩一题时还是它', async () => {
+            await seed(); await open();
+            const first = id()!;
+            await act(async () => current.skipHome());
+            const next = id()!;
+            expect(next).not.toBe(first);
+            await reopen();
+            expect(id()).toBe(next);
+            await act(async () => current.skipHome());
+            const last = id()!;
+            expect([first, next]).not.toContain(last);
+            await answer('known');
+            // 剩下两题按点的先后
+            expect(id()).toBe(first);
+            await answer('known'); await answer('known');
+            expect(current.today).toMatchObject({ reviewed: 3, done: true });
+        });
+
+        it('今天不练了：今天不再出题，复习页照常，第二天又有', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-03-10T10:00:00.000Z'));
+            await seed(); await open();
+            await act(async () => current.quietHome());
+            expect(current.home).toBeNull();
+            await reopen();
+            expect(current.home).toBeNull();
+            expect(current.today).toMatchObject({ remaining: 3, done: false });
+            await act(async () => current.startSession());
+            await grade('known');
+            await act(async () => current.endSession()); await flush();
+            expect(current.home).toBeNull();
+            vi.setSystemTime(new Date('2026-03-11T10:00:00.000Z'));
+            await act(async () => { window.dispatchEvent(new Event('focus')); }); await flush();
+            expect(current.home).not.toBeNull();
+        });
+
+        it('换掉的题在复习页接着答时也排在最后', async () => {
+            await seed(); await open();
+            const first = id()!;
+            await act(async () => current.skipHome());
+            await act(async () => current.startSession());
+            expect(itemId(current.session!.questions.at(-1)!.item)).toBe(first);
+        });
+
+        it('在另一个窗口点了「今天不练了」，这里也收起；翻开着的答完不算今天做完', async () => {
+            await seed(); await open();
+            const quiet = () => saveTodayRecord({ ...loadTodayRecord('user-a', new Date().toLocaleDateString('sv-SE')), quiet: true });
+            await act(async () => current.holdHome(true));
+            quiet();
+            await act(async () => { window.dispatchEvent(new Event('focus')); await current.refreshFromServer(); }); await flush();
+            expect(current.home).toMatchObject({ revealed: true });
+            await answer('known');
+            expect(current.home).toBeNull();
+            expect(current.today).toMatchObject({ reviewed: 1, remaining: 2, done: false });
+            await reopen(); expect(current.home).toBeNull();
+        });
+
+        it('还没翻开就改了这个词，照旧写法写的新句子不再用', async () => {
+            await upsert(fromReviewRow(learning(word.id, { reps: 1 })), 'synced', 'user-a');
+            await saveNewSentence({ id: 'a', userId: 'user-a', wordId: word.id, basis: 'Haus\n房子', sentence: 'Unser Haus ist alt.', sentenceCn: '我们的房子很旧。', target: ['Haus'], targetCn: '房子', others: [], createdAt: '2027-01-01T00:00:00.000Z', shownAt: null, rejected: false });
+            await open({ list: [word] });
+            expect(current.home!.question.item).toMatchObject({ kind: 'gap', fresh: { id: 'a' } });
+            await render({ list: [{ ...word, word: 'Hütte', example: 'Die Hütte ist klein.' }] });
+            expect(current.home!.question.item).toMatchObject({ kind: 'cloze', word: { word: 'Hütte' } });
+        });
+
+        it('还没动过的题在别处答过就换掉，已经翻开的不换', async () => {
+            await seed(); await open();
+            const answered = async (entry: string) => {
+                await upsert(fromReviewRow(learning(entry, { due: '2099-01-01', reps: 1, last_reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString() })), 'synced', 'user-a');
+                await act(async () => { await current.refreshFromServer(); });
+            };
+            const first = id()!;
+            await answered(first);
+            const next = id()!;
+            expect(next).not.toBe(first);
+            await act(async () => current.holdHome(false));
+            await answered(next);
+            expect(id()).toBe(next);
+            // 照常答完，不重复计入
+            await answer('known');
+            expect(await events()).toEqual([]);
+            expect([first, next]).not.toContain(id());
+        });
+
+        it('没动过的题过了午夜换成新一天的，动过的留着', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-03-10T10:00:00.000Z'));
+            await seed(); await open();
+            await act(async () => current.holdHome(false));
+            const first = id()!;
+            const wake = async () => { await act(async () => { window.dispatchEvent(new Event('focus')); }); await flush(); };
+            vi.setSystemTime(new Date('2026-03-11T10:00:00.000Z')); await wake();
+            expect(current.home).toMatchObject({ day: '2026-03-10' }); expect(id()).toBe(first);
+            await answer('forgot');
+            expect(current.home).toMatchObject({ day: '2026-03-11', held: false });
+            // 新的一天里没想起来的，今天还会再来
+            expect(current.today).toMatchObject({ reviewed: 1, repeats: 1 });
+            vi.setSystemTime(new Date('2026-03-12T10:00:00.000Z')); await wake();
+            expect(current.home).toMatchObject({ day: '2026-03-12' });
+        });
+
+        it('正在问的词改过就用新内容，删掉就换一题', async () => {
+            await seed(); await open();
+            await act(async () => current.holdHome(true));
+            const first = id()!;
+            await render({ list: list.map((entry) => entry.id === first ? { ...entry, meaning: '屋子' } : entry) });
+            expect(current.home).toMatchObject({ revealed: true, question: { item: { word: { id: first, meaning: '屋子' } } } });
+            await render({ list: list.filter((entry) => entry.id !== first) });
+            expect(id()).not.toBe(first);
+            expect(current.home).toMatchObject({ held: false, revealed: false });
+        });
+
+        it('新设备第一次打开，记录取完了才出题', async () => {
+            await clearCache();
+            const later = deferred<void>();
+            const rows = list.map((entry) => ({ word: { id: entry.id }, state: learning(entry.id) }));
+            request.mockImplementation(async (path: string) => {
+                if (path.startsWith('/sentence-review')) return { data: [{ ...learning(sentence.id) }], meta: { has_more: false } };
+                await later.promise; return { data: rows, meta: { has_more: false } };
+            });
+            await act(async () => root.render(<Probe online list={list} sentences={[sentence]} />)); await flush();
+            // 句子的记录先到了，这时的一份是残缺的
+            await act(async () => root.render(<Probe online list={[...list]} sentences={[sentence]} />)); await flush();
+            expect(current.loading).toBe(true); expect(current.home).toBeNull();
+            await act(async () => later.resolve()); await settle(); await flush();
+            expect(current.home).not.toBeNull();
+        });
+
+        it('存不进本机时留在这一题，可以再答', async () => {
+            await seed([word.id]); await open({ list: words });
+            vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+            expect(await answer('known')).toBe(false);
+            expect(current.home).toMatchObject({ revealed: true }); expect(id()).toBe(word.id);
+            expect(await answer('known')).toBe(true);
+            expect(current.today.done).toBe(true);
+        });
+
+        it('摸底期间在首页一题一题答，一天也是 33 题', async () => {
+            const old = Array.from({ length: 60 }, (_, index) => another(`old-${index}`, { timestamp: index + 1 }));
+            const learned = Array.from({ length: 6 }, (_, index) => another(`learned-${index}`, { timestamp: Date.UTC(2027, 1, 1) }));
+            for (const { id: entry } of old) await upsert(fromReviewRow(baseline({ word_id: entry })), 'synced', 'user-a');
+            await seed(learned.map((entry) => entry.id));
+            await open({ list: [...old, ...learned] });
+            const kinds: string[] = [];
+            while (current.home) { kinds.push(current.home.question.item.kind); await answer(kinds.length % 4 === 1 ? 'forgot' : 'known'); }
+            // 3 道练习、30 个旧词，加上第 1 题没想起来后的一次重复
+            expect(await events()).toHaveLength(33);
+            expect(kinds).toHaveLength(34);
+            expect(kinds.filter((kind) => kind === 'triage')).toHaveLength(30);
+            expect(current.today).toMatchObject({ reviewed: 33, done: true });
         });
     });
 });
