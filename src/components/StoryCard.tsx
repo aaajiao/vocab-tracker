@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
-import type { EpisodeContent, ReviewGrade, StoryGap, Word } from '../types';
-import SpeakButton, { type SpeechProps } from './SpeakButton';
+import type { ReviewGrade, Word } from '../types';
+import StoryText, { type SaveWordProps } from './StoryText';
+import type { SpeechProps } from './SpeakButton';
 import { GRADE_GUARD, LANGUAGE_CONFIG } from '../constants';
-import { locateParts } from '../services/cloze';
 import { gapOptions, shortMeaning, type Story, type StoryEpisode } from '../services/story';
 
-interface StoryCardProps extends SpeechProps {
+interface StoryCardProps extends SpeechProps, SaveWordProps {
     story: Story;
     episode: StoryEpisode;
     answers: Record<number, boolean>;
@@ -21,66 +21,8 @@ const LANG_PILL = {
     de: 'bg-green-50 text-green-600 dark:bg-green-900/20 dark:text-green-400',
 } as const;
 
-interface StoryTextProps extends SpeechProps {
-    /** 区分同一页上的几段文字。 */
-    id: string;
-    language: 'en' | 'de';
-    content: EpisodeContent;
-    /** 显示到第几句为止。 */
-    count: number;
-    /** 各句里的空：undefined 是正在问的，true/false 是答过的。没列出来的照常显示。 */
-    gaps?: Map<number, { gap: StoryGap; right: boolean | undefined; note?: string }>;
-    /** 刚填好的那一句。 */
-    solvedRef?: React.Ref<HTMLButtonElement>;
-    solved?: number;
-}
-/** 故事正文。点一句话可以看中文、听朗读；正在问的那句挖空，空里写着中文意思。 */
-export function StoryText({ id, language, content, count, gaps, solved, solvedRef, ...speech }: StoryTextProps) {
-    const [open, setOpen] = useState<Set<number>>(new Set());
-    const toggle = (index: number) => setOpen((before) => { const next = new Set(before); if (!next.delete(index)) next.add(index); return next; });
-    const render = (index: number) => {
-        const { text } = content.sentences[index], entry = gaps?.get(index);
-        if (!entry) return text;
-        const nodes: React.ReactNode[] = [];
-        let cursor = 0;
-        locateParts(text, entry.gap.parts, entry.gap.word).forEach((span, part) => {
-            nodes.push(text.slice(cursor, span.start));
-            nodes.push(entry.right === undefined
-                ? <span key={part} role="img" aria-label={part === 0 ? `空格：${entry.gap.cn}` : '空格'} className="mx-0.5 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 text-base">{part === 0 ? entry.gap.cn : '…'}</span>
-                : <mark key={part} className={`bg-transparent font-semibold ${entry.right ? 'text-green-700 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>{text.slice(span.start, span.end)}</mark>);
-            cursor = span.end;
-        });
-        nodes.push(text.slice(cursor));
-        // 对错在屏幕上只看得出颜色；答错的下面另有一行说明
-        if (entry.right) nodes.push(<span key="right" lang="zh" className="sr-only">（填对了）</span>);
-        return nodes;
-    };
-    return (
-        <div className="space-y-2.5">
-            {content.sentences.slice(0, count).map(({ text, cn }, index) => {
-                const entry = gaps?.get(index), asking = entry && entry.right === undefined;
-                return (
-                    <div key={index} className="animate-slide-up">
-                        <button ref={index === solved ? solvedRef : undefined} type="button" className="block w-full text-left rounded-lg -mx-1 px-1 hover:bg-slate-50 dark:hover:bg-slate-700/40 focus-visible:ring-2 focus-visible:ring-blue-400 outline-none" aria-expanded={open.has(index)} onClick={() => toggle(index)}>
-                            <span lang={language} className="text-lg leading-relaxed text-slate-800 dark:text-slate-100 wrap-anywhere">{render(index)}</span>
-                        </button>
-                        {entry?.note && <div role="status" className="text-sm text-slate-500 dark:text-slate-400 break-words">{entry.note}</div>}
-                        {open.has(index) && (
-                            <div className="flex items-start gap-1 text-sm text-slate-500 dark:text-slate-400">
-                                <span className="flex-1 min-w-0 py-1 break-words">{cn}</span>
-                                {/* 读出来就是答案 */}
-                                {!asking && <span className="-my-1"><SpeakButton id={`story-${id}-${index}`} text={text} language={language} kind="sentence" label="朗读这句" {...speech} /></span>}
-                            </div>
-                        )}
-                    </div>
-                );
-            })}
-        </div>
-    );
-}
-
 // 今天这一集：读到空格停一下，从自己存过的词里选一个，接着往下讲。填空就是复习这个词。
-function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFinish, ...speech }: StoryCardProps) {
+function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFinish, ...text }: StoryCardProps) {
     const { content, language, number } = episode;
     /** 答错时选的是哪个词。只在这次打开期间说明，刷新后不再显示。 */
     const [picked, setPicked] = useState<Record<number, Word | null>>({});
@@ -88,7 +30,7 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
     const busyRef = useRef(false);
     const changedAt = useRef(0);
     const footRef = useRef<HTMLDivElement>(null);
-    const solvedRef = useRef<HTMLButtonElement>(null);
+    const solvedRef = useRef<HTMLDivElement>(null);
     /** 刚填好的是第几句。 */
     const [solved, setSolved] = useState<number>();
     const acted = useRef(false);
@@ -151,7 +93,7 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
                 </div>
                 <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 break-words">{content.title}</h3>
                 <p className="text-sm text-slate-500 dark:text-slate-400 break-words">{before ? `上集最后：${before}` : story.script.tease}</p>
-                <StoryText id={`${story.id}-${number}`} language={language} content={content} count={count} gaps={gaps} solved={solved} solvedRef={solvedRef} {...speech} />
+                <StoryText id={`${story.id}-${number}`} language={language} content={content} count={count} gaps={gaps} solved={solved} solvedRef={solvedRef} {...text} />
             </div>
             <div ref={footRef} tabIndex={-1} className="px-4 pb-4 outline-none scroll-mb-6">
                 {current ? (
@@ -171,7 +113,7 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
                             ))}
                         </div>
                         <div className="mt-1 -mb-2 flex items-center justify-between text-sm">
-                            <span className="text-xs text-slate-400 dark:text-slate-500">点一句话可以看中文</span>
+                            <span className="text-xs text-slate-400 dark:text-slate-500">{content.gloss ? '点一个词看意思' : '点一句话可以看中文'}</span>
                             <button type="button" disabled={busy} className="min-h-11 px-2 -mr-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200" onClick={() => void choose(null)}>不知道</button>
                         </div>
                     </>

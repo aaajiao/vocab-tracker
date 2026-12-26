@@ -32,6 +32,11 @@ describe('同一个词', () => {
         expect(named('das Joghurt', 'de')).toBeDefined(); expect(named('Der Joghurt', 'de')).toBeDefined(); expect(named('die Joghurt', 'de')).toBeUndefined();
         expect(named('die Band', 'de')).toBeDefined();
     });
+    it('英语动词带不带 to、词组带不带 a 都算；单个词前面的 a 不能省', () => {
+        const english = wordFinder([word('to hesitate', 'en'), word('grin', 'en'), word('a stroke of luck', 'en'), word('while', 'en'), word('die out', 'en')]);
+        for (const [text, saved] of [['hesitate', 'to hesitate'], ['Hesitate', 'to hesitate'], ['to grin', 'grin'], ['stroke of luck', 'a stroke of luck'], ['die out', 'die out']]) expect(english(text, 'en')?.word).toBe(saved);
+        for (const text of ['a while', 'out', 'to', 'luck']) expect(english(text, 'en')).toBeUndefined();
+    });
     it('动词和名词、冠词不同的名词、另一种语言的都不算', () => {
         expect(find('das Essen', 'de')).toBeUndefined(); expect(find('die See', 'de')).toBeUndefined();
         expect(find('Haus', 'en')).toBeUndefined(); expect(find('das', 'de')).toBeUndefined(); expect(find('the appointment', 'en')).toBeUndefined();

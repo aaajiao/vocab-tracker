@@ -29,7 +29,7 @@ export interface EpisodeRow { number: number; language: 'en' | 'de'; content: Re
 export function validateEpisode(body: Record<string, unknown>): EpisodeRow {
     keys(body, ['number', 'language', 'content']);
     const content = object(body.content);
-    keys(content, ['title', 'sentences', 'gaps']);
+    keys(content, ['title', 'sentences', 'gaps', 'gloss']);
     const sentences = list(content.sentences, 'sentences', 1, 24).map((entry) => {
         const item = object(entry); keys(item, ['text', 'cn']);
         return { text: str(item.text, 'text', 600), cn: str(item.cn, 'cn', 600) };
@@ -39,8 +39,14 @@ export function validateEpisode(body: Record<string, unknown>): EpisodeRow {
         return { wordId: uuid(item.wordId, 'wordId'), word: str(item.word, 'word', 200), sentence: integer(item.sentence, 'sentence', 0, sentences.length - 1),
             parts: strings(item.parts, 'parts', 6, 200), cn: str(item.cn, 'cn', 100, true) };
     });
+    // 点词看的释义，每句一组。旧版本的网页写的没有
+    const gloss = content.gloss === undefined ? undefined : list(content.gloss, 'gloss', sentences.length, sentences.length).map((words) => list(words, 'gloss', 0, 60).map((entry) => {
+        const item = object(entry); keys(item, ['parts', 'base', 'cn', 'small']);
+        if (item.small !== undefined && item.small !== true) invalid('small 只能是 true');
+        return { parts: strings(item.parts, 'parts', 6, 200), base: str(item.base, 'base', 200), cn: str(item.cn, 'cn', 100), ...(item.small ? { small: true } : {}) };
+    }));
     return { number: integer(body.number, 'number', 1, MAX_EPISODES), language: choice(body.language, 'language', ['en', 'de']),
-        content: { title: str(content.title, 'title', 60), sentences, gaps } };
+        content: { title: str(content.title, 'title', 60), sentences, gaps, ...(gloss ? { gloss } : {}) } };
 }
 
 async function ownStory(db: SupabaseClient, userId: string, id: string) {
@@ -56,18 +62,32 @@ async function recentStories(db: SupabaseClient, userId: string, count: number):
     return data || [];
 }
 
-/** 最近选的一个故事和它已经写好的几集，另带上看过的故事名，供挑选时标出来。选了没读就换掉的不算看过。 */
+/** 一次最多回看这么多集的阅读记录，够八十多个讲完的故事。 */
+const READ_EPISODES = 900;
+/** 最近选的一个故事和它已经写好的几集，另带上以前读过的故事各读到第几集。选了没读就换掉的不算读过。last_read_on 是以前那些故事最后一次读的日期：刚讲完一个的当天不接着讲下一个。 */
 export async function currentStory(db: SupabaseClient, userId: string) {
-    const [latest, ...past] = await recentStories(db, userId, 50);
-    if (!latest) return { story: null, past: [] };
+    const [latest, ...before] = await recentStories(db, userId, 200);
+    if (!latest) return { story: null, past: [], last_read_on: null };
     const [story, episodes, opened] = await Promise.all([
         ownStory(db, userId, latest.id),
         db.from('story_episodes').select(EPISODE_COLUMNS).eq('story_id', latest.id).eq('user_id', userId).order('number'),
-        db.from('story_episodes').select('story_id').eq('user_id', userId).eq('number', 1).not('read_on', 'is', null),
+        db.from('story_episodes').select('story_id,read_on').eq('user_id', userId).neq('story_id', latest.id).not('read_on', 'is', null).order('read_on', { ascending: false }).limit(READ_EPISODES),
     ]);
     dbError(episodes.error); dbError(opened.error);
-    const read = new Set((opened.data || []).map(({ story_id }) => story_id));
-    return { story: { ...story, episodes: episodes.data || [] }, past: past.filter(({ id }) => read.has(id)).map(({ key, title }) => ({ key, title })) };
+    const read = new Map<string, number>();
+    for (const { story_id } of opened.data || []) read.set(story_id, (read.get(story_id) ?? 0) + 1);
+    return { story: { ...story, episodes: episodes.data || [] }, last_read_on: opened.data?.[0]?.read_on ?? null,
+        past: before.filter(({ id }) => read.has(id)).map(({ id, key, title }) => ({ id, key, title, read: read.get(id) })) };
+}
+
+/** 以前读过的一个故事，只给读过的几集。 */
+export async function toldStory(db: SupabaseClient, userId: string, id: string) {
+    const [story, episodes] = await Promise.all([
+        ownStory(db, userId, id),
+        db.from('story_episodes').select(EPISODE_COLUMNS).eq('story_id', id).eq('user_id', userId).not('read_on', 'is', null).order('number'),
+    ]);
+    dbError(episodes.error);
+    return { ...story, episodes: episodes.data || [] };
 }
 
 /** 同一编号重发时返回已存的那一份。别的设备已经换了故事时不接受：那台设备上可能正读到一半，这边并不知道。 */

@@ -680,6 +680,8 @@ function App() {
     const handleAddSavedKeyword = useCallback((kw: SentenceKeyword, sentence: SavedSentence) => {
         addKeyword(kw, { language: sentence.language, sentence: sentence.sentence, sentenceCn: sentence.sentence_cn, category: registerFromScene(sentence.scene) ?? '' });
     }, [addKeyword]);
+    // 从故事里点词存下的，用那句话作例句
+    const saveStoryWord = useCallback((kw: SentenceKeyword, source: { language: 'en' | 'de'; sentence: string; sentenceCn: string }) => addKeyword(kw, { ...source, category: '' }), [addKeyword]);
 
     // 句子卡片的 draft：sentenceDraft 为空时回退到基于当前输入的占位对象。
     // 用 useMemo 稳定引用，避免每次渲染都新建对象字面量导致 memo(SentenceCard) 失效。
@@ -1626,6 +1628,9 @@ function App() {
                         view={storyView}
                         words={words}
                         gradeWord={gradeStoryWord}
+                        keywordStatus={keywordStatus}
+                        saveWord={saveStoryWord}
+                        savingKeywords={savingKeywords}
                         speakingId={speakingId}
                         setSpeakingId={setSpeakingId}
                         apiKey={apiKey}
