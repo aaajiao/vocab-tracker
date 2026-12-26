@@ -5,14 +5,14 @@ import StorySection from './StorySection';
 import type { StoryView } from '../hooks/useStory';
 import type { Story } from '../services/story';
 import { STORY_SCRIPTS } from '../services/storyScripts';
-import type { Word } from '../types';
+import type { StoryWord, Word } from '../types';
 
 vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('../services/tts', () => ({ speakWord: vi.fn(), stopSpeaking: vi.fn() }));
 
 const make = (id: string, text: string, meaning: string): Word => ({ id, word: text, meaning, language: 'de', example: '', exampleCn: '', category: '', date: '2026-09-23', timestamp: 1 });
 const words = [make('a', 'flüstern', '低声说'), make('b', 'ausgerechnet', '偏偏'), make('c', 'auffallen', '引人注意'), make('d', 'knarren', '嘎吱作响'), make('e', 'schlafen', '睡觉'), make('f', 'pünktlich', '准时')];
-const script = STORY_SCRIPTS[2];
+const script = STORY_SCRIPTS.find(({ title }) => title === '没有12号房')!;
 const story: Story = { id: 'story-a', script, episodes: [
     { number: 1, language: 'de', readOn: '2027-03-09', content: { title: '下班以后', sentences: [{ text: 'Ein Zimmer zwölf gibt es nicht.', cn: '没有12号房。' }], gaps: [] } },
     { number: 2, language: 'de', readOn: null, content: { title: '三点来电', sentences: [
@@ -22,23 +22,25 @@ const story: Story = { id: 'story-a', script, episodes: [
 
 describe('连载小故事', () => {
     let host: HTMLDivElement, root: Root;
-    const calls = { choose: vi.fn(), wishFor: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), dismiss: vi.fn(), keepDraft: vi.fn() }, grade = vi.fn(async () => true);
+    const calls = { choose: vi.fn(), wishFor: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), dismiss: vi.fn(), keepDraft: vi.fn(), startNow: vi.fn(), readTold: vi.fn() }, grade = vi.fn(async () => true), save = vi.fn();
     beforeEach(() => {
-        vi.clearAllMocks(); vi.useFakeTimers();
+        vi.clearAllMocks(); vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
     });
     afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
-    function Harness({ view = {}, library = words }: { view?: Partial<StoryView>; library?: Word[] }) {
+    function Harness({ view = {}, library = words, status }: { view?: Partial<StoryView>; library?: Word[]; status?: (word: string) => 'saved' | null }) {
         const [answers, setAnswers] = useState<Record<number, boolean>>({});
         const full: StoryView = { phase: 'reading', story, episode: story.episodes[1], answers, wish: null, wishReady: null, wishFailed: false, draft: '', past: [], blocked: null, trouble: null, ...calls, answer: (gap, right) => setAnswers((before) => ({ ...before, [gap]: right })), ...view };
-        return <StorySection view={full} words={library} gradeWord={grade} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} />;
+        return <StorySection view={full} words={library} gradeWord={grade} keywordStatus={status ?? ((word) => library.some((item) => word.endsWith(item.word)) ? 'saved' : null)} saveWord={save} savingKeywords={[]} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} />;
     }
-    const show = async (props: Parameters<typeof Harness>[0] = {}) => { await act(async () => root.render(<Harness {...props} />)); };
+    const show = async (props: Parameters<typeof Harness>[0] = {}) => { await act(async () => root.render(<Harness {...props} />)); await act(async () => { await import('../services/storyScripts'); }); };
     const none = { phase: 'none', story: null, episode: null } as const;
     const button = (text: string) => Array.from(host.querySelectorAll('button')).find((item) => (item.getAttribute('aria-label') || item.textContent)!.includes(text))!;
     const options = () => Array.from(host.querySelectorAll('[role=group] button')).map((item) => item.textContent);
-    const click = async (text: string) => { await act(async () => { await vi.advanceTimersByTimeAsync(400); }); await act(async () => button(text).click()); };
+    const click = async (text: string) => { await act(async () => { await vi.advanceTimersByTimeAsync(400); }); await act(async () => button(text).click()); await act(async () => { await import('../services/storyScripts'); }); };
+    /** 一直点「还有几个」，到全部列出来。 */
+    const openAll = async () => { for (let left = STORY_SCRIPTS.length - 3; left > 0; left -= 8) await click(`还有 ${left} 个`); expect(host.querySelectorAll('li')).toHaveLength(STORY_SCRIPTS.length); };
 
     it('讲到空格停下，选对了接着讲，读完说明天再来', async () => {
         await show();
@@ -91,7 +93,7 @@ describe('连载小故事', () => {
     it('挑一个：看过的排在后面，也能自己写一句；手上没有故事时卡片一直在', async () => {
         await show({ view: { ...none, past: [{ key: script.key, title: script.title }] } });
         expect(host.querySelectorAll('li')).toHaveLength(3); expect(host.textContent).not.toContain(script.title);
-        await click(`还有 ${STORY_SCRIPTS.length - 3} 个`); expect(host.querySelector('li:last-child')!.textContent).toContain(`${script.title}看过`);
+        await openAll(); expect(host.querySelector('li:last-child')!.textContent).toContain(`${script.title}看过`);
         await click(STORY_SCRIPTS[0].title); expect(calls.choose).toHaveBeenCalledWith(STORY_SCRIPTS[0]);
         await click('自己写一句'); expect(button('就讲这个').disabled).toBe(true);
         const area = host.querySelector('textarea')!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, ' 会说话的电梯 '); area.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -110,16 +112,87 @@ describe('连载小故事', () => {
         for (const [blocked, reason] of [['key', '在设置里填好 API Key'], ['words', '再多存一些词'], ['offline', '联网以后可以挑'], ['limit', '明天再来挑'], ['loading', '正在看你有没有'], ['unreachable', '暂时读不到你的故事']] as const) { await show({ view: { ...none, blocked } }); expect(host.textContent).toContain(reason); expect(host.querySelector('button')).toBeNull(); }
         // 还没读过一集时不列
         await show({ view: { phase: 'writing', episode: null, story: { ...story, episodes: [] } } }); expect(titles()).toEqual([]); expect(host.querySelector('h2')).toBeNull(); expect(button('换个故事')).toBeTruthy();
-        // 全部讲完：挑下一个，刚讲完的那个还能从头看
+        // 全部讲完：自己接下一个，刚讲完的那个还能从头看
         const done = { ...story, episodes: story.episodes.map((episode) => ({ ...episode, readOn: '2027-03-10' })) };
-        await show({ view: { phase: 'ended', episode: null, story: done } }); expect(headings()).toEqual(['《没有12号房》讲完了，下一个想看哪个？', '再看一遍《没有12号房》']); expect(titles()).toHaveLength(2); expect(button('不换了')).toBeUndefined(); expect(button('换个故事')).toBeUndefined();
-        await show({ view: { phase: 'ended', episode: null, story: done, blocked: 'offline' } }); expect(host.textContent).toContain('《没有12号房》讲完了。联网以后可以挑一个小故事'); expect(titles()).toHaveLength(2);
+        await show({ view: { phase: 'ended', episode: null, story: done } }); expect(host.textContent).toContain('《没有12号房》讲完了，下一个故事马上就来。'); expect(headings()).toEqual(['再看一遍《没有12号房》']); expect(titles()).toHaveLength(2); expect(button('换个故事')).toBeUndefined();
+        await show({ view: { phase: 'ended', episode: null, story: done, blocked: 'offline' } }); expect(host.textContent).toContain('《没有12号房》讲完了，联网以后接着讲下一个。'); expect(titles()).toHaveLength(2);
+    });
+    it('接上的下一个明天开讲；可以现在就看、换一个或自己写一句', async () => {
+        const next: Partial<StoryView> = { phase: 'next', episode: null, story: { id: 'story-b', script: STORY_SCRIPTS[1], episodes: [] }, past: [{ id: 'story-a', key: script.key, title: script.title, read: 10 }] };
+        await show({ view: next }); expect(host.textContent).toContain('《没有12号房》讲完了。'); expect(host.querySelector('h2')!.textContent).toBe(`明天开讲《${STORY_SCRIPTS[1].title}》`); expect(host.textContent).toContain(STORY_SCRIPTS[1].tease);
+        await click('现在就看'); expect(calls.startNow).toHaveBeenCalledOnce();
+        await click('换一个'); expect(host.querySelector('li')!.textContent).not.toContain(STORY_SCRIPTS[1].title); await click(STORY_SCRIPTS[0].title); expect(calls.choose).toHaveBeenCalledWith(STORY_SCRIPTS[0]); expect(host.querySelector('h2')!.textContent).toContain('明天开讲');
+        await click('自己写一句'); expect(document.activeElement).toBe(host.querySelector('textarea')); await click('不换了');
+        await show({ view: { ...next, blocked: 'offline', past: [{ id: 'story-a', key: script.key, title: script.title, read: 3 }] } }); expect(host.textContent).toContain('今天读过《没有12号房》了。'); expect(button('现在就看')).toBeTruthy(); expect(button('换一个')).toBeUndefined();
+    });
+    it('讲过的故事点开才去取，取不到时说一声，再点再取', async () => {
+        const open = async (index: number) => { const details = host.querySelectorAll('details')[index]; await act(async () => { details.open = false; }); await act(async () => { details.open = true; }); };
+        calls.readTold.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(story);
+        await show({ view: { phase: 'tomorrow', episode: null, story: { ...story, episodes: [] }, past: [{ key: 'old', title: '旧记录' }, { id: 'story-a', key: script.key, title: script.title, read: 2 }] } });
+        expect(Array.from(host.querySelectorAll('summary')).map((item) => item.textContent)).toEqual(['《没有12号房》2 集']); expect(calls.readTold).not.toHaveBeenCalled();
+        await open(0); expect(host.textContent).toContain('暂时读不到'); await open(0); expect(calls.readTold).toHaveBeenCalledTimes(2); expect(host.textContent).toContain('第 1 集：下班以后');
+        await open(0); expect(calls.readTold).toHaveBeenCalledTimes(2);
+    });
+
+    describe('点词看意思', () => {
+        const entry = (base: string, cn: string, parts: string[], small?: true): StoryWord => ({ parts, base, cn, ...(small ? { small } : {}) });
+        const gloss = [[entry('klingeln', '响', ['klingelt']), entry('das Telefon', '电话', ['Telefon'])], [entry('ausgerechnet', '偏偏', ['ausgerechnet']), entry('das Zimmer', '房间', ['Zimmer'])], [entry('flüstern', '低声说', ['flüstere'])], [entry('mir', '我', ['Mir'], true), entry('auffallen', '引人注意', ['fällt', 'auf']), entry('etwas', '某事', ['etwas'], true)], [entry('schnarchen', '打呼噜', ['schnarcht'])]];
+        const view = { episode: { ...story.episodes[1], content: { ...story.episodes[1].content, gloss } } };
+        const word = (text: string) => Array.from(host.querySelectorAll<HTMLElement>('[data-word]')).find((item) => item.textContent === text)!;
+        const tap = async (text: string) => { await act(async () => word(text).click()); };
+        const press = async (key: string) => { await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); }); };
+        it('点一个词出现它的意思，能用这句话作例句存下来；名词按查词时的写法存', async () => {
+            await show({ view }); await tap('Telefon'); expect(host.textContent).toContain('das Telefon电话'); await click('存进生词本');
+            expect(save).toHaveBeenCalledWith({ word: 'Telefon', meaning: 'das Telefon; 电话' }, { language: 'de', sentence: 'Um drei klingelt das Telefon.', sentenceCn: '三点，电话响了。' });
+            // 看下一个时前一个收起来；再点一下合上
+            await tap('klingelt'); expect(host.textContent).not.toContain('das Telefon电话'); expect(host.textContent).toContain('klingeln响'); await tap('klingelt'); expect(button('存进生词本')).toBeUndefined();
+            // 点在词以外的地方看整句
+            await act(async () => host.querySelector<HTMLElement>('[lang=de]')!.click()); expect(host.textContent).toContain('三点，电话响了。');
+        });
+        it('正在问的词点不开，填好以后才能点，说明已经在生词本里', async () => {
+            await show({ view }); expect(word('ausgerechnet')).toBeUndefined(); await tap('Zimmer'); expect(host.textContent).toContain('das Zimmer房间'); expect(host.querySelectorAll('[aria-label=朗读这句]')).toHaveLength(0);
+            await click('ausgerechnet'); expect(host.textContent).not.toContain('das Zimmer房间'); await tap('ausgerechnet'); expect(host.textContent).toContain('已在生词本'); expect(button('存进生词本')).toBeUndefined();
+            await click('flüstern'); await click('auffallen'); await tap('auf'); expect(word('fällt').getAttribute('aria-expanded')).toBe('true'); expect(host.textContent).toContain('auffallen注意到');
+            // 介词、代词这类只说意思
+            await tap('etwas'); expect(host.textContent).toContain('etwas某事'); expect(button('存进生词本')).toBeUndefined(); expect(button('看整句中文')).toBeTruthy();
+        });
+        it('键盘：一句话停一次，左右键走到别的词，回车打开，Esc 合上', async () => {
+            await show({ view }); expect(host.querySelectorAll('[data-word][tabindex="0"]')).toHaveLength(2);
+            word('klingelt').focus(); await press('ArrowRight'); expect(document.activeElement).toBe(word('Telefon')); await press('ArrowRight'); expect(document.activeElement).toBe(word('Telefon'));
+            await press('Enter'); expect(host.textContent).toContain('das Telefon电话'); await press('Escape'); expect(host.textContent).not.toContain('das Telefon电话'); expect(word('Telefon').tabIndex).toBe(0); expect(word('klingelt').tabIndex).toBe(-1);
+            // 焦点在释义里时 Esc 也合上，存完按钮没了，焦点都回到这个词
+            await press('Enter'); button('看整句中文').focus(); await press('Escape'); expect(host.textContent).not.toContain('das Telefon电话'); expect(document.activeElement).toBe(word('Telefon'));
+            await press('Enter'); button('存进生词本').focus(); await click('存进生词本'); expect(save).toHaveBeenCalledOnce(); expect(document.activeElement).toBe(word('Telefon'));
+        });
+        it('点下面一句的词时，它留在手指下面，意思整个看得见', async () => {
+            const top = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect'), scroll = vi.spyOn(window, 'scrollBy').mockImplementation(() => {}), view_ = vi.fn(); HTMLElement.prototype.scrollIntoView = view_;
+            const at = (value: number) => top.mockReturnValueOnce({ top: value } as DOMRect);
+            await show({ view }); at(300); at(300); await tap('Telefon'); expect(scroll).not.toHaveBeenCalled(); expect(view_).toHaveBeenCalledWith({ block: 'nearest' });
+            at(500); at(400); await tap('Zimmer'); expect(scroll).toHaveBeenCalledWith({ top: -100, behavior: 'instant' }); top.mockRestore(); scroll.mockRestore();
+        });
+        it('存过拼写一样的动词时，名词连冠词一起存，不然什么也存不进去', async () => {
+            await show({ view, library: [...words, make('t', 'Telefon', '打电话')], status: (word) => word === 'Telefon' ? 'saved' : null });
+            await tap('Telefon'); await click('存进生词本'); expect(save.mock.calls[0][0]).toEqual({ word: 'das Telefon', meaning: '电话' }); expect(button('朗读 Telefon')).toBeTruthy();
+        });
+        it('读到一半补上了释义：点开的那条收起来，不会变成别的词', async () => {
+            const { gloss: _, ...bare } = view.episode.content;
+            await show({ view: { episode: { ...view.episode, content: bare } } }); await click('ausgerechnet'); await tap('ausgerechnet'); expect(host.textContent).toContain('已在生词本');
+            await show({ view }); expect(host.querySelector('[data-meaning]')).toBeNull(); await tap('Telefon'); await show({ view: { episode: structuredClone(view.episode) } }); expect(host.querySelector('[data-meaning]')).not.toBeNull();
+        });
+        it('有两个冠词的名词，存过以后认得出', async () => {
+            await show({ view: { episode: { ...view.episode, content: { ...view.episode.content, gloss: [[entry('der/das Telefon', '电话', ['Telefon'])], [], [], [], []] } } }, library: [...words, make('t', 'Telefon', 'der/das Telefon; 电话')] });
+            await tap('Telefon'); expect(host.textContent).toContain('已在生词本');
+        });
+    });
+    it('换掉自己写的那个之前说一声：换掉就找不回来了', async () => {
+        await show({ view: { phase: 'next', episode: null, story: { id: 'own', script: { ...script, key: '', title: '机器人面包店' }, episodes: [] }, past: [] } }); await click('换一个'); expect(host.textContent).toContain('《机器人面包店》是照你写的那句编的，换掉以后就找不回来了');
     });
     it('没读到第 1 集就换也行；正在读的那个标出来，不说看过', async () => {
         await show({ view: { story: { ...story, episodes: [story.episodes[1]] }, past: [] } }); await click('换个故事'); expect(host.textContent).not.toContain('换掉以后就不接着讲了');
-        await click(`还有 ${STORY_SCRIPTS.length - 3} 个`); expect(host.querySelector('li:last-child')!.textContent).toContain(`${script.title}正在读`);
-        // 按钮没了，焦点交给刚出现的第一个
-        expect(document.activeElement).toBe(host.querySelectorAll('li button')[3]);
+        // 焦点交给刚出现的第一个
+        await click(`还有 ${STORY_SCRIPTS.length - 3} 个`); expect(host.querySelectorAll('li')).toHaveLength(11); expect(document.activeElement).toBe(host.querySelectorAll('li button')[3]);
+        for (let left = STORY_SCRIPTS.length - 11; left > 0; left -= 8) await click(`还有 ${left} 个`);
+        expect(host.querySelector('li:last-child')!.textContent).toContain(`${script.title}正在读`); expect(Array.from(host.querySelectorAll('button')).some((item) => /^还有 \d+ 个$/.test(item.textContent!))).toBe(false);
         await click('自己写一句'); expect(document.activeElement).toBe(host.querySelector('textarea'));
         // 点正在读的那个等于不换：不会从第 1 集重来
         await click(script.title); expect(calls.choose).not.toHaveBeenCalled(); expect(host.querySelector('[role=group]')).toBeTruthy();
@@ -140,7 +213,7 @@ describe('连载小故事', () => {
     it('读完以后焦点到接着出现的内容上，只移一次，之后不再抢', async () => {
         const typing = document.createElement('input'); document.body.append(typing); const section = () => host.querySelector('section[aria-label=连载小故事]');
         const last = { ...story.episodes[1], content: { ...story.episodes[1].content, gaps: [] } };
-        await show({ view: { episode: last } }); calls.finish.mockImplementationOnce(() => root.render(<Harness view={{ phase: 'ended', episode: null }} />)); await click('读完了'); expect(host.textContent).toContain('下一个想看哪个'); expect(document.activeElement).toBe(section());
+        await show({ view: { episode: last } }); calls.finish.mockImplementationOnce(() => root.render(<Harness view={{ phase: 'ended', episode: null }} />)); await click('读完了'); expect(host.textContent).toContain('下一个故事马上就来'); expect(document.activeElement).toBe(section());
         typing.focus(); await show({ view: { phase: 'writing', episode: null, story: { ...story, id: 'other', episodes: [] } } }); expect(host.textContent).toContain('第 1 集正在写'); expect(document.activeElement).toBe(typing);
         typing.remove();
     });

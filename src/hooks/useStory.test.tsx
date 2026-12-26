@@ -6,20 +6,20 @@ import type { ReviewState } from '../services/srs';
 import type { StoryEpisode } from '../services/story';
 import { AI_CONTENT_ERROR } from '../services/openai';
 import { STORY_SCRIPTS } from '../services/storyScripts';
-import { loadStory } from '../services/storyStore';
+import { loadStory, updateStory } from '../services/storyStore';
 import { useStory } from './useStory';
 
-const { request, compose, script } = vi.hoisted(() => ({ request: vi.fn(), compose: vi.fn(), script: vi.fn() }));
+const { request, compose, script, explain } = vi.hoisted(() => ({ request: vi.fn(), compose: vi.fn(), script: vi.fn(), explain: vi.fn() }));
 vi.mock('../constants', async (original) => ({ ...await original<typeof import('../constants')>(), SENTENCE_WRITING_DELAY: 0 }));
 vi.mock('../services/learningApi', async (original) => ({ ...await original<typeof import('../services/learningApi')>(), learningRequest: request }));
 vi.mock('../services/story', async (original) => ({ ...await original<typeof import('../services/story')>(), composeEpisode: compose }));
-vi.mock('../services/storyWriter', async (original) => ({ ...await original<typeof import('../services/storyWriter')>(), writeScript: script }));
+vi.mock('../services/storyWriter', async (original) => ({ ...await original<typeof import('../services/storyWriter')>(), writeScript: script, explainWords: explain }));
 vi.mock('../supabaseClient', () => ({ supabase: { auth: {} } }));
 
 const [cat, colleague] = STORY_SCRIPTS;
 const words: Word[] = Array.from({ length: 12 }, (_, index) => ({ id: `w${index}`, word: `Wort${index}`, meaning: '词', language: 'de', example: '', exampleCn: '', category: '', date: '2026-01-01', timestamp: 0 }));
 const states = words.map(({ id }) => ({ wordId: id, due: '2020-01-01', reps: 0, lastReviewedAt: null }) as unknown as ReviewState);
-const episode = (number: number): StoryEpisode => ({ number, language: 'de', readOn: null, content: { title: `第${number}集`, sentences: [{ text: `Wort${number}.`, cn: '词。' }], gaps: [{ wordId: `w${number}`, word: `Wort${number}`, sentence: 0, parts: ['x'], cn: '词' }] } });
+const episode = (number: number): StoryEpisode => ({ number, language: 'de', readOn: null, content: { title: `第${number}集`, sentences: [{ text: `Wort${number}.`, cn: '词。' }], gaps: [{ wordId: `w${number}`, word: `Wort${number}`, sentence: 0, parts: ['x'], cn: '词' }], gloss: [[]] } });
 
 describe('useStory', () => {
     let root: Root, current: ReturnType<typeof useStory>;
@@ -35,9 +35,9 @@ describe('useStory', () => {
         request.mockImplementation(async (path: string, options: { userId: string; method?: string; body?: { number: number } }) => {
             if (path.endsWith('/episodes')) return { data: { ...options!.body, read_on: null } };
             if (options.method) return { data: {} };
-            const { story, past } = loadStory(options.userId); if (!story) return { data: { story: null, past } };
+            const { story, past, lastRead } = loadStory(options.userId); if (!story) return { data: { story: null, past, last_read_on: lastRead } };
             const { key, title, ...rest } = story.script;
-            return { data: { story: { id: story.id, key, title, script: rest, episodes: story.episodes.map(({ number, language, content, readOn }) => ({ number, language, content, read_on: readOn })) }, past } };
+            return { data: { story: { id: story.id, key, title, script: rest, episodes: story.episodes.map(({ number, language, content, readOn }) => ({ number, language, content, read_on: readOn })) }, past, last_read_on: lastRead } };
         });
         compose.mockImplementation(async (story: { episodes: unknown[] }) => episode(story.episodes.length + 1));
         root = createRoot(document.createElement('div'));
@@ -121,7 +121,7 @@ describe('useStory', () => {
     });
     it('写了一句之后别的设备选了故事：那句作废但留着，读别的设备上那个', async () => {
         await show({ apiKey: '' }); await act(async () => current.wishFor('电梯会说话')); await until(() => loadStory('user-a').checked);
-        const { key, title, ...rest } = cat; request.mockResolvedValue({ data: { story: { id: 'elsewhere', key, title, script: rest, episodes: [1, 2].map((number) => ({ ...episode(number), read_on: null })) }, past: [] } });
+        const { key, title, ...rest } = cat; request.mockResolvedValue({ data: { story: { id: 'elsewhere', key, title, script: rest, episodes: [1, 2].map((number) => ({ ...episode(number), read_on: null })) }, past: [], last_read_on: null } });
         await show(); await until(() => current.phase === 'reading'); await until(() => current.wish === null);
         expect(script).not.toHaveBeenCalled(); expect(request.mock.calls.filter(([path, options]) => path === '/stories' && options.method)).toEqual([]); expect(current).toMatchObject({ draft: '电梯会说话', story: { id: 'elsewhere' } });
     });
@@ -152,7 +152,7 @@ describe('useStory', () => {
         await show(); await wait();
         if (then === '现在就换') { await act(async () => current.startWish()); expect(current).toMatchObject({ wish: null, story: { script: { title: colleague.title } } }); await until(() => count() === 2); return; }
         if (then === '不要了') { act(() => current.cancelWish()); await rest(); expect(current).toMatchObject({ wish: null, wishReady: null, phase: 'reading', story: { script: { key: cat.key } } }); return; }
-        const { key, title, ...rest_ } = colleague; request.mockResolvedValue({ data: { story: { id: 'elsewhere', key, title, script: rest_, episodes: [1, 2].map((number) => ({ ...episode(number), read_on: null })) }, past: [] } });
+        const { key, title, ...rest_ } = colleague; request.mockResolvedValue({ data: { story: { id: 'elsewhere', key, title, script: rest_, episodes: [1, 2].map((number) => ({ ...episode(number), read_on: null })) }, past: [], last_read_on: null } });
         await act(async () => { vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000); window.dispatchEvent(new Event('focus')); }); await until(() => current.wish === null); vi.mocked(Date.now).mockRestore();
         expect(current).toMatchObject({ wishReady: null, story: { id: 'elsewhere' } });
     });
@@ -197,5 +197,69 @@ describe('useStory', () => {
     it('换了账号就换成那个账号的，不写上一个的', async () => {
         await show({ apiKey: '' }); await act(async () => current.choose(cat)); await show({ userId: 'user-b' }); await rest();
         expect(current).toMatchObject({ phase: 'none', story: null }); expect(compose).not.toHaveBeenCalled();
+    });
+
+    /** 十集都写好了，读到只剩 left 集。 */
+    const nearlyDone = async (left: number, props: Props = {}) => {
+        await show({ apiKey: '', ...props }); await act(async () => current.choose(cat)); await until(() => loadStory('user-a').checked);
+        await act(async () => updateStory('user-a', (record) => ({ ...record, story: { ...record.story!, episodes: cat.beats.map((_, index) => ({ ...episode(index + 1), readOn: index < cat.beats.length - left ? `2027-03-0${Math.min(9, index + 1)}` : null })) } })));
+    };
+    it('快讲完时先备好下一个的第一集；讲完了自己接下一个，明天才开讲', async () => {
+        await nearlyDone(1); await show(); await until(() => loadStory('user-a').prepared !== null); await rest();
+        expect(compose).toHaveBeenCalledOnce(); expect(compose.mock.calls[0][0]).toMatchObject({ script: { key: colleague.key }, episodes: [] }); expect([...compose.mock.calls[0][1].exclude]).toEqual(['w10']); expect(current).toMatchObject({ phase: 'reading', episode: { number: 10 }, story: { script: { key: cat.key } } });
+        request.mockClear(); await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current).toMatchObject({ story: { script: { key: colleague.key } }, past: [{ key: cat.key, read: 10 }] });
+        // 读完的日期先记上，再换；备好的第一集也传上去，接着写第二集
+        const sent = request.mock.calls.filter(([, options]) => options.method).map(([path, options]) => `${options.method} ${path}`); expect(sent[0]).toMatch(/^PATCH .*episodes\/10$/); expect(sent[1]).toBe('POST /stories');
+        await until(() => count() === 2); expect(compose).toHaveBeenCalledTimes(2); expect(current).toMatchObject({ phase: 'next', episode: null });
+        await show({ day: '2027-03-11' }); expect(current).toMatchObject({ phase: 'reading', episode: { number: 1 } });
+    });
+    it('接上的下一个可以现在就看，也可以换一个；换了也还是明天开讲', async () => {
+        await nearlyDone(1); await show(); await until(() => loadStory('user-a').prepared !== null); await act(async () => current.finish()); await until(() => current.phase === 'next' && count() === 2);
+        await act(async () => current.choose(STORY_SCRIPTS[3])); expect(current).toMatchObject({ phase: 'next', story: { script: { key: STORY_SCRIPTS[3].key } } }); await until(() => count() === 2);
+        await act(async () => current.startNow()); expect(current).toMatchObject({ phase: 'reading', episode: { number: 1 } });
+        // 今天又读了一集，剩下的明天再说
+        await act(async () => current.finish()); expect(current.phase).toBe('tomorrow');
+    });
+    it('讲完时断着网，联网以后再接上；没有 Key 就停在这里', async () => {
+        await nearlyDone(1); await show({ isOnline: false }); await act(async () => current.finish()); await rest(); expect(current).toMatchObject({ phase: 'ended', blocked: 'offline', story: { script: { key: cat.key } } });
+        await show({ apiKey: '' }); await rest(); expect(current).toMatchObject({ phase: 'ended', blocked: 'key' });
+        await show({ day: '2027-03-12' }); await until(() => current.phase === 'reading'); expect(current).toMatchObject({ episode: { number: 1 }, story: { script: { key: colleague.key } } });
+    });
+    it('后台正和云端对着的时候读完了最后一集：读完的日期没传成也不丢，传上去了再接下一个', async () => {
+        await nearlyDone(1); const id = loadStory('user-a').story!.id, cloud = request.getMockImplementation()!; let open = () => {}, held = false, lost = false;
+        compose.mockImplementation(async () => { held = true; return episode(1); });
+        // 备好下一个之后的那次对照停在半路
+        request.mockImplementation(async (path: string, options: { method?: string }) => { if (options.method === 'PATCH' && !lost) { lost = true; throw new Error('断了'); } const answer = await cloud(path, options); if (held && !options.method) { held = false; await new Promise<void>((resolve) => { open = resolve; }); } return answer; });
+        await show(); await until(() => loadStory('user-a').prepared !== null && !held); request.mockClear();
+        await act(async () => current.finish()); expect(request).not.toHaveBeenCalled(); await act(async () => open()); await rest(); if (current.phase !== 'next') await show({ apiKey: 'sk-2' }); await until(() => current.phase === 'next');
+        const sent = request.mock.calls.filter(([, options]) => options.method).map(([path, options]) => `${options.method} ${path}`); expect(sent.slice(0, 3)).toEqual([`PATCH /stories/${id}/episodes/10`, `PATCH /stories/${id}/episodes/10`, 'POST /stories']);
+    });
+    it('以前写的几集没有释义，补上；补不成的试两次就算了，不耽误写下一集', async () => {
+        const bare = (number: number) => { const { gloss: _, ...content } = episode(number).content; return { ...episode(number), content }; };
+        compose.mockImplementation(async (story: { episodes: unknown[] }) => bare(story.episodes.length + 1));
+        explain.mockImplementation(async (sentences: { text: string }[], _language: string, _key: string, onError: (message: string) => void) => { if (sentences[0].text === 'Wort1.') { onError(AI_CONTENT_ERROR); return null; } return [[{ parts: ['Wort2'], base: 'das Wort', cn: '词' }]]; });
+        await show(); await act(async () => current.choose(cat)); await until(() => !!loadStory('user-a').story?.episodes[1]?.content.gloss); await rest();
+        expect(explain).toHaveBeenCalledTimes(3); expect(loadStory('user-a').story!.episodes[0].content.gloss).toBeUndefined(); expect(count()).toBe(2); expect(current.trouble).toBeNull();
+    });
+    it('补释义时服务出了错：不算试过，补上以后不再说有问题', async () => {
+        const { gloss: _, ...content } = episode(1).content; updateStory('user-a', (before) => ({ ...before, story: { id: 'story-old', script: cat, episodes: [{ ...episode(1), content }, episode(2)] } }));
+        let failures = 3; explain.mockImplementation(async (_sentences: unknown, _language: string, _key: string, onError: (message: string) => void) => { if (failures-- > 0) { onError('请求超时，请稍后重试'); return null; } return [[{ parts: ['Wort1'], base: 'das Wort', cn: '词' }]]; });
+        await show(); for (const key of ['sk-1', 'sk-2', 'sk-3']) { await until(() => current.trouble !== null); await show({ apiKey: key }); }
+        await until(() => !!current.story?.episodes[0].content.gloss); await until(() => current.trouble === null); expect(explain).toHaveBeenCalledTimes(4);
+    });
+    it('正写着那句话时，别的设备上讲完接了下一个：写好的剧本照样用上，只写一次', async () => {
+        await show(); await act(async () => current.choose({ ...cat, beats: cat.beats.slice(0, 2) })); await until(() => count() === 2);
+        const id = loadStory('user-a').story!.id, { key, title, ...rest_ } = colleague; let done = (_: unknown) => {}; script.mockImplementation(() => new Promise((resolve) => { done = resolve; }));
+        await act(async () => current.wishFor('电梯会说话')); await until(() => script.mock.calls.length === 1);
+        const cloud = request.getMockImplementation()!; request.mockImplementation(async (path: string, options: { method?: string }) => path === '/stories' && !options.method && loadStory('user-a').story?.id !== 'mine' && !request.mock.calls.some(([sent, how]) => sent === '/stories' && how.method === 'POST' && how.body.after === 'next')
+            ? { data: { story: { id: 'next', key, title, script: rest_, episodes: [] }, past: [{ id, key: cat.key, title: cat.title, read: 2 }], last_read_on: '2027-03-10' } } : cloud(path, options));
+        await act(async () => done({ ...cat, key: '', title: '会说话的电梯' })); await until(() => current.wish === null);
+        expect(current).toMatchObject({ phase: 'next', story: { script: { title: '会说话的电梯' } } }); expect(script).toHaveBeenCalledOnce();
+    });
+    it('先补还没读的几集的释义，读过的从最近的补起', async () => {
+        const bare = (number: number, readOn: string | null) => { const { gloss: _, ...content } = episode(number).content; return { ...episode(number), readOn, content }; };
+        const order: string[] = []; explain.mockImplementation(async (sentences: { text: string }[]) => { order.push(sentences[0].text); return [[{ parts: ['x'], base: 'x', cn: '词' }]]; });
+        updateStory('user-a', (before) => ({ ...before, story: { id: 'story-old', script: cat, episodes: [bare(1, '2027-03-08'), bare(2, '2027-03-09'), bare(3, null), bare(4, null)] } }));
+        await show(); await until(() => order.length === 4); await rest(); expect(order).toEqual(['Wort3.', 'Wort4.', 'Wort2.', 'Wort1.']); expect(compose).not.toHaveBeenCalled();
     });
 });

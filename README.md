@@ -17,7 +17,7 @@ A multi-language vocabulary learning app powered by AI. Enter a word and get Chi
 - **High-Quality TTS** — Natural pronunciation via OpenAI TTS with visual feedback
 - **Bilingual Support** — English and German vocabulary
 - **Daily Review** — About ten questions a day: recall a word's meaning, fill the gap in its example, or say a saved sentence from its Chinese translation. Answer first, then reveal and grade; missed items come back at the end of the session
-- **Serial Story** — A tab of its own with one short, funny episode a day, written from your own saved words: pick the missing word as you read, then come back tomorrow for the next part. Six stories to choose from, or describe your own
+- **Serial Story** — A tab of its own with one short, funny episode a day, written from your own saved words: pick the missing word as you read, tap any other word for its meaning and save it with one more tap, then come back tomorrow for the next part. When a story ends the next one begins by itself; more than thirty are ready, or describe your own
 - **Sentences** — Type in whole sentences with translation, key words and grammar notes, or bookmark examples and combined sentences. They live in the same list as your words, and their key words can be added with one tap
 - **Dark Mode** — Manual light/dark toggle with persistence
 - **Virtual Scrolling** — Smooth performance for large vocabulary lists
@@ -89,7 +89,7 @@ Push to your Git repository. Vercel will auto-detect Vite and deploy. Configure 
 
 - **Frontend**: React 19, Vite 8, Tailwind CSS 4
 - **Backend / Storage**: Supabase (Auth + Postgres)
-- **AI**: OpenAI gpt-6-luna (translation, word notes & examples), OpenAI gpt-realtime-2.1 for words and gpt-realtime-2.1-mini for sentences, both with the marin voice (audio)
+- **AI**: OpenAI gpt-6-luna (translation, word notes & examples, stories), OpenAI gpt-6.2-sol (writing and proofreading the stories), OpenAI gpt-realtime-2.1 for words and gpt-realtime-2.1-mini for sentences, both with the marin voice (audio)
 - **Tooling / Runtime**: Bun 1.4.5, TypeScript 7 with TypeScript 6 API compatibility; Vercel functions run on Node.js 24. See [toolchain and local-network setup](docs/toolchain.md).
 
 ## Project Structure

@@ -202,7 +202,7 @@ export async function callOpenAI<T>(
     effort: ReasoningEffort,
     read: (data: Fields) => T | null,
     onError?: (message: string) => void,
-    { timeout = REQUEST_TIMEOUT, tokens = MAX_OUTPUT_TOKENS }: { timeout?: number; tokens?: number } = {}
+    { timeout = REQUEST_TIMEOUT, tokens = MAX_OUTPUT_TOKENS, model = DEFAULT_MODEL }: { timeout?: number; tokens?: number; model?: string } = {}
 ): Promise<T | null> {
     try {
         const response = await fetch(OPENAI_API_ENDPOINT, {
@@ -212,7 +212,7 @@ export async function callOpenAI<T>(
                 "Authorization": `Bearer ${apiKey}`
             },
             body: JSON.stringify({
-                model: DEFAULT_MODEL,
+                model,
                 max_completion_tokens: tokens,
                 reasoning_effort: effort,
                 messages

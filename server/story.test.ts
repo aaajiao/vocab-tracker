@@ -39,6 +39,7 @@ describe('连载小故事接口', () => {
                 let rows = tables[table].slice();
                 for (const [key, value] of url.searchParams) {
                     if (value.startsWith('eq.')) rows = rows.filter((row) => String(row[key]) === value.slice(3));
+                    if (value.startsWith('neq.')) rows = rows.filter((row) => String(row[key]) !== value.slice(4));
                     if (value === 'is.null') rows = rows.filter((row) => row[key] === null);
                     if (value === 'not.is.null') rows = rows.filter((row) => row[key] !== null);
                 }
@@ -63,7 +64,7 @@ describe('连载小故事接口', () => {
     const episode = (overrides: Row = {}) => ({ number: 1, language: 'de', content: { title: '早晨', sentences: [{ text: 'Der Kater geht zur Arbeit.', cn: '猫去上班。' }], gaps: [{ wordId: WORD, word: 'Arbeit', sentence: 0, parts: ['Arbeit'], cn: '工作' }] }, ...overrides });
 
     it('选故事、存一集、记下读完，再读出来是同一份', async () => {
-        expect((await call('stories')).data).toEqual({ story: null, past: [] });
+        expect((await call('stories')).data).toEqual({ story: null, past: [], last_read_on: null });
         expect(await call('stories', 'POST', story())).toMatchObject({ status: 200, data: { id: STORY, key: 'cat', script } });
         expect(await call(`stories/${STORY}/episodes`, 'POST', episode())).toMatchObject({ status: 200, data: { number: 1, read_on: null } });
         expect((await call(`stories/${STORY}/episodes/1`, 'PATCH', { read_on: '2027-01-02' })).data.read_on).toBe('2027-01-02');
@@ -72,6 +73,15 @@ describe('连载小故事接口', () => {
         const current = await call('stories');
         expect(current.data).toMatchObject({ story: { id: STORY, title: '猫的工资', episodes: [{ number: 1, language: 'de', content: episode().content, read_on: '2027-01-02' }] }, past: [] });
         expect(JSON.stringify(current)).not.toContain(USER);
+    });
+    it('点词看的释义跟着一集存下来；读过的故事能单独取，没读的几集不给', async () => {
+        const gloss = [[{ parts: ['geht'], base: 'gehen', cn: '去' }, { parts: ['zur'], base: 'zu', cn: '到', small: true }]], content = { ...episode().content, gloss };
+        await call('stories', 'POST', story());
+        expect((await call(`stories/${STORY}/episodes`, 'POST', episode({ content }))).data.content).toEqual(content); await call(`stories/${STORY}/episodes`, 'POST', episode({ number: 2 }));
+        for (const wrong of [[], [gloss[0], []], [[{ ...gloss[0][0], cn: '' }]], [[{ ...gloss[0][0], small: false }]], [[{ ...gloss[0][0], extra: 1 }]]]) expect((await call(`stories/${STORY}/episodes`, 'POST', episode({ number: 3, content: { ...content, gloss: wrong } }))).status).toBe(400);
+        await call(`stories/${STORY}/episodes/1`, 'PATCH', { read_on: '2027-01-02' });
+        const told = await call(`stories/${STORY}`); expect(told.data).toMatchObject({ id: STORY, title: '猫的工资', script, episodes: [{ number: 1, content, read_on: '2027-01-02' }] }); expect(told.data.episodes).toHaveLength(1);
+        expect((await call(`stories/${uuid(9)}`)).status).toBe(404); expect((await call('stories/x')).status).toBe(400);
     });
     it('两台设备写了同一集时，后到的拿回先到的那一份', async () => {
         await call('stories', 'POST', story());
@@ -87,7 +97,7 @@ describe('连载小故事接口', () => {
         // 回应丢了再发一次，还是同一个
         expect((await call('stories', 'POST', story({ id: uuid(2), key: 'key', title: '没读就换掉的', after: STORY }))).status).toBe(200);
         await call('stories', 'POST', story({ id: uuid(3), key: '', title: '机器人面包店', after: uuid(2) }));
-        expect((await call('stories')).data).toMatchObject({ story: { id: uuid(3), key: '', episodes: [] }, past: [{ key: 'cat', title: '猫的工资' }] });
+        expect((await call('stories')).data).toMatchObject({ story: { id: uuid(3), key: '', episodes: [] }, past: [{ id: STORY, key: 'cat', title: '猫的工资', read: 1 }], last_read_on: '2027-01-02' });
         expect((await call('stories')).data.past).toHaveLength(1);
     });
     it('选的时候不知道别的设备已经换了故事：不接受，那边读到一半的还在', async () => {

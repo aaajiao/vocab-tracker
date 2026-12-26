@@ -46,7 +46,7 @@ describe('App draft and save recovery', () => {
         vi.clearAllMocks();
         const storage = new Map<string, string>();
         vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, String(value)), removeItem: (key: string) => storage.delete(key), clear: () => storage.clear() });
-        mocks.story = { phase: 'none', story: null, episode: null, answers: {}, wish: null, wishReady: null, wishFailed: false, draft: '', past: [], blocked: 'key', trouble: null, choose: vi.fn(), wishFor: vi.fn(), keepDraft: vi.fn(), answer: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), dismiss: vi.fn() };
+        mocks.story = { phase: 'none', story: null, episode: null, answers: {}, wish: null, wishReady: null, wishFailed: false, draft: '', past: [], blocked: 'key', trouble: null, choose: vi.fn(), wishFor: vi.fn(), keepDraft: vi.fn(), answer: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), startNow: vi.fn(), readTold: vi.fn(), dismiss: vi.fn() };
         mocks.home = null; mocks.session = null; mocks.today = { ...mocks.today, remaining: 0, done: false, quiet: false };
         mocks.isOnline = true; mocks.pendingWordIds = new Set(); mocks.words = []; mocks.sentences = []; mocks.pendingSentenceIds = new Set(); mocks.wordsLoading = false; mocks.syncing = false; mocks.savingId = null; mocks.pendingCount = 0; mocks.failedCount = 0; mocks.syncNow.mockResolvedValue(undefined);
         mocks.user = { id: 'user-a', email: 'test@example.invalid' };

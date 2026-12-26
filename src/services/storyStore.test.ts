@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { LearningApiError } from './learningApi';
-import { addEpisode, answerGap, chooseStory, countStoryWriting, draftWish, dropWish, finishEpisode, forgetFailure, loadStory, mayWriteStory, syncStory, watchStory, wishStory } from './storyStore';
+import { addEpisode, addGloss, answerGap, chooseStory, countStoryWriting, draftWish, dropWish, finishEpisode, forgetFailure, loadStory, mayWriteStory, prepareStory, readTold, startStory, syncStory, watchStory, wishStory } from './storyStore';
 import { STORY_SCRIPTS } from './storyScripts';
 import { STORAGE_KEYS } from '../constants';
 import type { StoryEpisode } from './story';
@@ -21,8 +21,10 @@ const server = async (path: string, { method = 'GET', body = {} }: { method?: st
         const { id: added, after } = body as { id: string; after: string | null }; if (cloud[0]?.id !== added && (cloud[0]?.id ?? null) !== after) throw refuse(409);
         if (!cloud.some((entry) => entry.id === added)) cloud.unshift({ ...body as typeof cloud[0], episodes: [] }); return { data: {} };
     }
-    if (path === '/stories') return { data: { story: cloud[0] ?? null, past: cloud.slice(1).filter(({ episodes }) => episodes[0]?.read_on).map(({ key, title }) => ({ key, title })) } };
+    if (path === '/stories') return { data: { story: cloud[0] ?? null, past: cloud.slice(1).filter(({ episodes }) => episodes[0]?.read_on).map(({ id, key, title, episodes }) => ({ id, key, title, read: episodes.filter(({ read_on }) => read_on).length })),
+        last_read_on: cloud.slice(1).flatMap(({ episodes }) => episodes.map(({ read_on }) => read_on ?? '')).sort().at(-1) || null } };
     if (!story) throw refuse(404);
+    if (method === 'GET') return { data: { ...story, episodes: story.episodes.filter(({ read_on }) => read_on) } };
     if (method === 'POST') { const row = body as Row; let saved = story.episodes.find((entry) => entry.number === row.number); if (!saved) story.episodes.push(saved = { ...row, read_on: null }); return { data: { ...saved } }; }
     const row = story.episodes.find((entry) => entry.number === Number(number))!; row.read_on ??= (body as { read_on: string }).read_on; return { data: row };
 };
@@ -45,9 +47,16 @@ describe('小故事的保存', () => {
         chooseStory(user, cat); const { id } = story(); wishStory(user, '会说话的电梯'); expect(loadStory(user)).toMatchObject({ wish: { text: '会说话的电梯', after: id }, story: { script: cat } });
         dropWish(user, true); expect(loadStory(user)).toMatchObject({ wish: null, wishFailed: true, draft: '会说话的电梯', story: { script: cat } });
         forgetFailure(user); expect(loadStory(user).wishFailed).toBe(false);
-        addEpisode(user, id, episode(1)); finishEpisode(user, 1, '2027-03-10'); chooseStory(user, colleague); expect(loadStory(user)).toMatchObject({ past: [{ key: cat.key, title: cat.title }], draft: '会说话的电梯', story: { script: colleague, episodes: [] } });
+        addEpisode(user, id, episode(1)); finishEpisode(user, 1, '2027-03-10'); chooseStory(user, colleague); expect(loadStory(user)).toMatchObject({ past: [{ id, key: cat.key, title: cat.title, read: 1 }], lastRead: '2027-03-10', draft: '会说话的电梯', story: { script: colleague, episodes: [] } });
         // 没读就换掉的不算看过；由那句话写成的故事选好以后，输入框清空
         draftWish(user, '另一句'); wishStory(user, '另一句'); chooseStory(user, cat); expect(loadStory(user)).toMatchObject({ past: [{ key: cat.key }], draft: '' });
+    });
+    it('自己挑的马上开讲，接上的等明天；备好的第一集只用在同一个故事上', () => {
+        chooseStory(user, cat); const { id } = story(); expect(loadStory(user).eager).toBe(id);
+        prepareStory(user, 'other', colleague, episode(1)); expect(loadStory(user).prepared).toBeNull(); prepareStory(user, id, colleague, episode(1));
+        chooseStory(user, STORY_SCRIPTS[2], { wait: true }); expect(loadStory(user)).toMatchObject({ prepared: null, eager: null, story: { episodes: [] }, unsent: { episodes: [] } });
+        prepareStory(user, story().id, colleague, episode(1)); chooseStory(user, colleague, { wait: true }); expect(loadStory(user)).toMatchObject({ prepared: null, eager: null, story: { script: colleague, episodes: [{ number: 1 }] }, unsent: { episodes: [1] } });
+        startStory(user); expect(loadStory(user).eager).toBe(story().id);
     });
     it('本机存储写不进去时，这次打开期间照样有效', () => {
         const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
@@ -110,6 +119,43 @@ describe('小故事的保存', () => {
             const phone = device(), mac = device();
             await phone(async () => { chooseStory(user, cat); await syncStory(user); }); await mac(async () => { await syncStory(user); chooseStory(user, colleague); await syncStory(user); });
             await phone(async () => { addEpisode(user, story().id, episode(1)); answerGap(user, 1, 0, true); await syncStory(user); expect(loadStory(user)).toMatchObject({ story: { script: colleague, episodes: [] }, unsent: { episodes: [] }, progress: null }); });
+        });
+        it('讲完以后一台接了下一个，另一台也知道昨天读到哪里；读过的随时翻得开', async () => {
+            const phone = device(), mac = device();
+            await phone(async () => { chooseStory(user, cat); addEpisode(user, story().id, episode(1)); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, colleague, { wait: true }); await syncStory(user); });
+            await mac(async () => {
+                await syncStory(user); expect(loadStory(user)).toMatchObject({ story: { script: colleague }, lastRead: '2027-03-10', eager: null, past: [{ key: cat.key, read: 1 }] });
+                const told = await readTold(user, loadStory(user).past[0].id!); expect(told).toMatchObject({ script: cat, episodes: [{ number: 1, readOn: '2027-03-10' }] });
+                request.mockClear(); expect(await readTold(user, told.id)).toBe(told); expect(request).not.toHaveBeenCalled();
+            });
+        });
+        it('在本机补上的释义，和云端对过以后还在；文字换成了别的设备写的那份就不留', async () => {
+            const gloss = [[{ parts: ['Hallo'], base: 'hallo', cn: '你好' }]], phone = device(), mac = device();
+            await phone(async () => { chooseStory(user, cat); addEpisode(user, story().id, episode(1)); await syncStory(user); addGloss(user, story().id, 1, [[], []]); expect(story().episodes[0].content.gloss).toBeUndefined(); addGloss(user, story().id, 1, gloss); await syncStory(user); expect(story().episodes[0].content.gloss).toEqual(gloss); });
+            await mac(async () => { await syncStory(user); addEpisode(user, story().id, { ...episode(2), content: { ...episode(2).content, sentences: [{ text: 'Tschüss.', cn: '再见。' }] } }); await syncStory(user); });
+            await phone(async () => { addEpisode(user, story().id, { ...episode(2), content: { ...episode(2).content, gloss } }); await syncStory(user); expect(story().episodes[1].content).toMatchObject({ sentences: [{ text: 'Tschüss.' }] }); expect(story().episodes[1].content.gloss).toBeUndefined(); });
+        });
+        it('在本机补上的释义，故事讲完以后翻回去看还在', async () => {
+            const gloss = [[{ parts: ['Hallo'], base: 'hallo', cn: '你好' }]];
+            chooseStory(user, cat); const { id } = story(); addEpisode(user, id, episode(1)); await syncStory(user); addGloss(user, id, 1, gloss); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, colleague); await syncStory(user);
+            expect((await readTold(user, id)).episodes[0].content.gloss).toEqual(gloss);
+        });
+        it('别的设备上讲完、自己接了下一个：这边写的那句跟着换过去；是人换的或新的已经读了就作废', async () => {
+            const start = async () => { const phone = device(), mac = device(), short = { ...cat, beats: ['一'] }; cloud = [];
+                await phone(async () => { chooseStory(user, short); addEpisode(user, story().id, episode(1)); await syncStory(user); wishStory(user, '电梯会说话'); });
+                const after = async () => { let same = false; await phone(async () => { await syncStory(user); same = loadStory(user).wish?.after === story().id; }); return same; };
+                return { mac, after }; };
+            let { mac, after } = await start(); await mac(async () => { await syncStory(user); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, colleague, { wait: true }); await syncStory(user); }); expect(await after()).toBe(true);
+            ({ mac, after } = await start()); await mac(async () => { await syncStory(user); chooseStory(user, colleague); await syncStory(user); }); expect(await after()).toBe(false);
+            ({ mac, after } = await start()); await mac(async () => { await syncStory(user); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, colleague); addEpisode(user, story().id, episode(1)); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); }); expect(await after()).toBe(false);
+        });
+        it('别的设备上讲完以后是用户自己挑的、自己写的：这边等着的那句不能把它顶掉', async () => {
+            for (const chosen of [STORY_SCRIPTS[5], { ...colleague, key: '', title: '自己写的' }]) {
+                const phone = device(), mac = device(); cloud = [];
+                await phone(async () => { chooseStory(user, { ...cat, beats: ['一'] }); addEpisode(user, story().id, episode(1)); await syncStory(user); wishStory(user, '电梯会说话'); });
+                await mac(async () => { await syncStory(user); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, colleague, { wait: true }); await syncStory(user); chooseStory(user, chosen, { wait: true }); await syncStory(user); });
+                await phone(async () => { await syncStory(user); expect(story().script.title).toBe(chosen.title); expect(loadStory(user).wish?.after).not.toBe(story().id); });
+            }
         });
         it('云端不收的一集不会卡住后面的', async () => {
             chooseStory(user, cat); await syncStory(user); addEpisode(user, story().id, episode(1));

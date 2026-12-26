@@ -113,7 +113,10 @@ export interface StoryScript {
 export interface StorySentence { text: string; cn: string }
 /** 要填的一个词。sentence 是第几句（从 0 数），parts 是它在句子里的样子，拆开的词分成几段，cn 是在这里的意思。 */
 export interface StoryGap { wordId: string; word: string; sentence: number; parts: string[]; cn: string }
-export interface EpisodeContent { title: string; sentences: StorySentence[]; gaps: StoryGap[] }
+/** 点一个词看到的：它在句子里的样子、词典里的写法、在这一句里的意思。small 是介词、连词这类，不提示存。 */
+export interface StoryWord { parts: string[]; base: string; cn: string; small?: true }
+/** gloss 按句子排列，每句一组；没写成的先空着，不耽误读。 */
+export interface EpisodeContent { title: string; sentences: StorySentence[]; gaps: StoryGap[]; gloss?: StoryWord[][] }
 
 // Vocabulary expansion types
 export interface ExpansionNewWord {

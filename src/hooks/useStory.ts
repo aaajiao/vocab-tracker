@@ -3,9 +3,9 @@ import type { StoryScript, Word } from '../types';
 import type { ReviewState } from '../services/srs';
 import { SENTENCE_WRITING_DELAY } from '../constants';
 import { AI_CONTENT_ERROR } from '../services/openai';
-import { composeEpisode, hasStoryWords, storyToday, type Story, type StoryEpisode, type StoryPhase } from '../services/story';
-import { addEpisode, answerGap, chooseStory, countStoryWriting, draftWish, dropWish, finishEpisode, forgetFailure, keepScript, loadStory, mayWriteStory, syncStory, watchStory, wishStory } from '../services/storyStore';
-import { writeScript } from '../services/storyWriter';
+import { composeEpisode, hasStoryWords, nextScript, storyToday, type Story, type StoryEpisode, type StoryPhase } from '../services/story';
+import { addEpisode, addGloss, answerGap, chooseStory, countStoryWriting, draftWish, dropWish, finishEpisode, forgetFailure, keepScript, loadStory, mayWriteStory, prepareStory, readTold, startStory, syncStory, watchStory, wishStory, type StoryRecord, type ToldTitle } from '../services/storyStore';
+import { explainWords, writeScript } from '../services/storyWriter';
 
 /** 今天读的一集之外，再提前备好一集：明天一打开就能接着读，没有网络也行。 */
 const AHEAD = 2;
@@ -22,6 +22,8 @@ const TURN_MS = 30_000;
 const CUT_OFF = '暂时连不上';
 /** 用户的一句话试了这么多次都变不成剧本，就请他换一句。 */
 const MAX_REFUSALS = 2;
+/** 一集的释义试了这么多次都写不成，就不再试：点词时照旧给整句中文。 */
+const MAX_GLOSSING = 2;
 
 interface UseStoryProps {
     userId: string | undefined;
@@ -49,7 +51,8 @@ export interface StoryView {
     wishFailed: boolean;
     /** 输入框里写了一半的，或没写成、不等了的那句。 */
     draft: string;
-    past: { key: string; title: string }[];
+    /** 以前读过的，最近的在前。 */
+    past: ToldTitle[];
     /** 现在为什么不能写新的：没有 Key、离线、存的词太少、今天写的次数到了上限；loading 是还没读完、不知道能不能，unreachable 是读不到云端。null 是可以写。 */
     blocked: 'key' | 'words' | 'offline' | 'limit' | 'loading' | 'unreachable' | null;
     /** 上一次没写成是因为什么，隔一阵会自动再试。null 是没有问题。 */
@@ -58,6 +61,10 @@ export interface StoryView {
     wishFor: (text: string) => void;
     answer: (gap: number, right: boolean) => void;
     finish: () => void;
+    /** 下一个故事不等到明天，现在就开讲。 */
+    startNow: () => void;
+    /** 翻开以前读过的一个故事。 */
+    readTold: (id: string) => Promise<Story>;
     /** 不等自己写的那句了，编好的也不要。 */
     cancelWish: () => void;
     /** 不等读完，马上换成编好的那个。 */
@@ -69,6 +76,9 @@ export interface StoryView {
 }
 
 const NO_ANSWERS: Record<number, boolean> = {};
+const phaseOf = (record: StoryRecord, day: string) => storyToday(record.story, day, record).phase;
+/** 十集都写好了没有。 */
+const complete = (story: Story) => story.episodes.length >= story.script.beats.length;
 
 /** 连载小故事：选了哪个、读到哪里，以及在后台写下一集。没写好时只在「故事」里说一声，别处照常。 */
 export function useStory({ userId, words, states, day, ready, apiKey, isOnline }: UseStoryProps): StoryView {
@@ -85,6 +95,9 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
     /** 上一次和云端对的时候连不上。count 让连着几次失败也各触发一次重试。 */
     const [unreachable, setUnreachable] = useState({ owner: '', count: 0 });
     const [trouble, setTrouble] = useState<string | null>(null);
+    /** 每一集的释义补写过几次。 */
+    const glossed = useRef(new Map<string, number>());
+    const unglossed = (story: Story | null) => story?.episodes.filter(({ number, content }) => !content.gloss && (glossed.current.get(`${story.id}-${number}`) ?? 0) < MAX_GLOSSING) ?? [];
     const pause = useRef({ until: 0, length: PAUSE_MS, key: '' });
     /** 因为连不上云端停着的，到点再试；先对上了就不用等。 */
     const cutOff = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -133,7 +146,7 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
         return () => clearTimeout(timer);
     }, [isOnline, checked, failures, sync]);
 
-    /** 把缺的写出来：先把用户的一句话变成剧本，再写到比今天多备一集为止。 */
+    /** 把缺的写出来：先把用户的一句话变成剧本，再写到比今天多备一集为止。讲完了自己接下一个，下一个的第一集也提前备好。 */
     const work = useCallback(async () => {
         const owner = live.current.userId;
         const wanted = () => mounted.current && live.current.userId === owner && !!live.current.apiKey;
@@ -154,15 +167,16 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
             if (!await sync()) { if (wanted()) unsynced(); return; }
             // 等的时候可能退出了登录或删掉了 Key
             if (!wanted()) return;
-            const { story, wish } = loadStory(owner), key = live.current.apiKey;
+            const record = loadStory(owner), { story, wish } = record, key = live.current.apiKey;
             let message = '';
             if (wish) {
                 // 写了这句以后，别的设备上换了故事：不能过几天又拿它把那边正在读的顶掉
                 if ((story?.id ?? null) !== wish.after) { dropWish(owner, false); continue; }
                 // 编好的等今天这一集读完：在哪台设备上读完都算。刚和云端对过，读完的日期已经记上了
                 if (wish.script) {
-                    if (storyToday(story, live.current.day).phase === 'reading') return;
-                    chooseStory(owner, wish.script); continue;
+                    const phase = phaseOf(record, live.current.day);
+                    if (phase === 'reading') return;
+                    chooseStory(owner, wish.script, { wait: phase === 'next' }); continue;
                 }
                 const waiting = () => wanted() && loadStory(owner).wish?.text === wish.text;
                 countStoryWriting(owner);
@@ -178,18 +192,45 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
                 setTrouble(null);
                 // 写的这一两分钟里别的设备可能换了故事，先看一眼。这时连不上也不丢掉写好的：传的时候云端还会再核对
                 if (script) await sync();
-                if (!waiting() || (loadStory(owner).story?.id ?? null) !== wish.after) continue;
-                if (script) (storyToday(loadStory(owner).story, live.current.day).phase === 'reading' ? keepScript : chooseStory)(owner, script);
-                else if (++refusals >= MAX_REFUSALS) { dropWish(owner, true); return; }
+                const now = loadStory(owner);
+                if (!waiting() || (now.story?.id ?? null) !== now.wish?.after) continue;
+                if (script) {
+                    const phase = phaseOf(loadStory(owner), live.current.day);
+                    if (phase === 'reading') keepScript(owner, script); else chooseStory(owner, script, { wait: phase === 'next' });
+                } else if (++refusals >= MAX_REFUSALS) { dropWish(owner, true); return; }
                 continue;
             }
-            const unread = story?.episodes.filter(({ readOn }) => !readOn) ?? [];
-            if (!story || unread.length >= AHEAD || story.episodes.length >= story.script.beats.length) return;
-            const current = () => { const now = loadStory(owner); return wanted() && !now.wish && now.story?.id === story.id && now.story.episodes.length === story.episodes.length; };
+            if (!story) return;
+            const unread = story.episodes.filter(({ readOn }) => !readOn), done = complete(story);
+            /** 换了故事、写了一句想看的，或正备着下一个时手上这个读完了：不用再写手上这份。 */
+            const current = () => { const now = loadStory(owner); return wanted() && !now.wish && now.story?.id === story.id && now.story.episodes.length === story.episodes.length && (!unread.length || phaseOf(now, live.current.day) !== 'ended'); };
+            /** 接着讲哪个：备好了的，或按次序的下一个。 */
+            const following = async () => record.prepared?.after === story.id ? record.prepared.script : nextScript((await import('../services/storyScripts')).STORY_SCRIPTS, story.script.key, record.past);
+            // 都读完了，读完的日期也已经记到云端：接下一个。对的时候才读完的，再对一次
+            if (done && !unread.length) { const script = await following(); if (current() && !loadStory(owner).unsent.read.length) chooseStory(owner, script, { wait: true }); continue; }
+            const full = unread.length >= AHEAD || (done && record.prepared?.after === story.id);
+            // 先补要读的几集的释义，再写新的；读过的最后补，近的在前
+            const lacking = unglossed(story), bare = lacking.find(({ readOn }) => !readOn) ?? (full ? lacking.at(-1) : undefined);
+            if (bare) {
+                const id = `${story.id}-${bare.number}`;
+                glossed.current.set(id, (glossed.current.get(id) ?? 0) + 1);
+                const gloss = await explainWords(bare.content.sentences, bare.language, key, (reason) => { message = reason; });
+                if (!wanted()) return;
+                if (gloss) { setTrouble(null); pause.current.length = PAUSE_MS; addGloss(owner, story.id, bare.number, gloss); }
+                else if (message !== AI_CONTENT_ERROR) {
+                    // 服务的问题不算这一集试过
+                    glossed.current.set(id, (glossed.current.get(id) ?? 1) - 1);
+                    if (key === live.current.apiKey) { failed(message); return; }
+                }
+                continue;
+            }
+            if (full) return;
             const { words: library, states: schedule, day: today } = live.current;
             if (!hasStoryWords(library, schedule)) return;
+            const script = done ? await following() : story.script;
+            if (!current()) continue;
             countStoryWriting(owner);
-            const written = await composeEpisode(story, { words: library, states: schedule, today, exclude: new Set(unread.flatMap(({ content }) => content.gaps.map(({ wordId }) => wordId))) }, key, current, (reason) => { message = reason; });
+            const written = await composeEpisode(done ? { script, episodes: [] } : story, { words: library, states: schedule, today, exclude: new Set(unread.flatMap(({ content }) => content.gaps.map(({ wordId }) => wordId))) }, key, current, (reason) => { message = reason; });
             if (written === 'stopped' || !current()) continue;
             if (written === 'unavailable') {
                 countStoryWriting(owner, -1);
@@ -198,18 +239,19 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
             }
             setTrouble(null);
             pause.current.length = PAUSE_MS;
-            if (written !== 'unfit') { addEpisode(owner, story.id, written); void sync(); }
+            if (written === 'unfit') continue;
+            if (done) prepareStory(owner, story.id, script, written); else { addEpisode(owner, story.id, written); void sync(); }
         }
     }, [sync]);
 
     const enough = useMemo(() => hasStoryWords(words, states), [words, states]);
     // 选了故事、读完一集、换了 Key 或恢复网络时，看看要不要接着写
-    const { story = null, wish = null } = record ?? {};
+    const { story = null, wish = null, prepared = null, lastRead = null, eager = null } = record ?? {};
     const unread = story?.episodes.filter(({ readOn }) => !readOn).length ?? 0;
-    const { phase, episode } = useMemo(() => storyToday(story, day), [story, day]);
+    const { phase, episode } = useMemo(() => storyToday(story, day, { lastRead, eager }), [story, day, lastRead, eager]);
     // 编好的那个只等今天这一集读完；这期间别的设备换了故事，就还要去作废它
     const waitingScript = wish?.script && wish.after === (story?.id ?? null) ? wish.script : null;
-    const missing = wish ? !waitingScript || phase !== 'reading' : (!!story && unread < AHEAD && story.episodes.length < story.script.beats.length);
+    const missing = wish ? !waitingScript || phase !== 'reading' : !!story && (phase === 'ended' || (unread < AHEAD && !(complete(story) && prepared?.after === story.id)) || unglossed(story).length > 0);
     useEffect(() => {
         if (!userId || !apiKey || !isOnline || !ready || !enough || !missing) return;
         if (pause.current.key !== apiKey) { pause.current = { until: 0, length: PAUSE_MS, key: apiKey }; setTrouble(null); }
@@ -234,7 +276,9 @@ export function useStory({ userId, words, states, day, ready, apiKey, isOnline }
     const actions = useMemo(() => {
         const act = (change: (owner: string) => void) => { const owner = live.current.userId; if (owner) { change(owner); void sync(); } };
         return {
-            choose: (script: StoryScript) => act((owner) => chooseStory(owner, script)),
+            choose: (script: StoryScript) => act((owner) => chooseStory(owner, script, { wait: phaseOf(loadStory(owner), live.current.day) === 'next' })),
+            startNow: () => act(startStory),
+            readTold: (id: string) => { const owner = live.current.userId; return owner ? readTold(owner, id) : Promise.reject(new Error('signed out')); },
             wishFor: (text: string) => act((owner) => wishStory(owner, text)),
             keepDraft: (text: string) => { if (userId) draftWish(userId, text); },
             startWish: () => act((owner) => { const script = loadStory(owner).wish?.script; if (script) chooseStory(owner, script); }),
