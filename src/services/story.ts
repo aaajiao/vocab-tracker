@@ -188,7 +188,8 @@ const SMOOTH = 0.9;
 const ROUGH = 0.5;
 /**
  * 下一集写得难一点还是容易一点。由代码数，不让模型自己定：试过，读者一直全对它也没有加难。
- * 每个空当天答得怎样从排期里看，在哪台设备上读的都算：答错的一定会记下，那天之后没有记录就是答对了；后来又复习过的，连着对两次以上才算那天也对。
+ * 每个空当天答得怎样从排期里看，在哪台设备上读的都算：答错的一定会记下，连着对的次数回到 0；后来又复习过的，连着对两次以上才算那天也对。
+ * 填完隔了午夜才点「读完了」的，答错记在前一天，也一样看得出来：答错的第二天就到期，之后答对过就不会还是 0。
  * readOn 是学习时区里的日期，排期里的时刻也要按学习时区算成哪一天。
  */
 export function levelOf(episodes: StoryEpisode[], states: ReviewState[], timezone?: string): EpisodeLevel {
@@ -199,7 +200,7 @@ export function levelOf(episodes: StoryEpisode[], states: ReviewState[], timezon
         const asked = content.gaps.flatMap(({ wordId }) => stateById.get(wordId) ?? []);
         const right = asked.filter(({ reps, lastReviewedAt }) => {
             const day = lastReviewedAt && dayOf(lastReviewedAt);
-            return !day || day < readOn! || reps > (day > readOn! ? 1 : 0);
+            return !day || reps > (day > readOn! ? 1 : 0);
         });
         return { asked: asked.length, right: right.length };
     });
@@ -290,7 +291,7 @@ export function nextScript(scripts: readonly StoryScript[], current: string, pas
 /** 在今天这一集里点开看了意思，就算没想起来、要早点再考的词：今天以前存的，今天还没答过。 */
 export function forgettable(words: Word[], states: ReviewState[], day: string, timezone?: string): Set<string> {
     const dayOf = dayFormatter(timezone), asked = new Map(states.map(({ wordId, lastReviewedAt }) => [wordId, lastReviewedAt]));
-    return new Set(words.flatMap(({ id, date }) => { const last = asked.get(id); return date < day && last !== undefined && (!last || dayOf(last) < day) ? [id] : []; }));
+    return new Set(words.flatMap(({ id, timestamp }) => { const last = asked.get(id); return dayOf(timestamp) < day && last !== undefined && (!last || dayOf(last) < day) ? [id] : []; }));
 }
 
 /** 快讲完时给几句话挑。 */

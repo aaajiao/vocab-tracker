@@ -216,7 +216,7 @@ describe('useStory', () => {
     it('还剩三集起问一声接着想看哪个；点过的留着，都读完了就不再问', async () => {
         await nearlyDone(4); await show(); expect(current.next).toBeNull(); await act(async () => current.finish()); expect(current.next).toEqual({ picked: null });
         await act(async () => current.pick(STORY_SCRIPTS[4].key)); expect(current.next).toEqual({ picked: STORY_SCRIPTS[4].key }); await until(() => request.mock.calls.some(([path]) => path.endsWith('/next')));
-        expect(request.mock.calls.filter(([path]) => path.endsWith('/next')).map(([, { body }]) => body)).toEqual([{ pick: STORY_SCRIPTS[4].key, at: expect.any(String) }]);
+        expect(request.mock.calls.filter(([path]) => path.endsWith('/next')).map(([, { body }]) => body)).toEqual([{ pick: STORY_SCRIPTS[4].key, ago: expect.any(Number) }]);
         for (const day of ['11', '12']) { await show({ day: `2027-03-${day}` }); await act(async () => current.finish()); }
         await until(() => loadStory('user-a').prepared?.script.key === STORY_SCRIPTS[4].key); await show({ day: '2027-03-13' }); await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current).toMatchObject({ next: null, story: { script: { key: STORY_SCRIPTS[4].key } } });
     });
@@ -238,6 +238,11 @@ describe('useStory', () => {
         await nearlyDone(1); await act(async () => updateStory('user-a', (record) => ({ ...record, next: { after: record.story!.id, picked: 'later' } }))); request.mockClear();
         await show(); await until(() => loadStory('user-a').prepared !== null); await rest(); expect(compose).toHaveBeenCalledOnce(); expect(request.mock.calls.length).toBeLessThan(8);
         await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current.story!.script.key).toBe(colleague.key);
+    });
+    it('当时找不到点的那句、备了别的，更新以后找得到了：讲点的那句', async () => {
+        await nearlyDone(1); await show(); await until(() => loadStory('user-a').prepared !== null); expect(loadStory('user-a').prepared!.script.key).toBe(colleague.key);
+        const { key } = STORY_SCRIPTS[7]; await act(async () => updateStory('user-a', (record) => ({ ...record, next: { after: record.story!.id, picked: key }, unsent: { ...record.unsent, pick: new Date().toISOString() }, prepared: { ...record.prepared!, pick: key } })));
+        await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current.story!.script.key).toBe(key);
     });
     it('今天写到上限以后讲完，照样接下一个', async () => {
         await nearlyDone(1); await act(async () => updateStory('user-a', (record) => ({ ...record, writing: { day: new Date().toDateString(), count: 10 } }))); await show(); await rest(); await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current.blocked).toBe('limit'); expect(compose).not.toHaveBeenCalled();

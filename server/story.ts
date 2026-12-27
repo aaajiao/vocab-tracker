@@ -25,12 +25,10 @@ export function validateStory(body: Record<string, unknown>): { story: StoryRow;
     } };
 }
 
-/** 讲完以后接着讲哪个：用户点的那一句（剧本的 key）。at 是点的那一刻，离线时点的过后才传上来；不给就算现在点的。 */
+/** 讲完以后接着讲哪个：用户点的那一句（剧本的 key）。ago 是多少毫秒以前点的，离线时点的过后才传上来；不传时刻，设备的钟不准也排得对先后。 */
 export function validateNext(body: Record<string, unknown>, now = Date.now()): { pick: string; at: number } {
-    keys(body, ['pick', 'at']);
-    const at = body.at === undefined ? now : Date.parse(str(body.at, 'at', 40));
-    if (!(at > 0)) invalid('at 不是有效的时间');
-    return { pick: str(body.pick, 'pick', 40), at: Math.min(at, now) };
+    keys(body, ['pick', 'ago']);
+    return { pick: str(body.pick, 'pick', 40), at: now - integer(body.ago, 'ago', 0, now, 0) };
 }
 
 export interface EpisodeRow { number: number; language: 'en' | 'de'; content: Record<string, unknown> }
@@ -70,7 +68,7 @@ async function recentStories(db: SupabaseClient, userId: string, count: number):
     return data || [];
 }
 
-// 点了哪一句也存在 stories 里。这张表只能添加、不能改，所以每改一次添一行，后点的那一句算数。
+// 点了哪一句也存在 stories 里。这张表只能添加、不能改，所以每点一次添一行，后点的那一句算数。
 // 日期记成 1970 年：排在所有故事的后面，旧版本的服务端也不会把它们当成正在读的那个。一毫秒记成一微秒，先后次序还在。
 const nextKey = (storyId: string) => `next:${storyId}`;
 const longAgo = (time: number) => `${new Date(Math.floor(time / 1000)).toISOString().slice(0, -1)}${String(Math.floor(time) % 1000).padStart(3, '0')}Z`;
@@ -81,11 +79,9 @@ async function nextStory(db: SupabaseClient, userId: string, storyId: string): P
 }
 export async function saveNext(db: SupabaseClient, userId: string, storyId: string, { pick, at }: { pick: string; at: number }) {
     await ownStory(db, userId, storyId);
-    // 回应丢了再发一次的不用再记
-    if ((await nextStory(db, userId, storyId))?.picked !== pick) {
-        const { error } = await db.from('stories').upsert({ id: crypto.randomUUID(), user_id: userId, key: nextKey(storyId), title: 'next', script: { pick }, created_at: longAgo(at) }, { onConflict: 'id', ignoreDuplicates: true });
-        dbError(error);
-    }
+    // 点的还是同一句也要记：别的设备上更早点的那句可能过后才传上来
+    const { error } = await db.from('stories').upsert({ id: crypto.randomUUID(), user_id: userId, key: nextKey(storyId), title: 'next', script: { pick }, created_at: longAgo(at) }, { onConflict: 'id', ignoreDuplicates: true });
+    dbError(error);
     return nextStory(db, userId, storyId);
 }
 

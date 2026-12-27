@@ -194,22 +194,28 @@ describe('难一点还是容易一点', () => {
     it('还没读到三集、词都删掉了时不变', () => { expect(level([0, 0, 0], {}, read.slice(1))).toBe('same'); expect(levelOf(read, [])).toBe('same'); });
     it('后来又复习过的，只对了一次说明那天没想起来，连着对的算那天也对', () => {
         expect(level([3, 3, 3], { reps: 1, lastReviewedAt: '2027-03-09T12:00:00' })).toBe('easier'); expect(level([3, 3, 3], { reps: 2, lastReviewedAt: '2027-03-09T12:00:00' })).toBe('harder');
-        // 那天以前的记录：那天答对了没有再记
-        expect(level([3, 3, 3], { reps: 0, lastReviewedAt: '2027-03-01T12:00:00' })).toBe('harder');
+        // 那天以前的记录：还没到期，那天答对了没有再记
+        expect(level([3, 3, 3], { reps: 1, lastReviewedAt: '2027-03-01T12:00:00' })).toBe('harder');
+    });
+    it('前一天晚上填的空，过了午夜才点读完：没想起来的照样算', () => {
+        const nightBefore = (missed: number) => [1, 2, 3].flatMap((number) => ids.map((id, index) => state(`${id}${number}`, number === 3 && index < missed ? { reps: 0, lapses: 1, lastReviewedAt: '2027-03-06T23:50:00' } : {})));
+        expect(levelOf(read, nightBefore(5))).toBe('same'); expect(levelOf(read, nightBefore(0))).toBe('harder');
     });
     it('哪天答的按学习时区算，不看这台设备在哪', () => {
-        // 柏林第二天凌晨读的，纽约还是前一天
-        const late = [1, 2, 3].map((number) => asked(number, `2027-03-0${number + 1}`)), missed = late.flatMap(({ content, readOn }) => content.gaps.map(({ wordId }) => state(wordId, { reps: 0, lapses: 1, lastReviewedAt: `${readOn!.slice(0, 9)}${Number(readOn!.at(-1)) - 1}T23:30:00Z` })));
-        expect(levelOf(late, missed, 'Europe/Berlin')).toBe('easier'); expect(levelOf(late, missed, 'America/New_York')).toBe('harder');
+        // 读完的第二天凌晨（柏林）又答对一次：那天多半没想起来。在纽约还是读的那天，算那天答对了
+        const again = read.slice(0, 3).flatMap(({ content, readOn }) => content.gaps.map(({ wordId }) => state(wordId, { reps: 1, lapses: 1, lastReviewedAt: `${readOn}T23:30:00Z` })));
+        expect(levelOf(read, again, 'Europe/Berlin')).toBe('easier'); expect(levelOf(read, again, 'America/New_York')).toBe('harder');
     });
 });
 
 describe('点开就算没想起来的词', () => {
     it('今天以前存的、今天还没答过的才算', () => {
-        const words = [make('old', 'a'), make('done', 'b'), { ...make('new', 'c'), date: today }, make('untracked', 'd'), make('before', 'e')];
+        const words = [make('old', 'a'), make('done', 'b'), { ...make('new', 'c'), timestamp: Date.parse(`${today}T08:00:00`) }, make('untracked', 'd'), make('before', 'e')];
         const states = [state('old'), state('done', { lastReviewedAt: `${today}T08:00:00` }), state('new'), state('before', { lastReviewedAt: '2027-03-09T08:00:00' })];
         expect([...forgettable(words, states, today)]).toEqual(['old', 'before']);
         const midnight = [state('old', { lastReviewedAt: `${today}T03:00:00Z` })]; expect(forgettable(words, midnight, today, 'Europe/Berlin').has('old')).toBe(false); expect(forgettable(words, midnight, today, 'America/New_York').has('old')).toBe(true);
+        // 存的那天也按学习时区算：柏林过了午夜，这台设备上还是前一天
+        const late = [{ ...make('late', 'f'), date: '2027-03-09', timestamp: Date.parse('2027-03-09T23:30:00Z') }]; expect(forgettable(late, [state('late')], '2027-03-10', 'Europe/Berlin').size).toBe(0); expect(forgettable(late, [state('late')], '2027-03-10', 'UTC').size).toBe(1);
     });
 });
 

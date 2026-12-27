@@ -220,11 +220,10 @@ export function useStory({ userId, words, states, day, timezone, ready, apiKey, 
             /** 换了故事、写了一句想看的，或正备着下一个时手上这个读完了：不用再写手上这份。 */
             const current = () => { const now = loadStory(owner); return wanted() && !now.wish && now.story?.id === story.id && now.story.episodes.length === story.episodes.length && (!unread.length || phaseOf(now, live.current.day) !== 'ended'); };
             const next = record.next?.after === story.id ? record.next : null;
-            /** 接着讲哪个：备好了的，点的那一句，或三句里的第一句。点的那句这个版本里没有时，也讲第一句。 */
+            /** 接着讲哪个：点的那一句，备好了的，或三句里的第一句。点的那句这个版本里没有时，也讲第一句；更新以后有了，就讲它，备好的那个不要了。 */
             const following = async () => {
-                if (record.prepared?.after === story.id) return record.prepared.script;
-                const { STORY_SCRIPTS } = await import('../services/storyScripts'), lines = nextLines(STORY_SCRIPTS, story.script.key, record.past);
-                return STORY_SCRIPTS.find(({ key }) => key === next?.picked) ?? lines[0];
+                const { STORY_SCRIPTS } = await import('../services/storyScripts');
+                return STORY_SCRIPTS.find(({ key }) => key === next?.picked) ?? (record.prepared?.after === story.id ? record.prepared.script : nextLines(STORY_SCRIPTS, story.script.key, record.past)[0]);
             };
             /** 这期间没有改点别的一句。 */
             const fits = ({ key }: StoryScript) => { const now = loadStory(owner).next; return now?.after !== story.id || now.picked === key || now.picked === next?.picked; };

@@ -20,8 +20,8 @@ export interface StoryRecord {
     next: { after: string; picked: string } | null;
     /** 手上这个（after）快讲完时，先备好下一个的第一集。pick 是备的时候点了哪一句。 */
     prepared: { after: string; script: StoryScript; episode: StoryEpisode; pick?: string | null } | null;
-    /** 自己写的一句话。after 是写的时候手上那个故事；script 是编好的剧本，等今天这一集读完再换过去。 */
-    wish: { text: string; after: string | null; script?: StoryScript } | null;
+    /** 自己写的一句话。after 是写的时候手上那个故事，picked 是那时已经点了接着讲哪一句；script 是编好的剧本，等今天这一集读完再换过去。 */
+    wish: { text: string; after: string | null; picked?: string | null; script?: StoryScript } | null;
     /** 上一句没写成，请用户换一句。 */
     wishFailed: boolean;
     /** 在这台设备上补的释义（云端存下的内容不能改），键是「故事 id-第几集」。故事讲完以后翻回去看还用得上。 */
@@ -100,13 +100,15 @@ const fitting = (record: StoryRecord): StoryRecord => {
     const { next, prepared } = record;
     return prepared && next?.after === prepared.after && next.picked !== prepared.script.key && next.picked !== prepared.pick ? { ...record, prepared: null } : record;
 };
-/** 三句话里点了这一句。讲完之前都能改。 */
+/** 手上这个讲完以后接着讲哪个，点过的那一句。 */
+const pickedOf = ({ story, next }: StoryRecord) => story && next?.after === story.id ? next.picked : null;
+/** 三句话里点了这一句。讲完之前都能改。已经选中的再点一次也记下时间：别的设备上可能刚改点了别的，这边还不知道。 */
 export function pickNext(userId: string, key: string): void {
-    updateStory(userId, (record) => record.story && (record.next?.after !== record.story.id || record.next.picked !== key)
+    updateStory(userId, (record) => record.story
         ? fitting({ ...record, next: { after: record.story.id, picked: key }, unsent: { ...record.unsent, pick: new Date().toISOString() } }) : record);
 }
 export function wishStory(userId: string, text: string): void {
-    updateStory(userId, (record) => ({ ...record, wish: { text, after: record.story?.id ?? null }, draft: text, wishFailed: false }));
+    updateStory(userId, (record) => ({ ...record, wish: { text, after: record.story?.id ?? null, picked: pickedOf(record) }, draft: text, wishFailed: false }));
 }
 /** 剧本编好了，可是今天这一集还摊开着：先留着，不把读到一半的换掉。 */
 export function keepScript(userId: string, script: StoryScript): void {
@@ -141,12 +143,12 @@ export function answerGap(userId: string, number: number, gap: number, right: bo
     });
 }
 const progressOf = ({ story, progress }: StoryRecord, number: number) => progress && progress.storyId === story?.id && progress.number === number ? progress : { storyId: story!.id, number, answers: {} };
-/** 点开了一个早就存过的词。forgot 是 false：用户说其实记得，之后再点开也不算。 */
+/** 点开了一个早就存过的词，记最后一次：隔天接着读同一集、中间又在复习里答过的，再点开还算。forgot 是 false：用户说其实记得，之后再点开也不算。 */
 export function lookUpWord(userId: string, number: number, wordId: string, forgot: boolean): void {
     updateStory(userId, (record) => {
         if (!record.story) return record;
-        const before = progressOf(record, number), known = before.looked?.[wordId];
-        return known === false || (known && forgot) ? record : { ...record, progress: { ...before, looked: { ...before.looked, [wordId]: forgot && new Date().toISOString() } } };
+        const before = progressOf(record, number);
+        return before.looked?.[wordId] === false ? record : { ...record, progress: { ...before, looked: { ...before.looked, [wordId]: forgot && new Date().toISOString() } } };
     });
 }
 export function finishEpisode(userId: string, number: number, day: string): void {
@@ -187,15 +189,16 @@ const refused = (error: unknown) => error instanceof LearningApiError && [400, 4
 
 /**
  * 别的设备上读完了最后一集，自己接了下一个：这边写的那句还等着，跟着换到新的这个后面。返回讲完的那个。
- * 用户在那边自己挑的、自己写的不算，不能拿这句顶掉：只认按次序本来就该接的那一个，还没开始读。
+ * 用户在那边自己挑的、自己写的不算，写了这句以后又点了别的也不算，不能拿这句顶掉：只认本来就该接的那一个（点过的那句，没点就按次序），还没开始读。
  */
-const followed = async ({ story, wish, next }: StoryRecord, now: StoryRow | null, past: ToldTitle[]): Promise<string | null> => {
+const followed = async (record: StoryRecord, now: StoryRow | null, past: ToldTitle[]): Promise<string | null> => {
+    const { story, wish } = record, picked = pickedOf(record);
     if (!story || !now?.key || wish?.after !== story.id || now.id === story.id || now.episodes.some(({ read_on }) => read_on)) return null;
     if (!past.some(({ id, read }) => id === story.id && (read ?? 0) >= story.script.beats.length)) return null;
-    if (next?.after === story.id) return null;
+    if (picked !== (wish.picked ?? null)) return null;
     // 读不到剧本就当不是，那句话还留在输入框里
     const scripts = await import('./storyScripts').then(({ STORY_SCRIPTS }) => STORY_SCRIPTS, () => null);
-    return scripts && nextLines(scripts, story.script.key, past)[0].key === now.key ? story.id : null;
+    return scripts && (scripts.find(({ key }) => key === picked) ?? nextLines(scripts, story.script.key, past)[0]).key === now.key ? story.id : null;
 };
 /** 先把本机的传上去，再取云端的。同一集以云端先存进来的那一份为准；哪天读完的，两边有一边记了就算。 */
 export async function syncStory(userId: string, signal?: AbortSignal): Promise<void> {
@@ -230,10 +233,10 @@ export async function syncStory(userId: string, signal?: AbortSignal): Promise<v
     const { next } = start, at = start.unsent.pick;
     if (story && next?.after === story.id && at) {
         // 404：退回了还不认识这个地址的旧版服务端，留着等它更新。故事若真的没了，下面读回来时会一起清掉
-        const sent = await learningRequest(`/stories/${story.id}/next`, { ...options, method: 'POST', body: { pick: next.picked, at } })
+        const sent = await learningRequest(`/stories/${story.id}/next`, { ...options, method: 'POST', body: { pick: next.picked, ago: Math.max(0, Date.now() - Date.parse(at)) } })
             .then(() => true, (error: unknown) => { if (!refused(error)) throw error; return !(error instanceof LearningApiError && error.status === 404); });
-        // 传的时候又改点了别的一句：留着，下次再传
-        if (sent) updateStory(userId, (record) => record.next?.after === story.id && record.next.picked === next.picked ? { ...record, unsent: { ...record.unsent, pick: undefined } } : record);
+        // 传的时候又点了一次：留着，下次再传
+        if (sent) updateStory(userId, (record) => pickedOf(record) === next.picked && record.unsent.pick === at ? { ...record, unsent: { ...record.unsent, pick: undefined } } : record);
     }
     const { data } = await learningRequest<{ story: StoryRow | null; past: ToldTitle[]; last_read_on: string | null; next?: { picked: string } | null }>('/stories', options);
     const onward = await followed(loadStory(userId), data.story, data.past);
@@ -252,7 +255,7 @@ export async function syncStory(userId: string, signal?: AbortSignal): Promise<v
         // 旧版服务器不带 next；还没传上去的以本机为准
         const known = same && record.next?.after === id ? record.next : null, cloud = data.next;
         const next = cloud === undefined || (same && unsent.pick) ? known : cloud && { after: id, picked: cloud.picked };
-        const merged = fitting({ ...record, wish: wish && onward && onward === wish.after ? { ...wish, after: id } : wish, past: data.past, lastRead: data.last_read_on, story: { id, script: { ...script, key, title }, episodes: episodes.sort(byNumber) }, next,
+        const merged = fitting({ ...record, wish: wish && onward && onward === wish.after ? { ...wish, after: id, picked: null } : wish, past: data.past, lastRead: data.last_read_on, story: { id, script: { ...script, key, title }, episodes: episodes.sort(byNumber) }, next,
             ...(same ? { progress: keptProgress(record, episodes) } : { progress: null, prepared: null, unsent: { story: null, episodes: [], read: [] } }) });
         const shown = ({ story, past, lastRead, next, prepared }: StoryRecord) => JSON.stringify([story, past, lastRead, next, prepared]);
         return shown(merged) === shown(record) ? record : merged;

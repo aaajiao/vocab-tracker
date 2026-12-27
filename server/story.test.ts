@@ -116,16 +116,15 @@ describe('连载小故事接口', () => {
         const next = (body: unknown, id = STORY) => call(`stories/${id}/next`, 'POST', body);
         await call('stories', 'POST', story()); expect((await call('stories')).data.next).toBeNull();
         for (const pick of ['taxi', 'taxi', 'key', 'taxi', 'key']) { vi.advanceTimersByTime(1); expect((await next({ pick })).data).toEqual({ picked: pick }); }
-        // 同一句再点一次不多记一行
-        expect(tables.stories).toHaveLength(5); expect((await call('stories')).data).toMatchObject({ story: { id: STORY }, past: [], next: { picked: 'key' } });
-        // 离线时早就点过的，晚传上来也盖不掉后点的；日期走快了的按现在算
-        expect((await next({ pick: 'taxi', at: '2026-01-01T00:00:00Z' })).data.picked).toBe('key'); vi.advanceTimersByTime(1);
-        expect((await next({ pick: 'taxi', at: '2031-01-01T00:00:00Z' })).data.picked).toBe('taxi'); vi.advanceTimersByTime(1); expect((await next({ pick: 'key' })).data.picked).toBe('key');
+        expect(tables.stories).toHaveLength(6); expect((await call('stories')).data).toMatchObject({ story: { id: STORY }, past: [], next: { picked: 'key' } });
+        // 离线时早就点过的，晚传上来也盖不掉后点的；同一句又点了一次，按后一次算
+        vi.advanceTimersByTime(10_000); expect((await next({ pick: 'taxi', ago: 60_000 })).data.picked).toBe('key'); expect((await next({ pick: 'key' })).data.picked).toBe('key');
+        expect((await next({ pick: 'taxi', ago: 5_000 })).data.picked).toBe('key'); vi.advanceTimersByTime(1); expect((await next({ pick: 'taxi', ago: 0 })).data.picked).toBe('taxi'); vi.advanceTimersByTime(1); expect((await next({ pick: 'key' })).data.picked).toBe('key');
         expect(tables.stories.every(({ id, created_at }) => id === STORY || String(created_at).startsWith('1970-01-'))).toBe(true);
         // 换到下一个以后重新来过，以前那几行也不影响
         expect((await call('stories', 'POST', story({ id: uuid(2), key: 'key', after: STORY }))).status).toBe(200);
         expect((await call('stories')).data).toMatchObject({ story: { id: uuid(2) }, past: [], next: null });
-        for (const wrong of [{}, { pick: '' }, { pick: 'x'.repeat(41) }, { pick: 'x', at: '昨天' }, { pick: 'x', at: 5 }, { pick: 'x', extra: 1 }]) expect((await next(wrong)).status).toBe(400);
+        for (const wrong of [{}, { pick: '' }, { pick: 'x'.repeat(41) }, { pick: 'x', ago: '昨天' }, { pick: 'x', ago: -1 }, { pick: 'x', ago: 1e15 }, { pick: 'x', at: '2026-01-01T00:00:00Z' }, { pick: 'x', extra: 1 }]) expect((await next(wrong)).status).toBe(400);
         expect((await next({ pick: 'key' }, uuid(9))).status).toBe(404); expect((await call(`stories/${STORY}/next`, 'POST', { pick: 'key' }, PAT)).status).toBe(403);
         tables.stories.forEach((row) => { row.user_id = OTHER; }); expect((await next({ pick: 'key' })).status).toBe(404);
     });

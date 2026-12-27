@@ -68,7 +68,9 @@ describe('小故事的保存', () => {
     it('点开看过的旧词记在这一集里；说了其实记得，再点开也不算', () => {
         chooseStory(user, cat); addEpisode(user, story().id, episode(1)); answerGap(user, 1, 0, true);
         lookUpWord(user, 1, 'a', true); lookUpWord(user, 1, 'b', true); lookUpWord(user, 1, 'b', false); lookUpWord(user, 1, 'b', true);
-        expect(loadStory(user).progress).toMatchObject({ answers: { 0: true }, looked: { a: expect.stringContaining('T'), b: false } }); const { a } = loadStory(user).progress!.looked!; lookUpWord(user, 1, 'a', true); expect(loadStory(user).progress!.looked!.a).toBe(a); answerGap(user, 1, 1, false); expect(loadStory(user).progress).toMatchObject({ answers: { 0: true, 1: false }, looked: { a } });
+        expect(loadStory(user).progress).toMatchObject({ answers: { 0: true }, looked: { a: expect.stringContaining('T'), b: false } }); updateStory(user, (record) => ({ ...record, progress: { ...record.progress!, looked: { ...record.progress!.looked, a: '2027-03-09T08:00:00.000Z' } } }));
+        // 隔天再点开，按这一次算；说过记得的不再改
+        lookUpWord(user, 1, 'a', true); lookUpWord(user, 1, 'b', true); const { looked } = loadStory(user).progress!; expect(looked!.b).toBe(false); expect(looked!.a).not.toContain('2027-03-09'); answerGap(user, 1, 1, false); expect(loadStory(user).progress).toMatchObject({ answers: { 0: true, 1: false }, looked });
         lookUpWord(user, 2, 'c', true); expect(loadStory(user).progress).toEqual({ storyId: story().id, number: 2, answers: {}, looked: { c: expect.any(String) } });
     });
     it('本机存储写不进去时，这次打开期间照样有效', () => {
@@ -193,11 +195,19 @@ describe('小故事的保存', () => {
                 updateStory(user, (record) => ({ ...record, prepared: { after: story().id, script: STORY_SCRIPTS[4], episode: episode(1) } })); await syncStory(user); expect(loadStory(user).prepared).toBeNull();
                 pickNext(user, 'later'); prepareStory(user, story().id, STORY_SCRIPTS[4], episode(1)); await syncStory(user); expect(loadStory(user)).toMatchObject({ next: { picked: 'later' }, prepared: { script: STORY_SCRIPTS[4] } });
             });
-            it('写了一句又点过别的：别的设备上接的是点的那句，这边写的就作废', async () => {
-                const phone = device(), mac = device();
-                await phone(async () => { chooseStory(user, { ...cat, beats: ['一'] }); addEpisode(user, story().id, episode(1)); pickNext(user, colleague.key); await syncStory(user); wishStory(user, '电梯会说话'); });
-                await mac(async () => { await syncStory(user); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, colleague, { wait: true }); await syncStory(user); });
-                await phone(async () => { await syncStory(user); expect(loadStory(user).wish?.after).not.toBe(story().id); });
+            it('已经选中的再点一次也传上去：别的设备刚改点了别的，还是后点的算数', async () => {
+                chooseStory(user, cat); pickNext(user, colleague.key); await syncStory(user); expect(loadStory(user).unsent.pick).toBeUndefined(); cloud[0].pick = 'taxi';
+                pickNext(user, colleague.key); expect(loadStory(user).unsent.pick).toBeTruthy(); await syncStory(user); expect(cloud[0].pick).toBe(colleague.key); expect(loadStory(user).next!.picked).toBe(colleague.key);
+            });
+            it('点过一句又自己写：别的设备上接了点的那句，写的跟着换过去；写了以后在别处又点了别的，写的作废', async () => {
+                for (const [before, later] of [[colleague.key, null], [STORY_SCRIPTS[7].key, null], [colleague.key, STORY_SCRIPTS[7].key], [null, STORY_SCRIPTS[7].key]]) {
+                    const phone = device(), mac = device(); cloud = [];
+                    await phone(async () => { chooseStory(user, { ...cat, beats: ['一'] }); addEpisode(user, story().id, episode(1)); if (before) pickNext(user, before); await syncStory(user); wishStory(user, '电梯会说话'); });
+                    await mac(async () => { await syncStory(user); if (later) { pickNext(user, later); await syncStory(user); } });
+                    await phone(() => syncStory(user));
+                    await mac(async () => { finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, STORY_SCRIPTS.find(({ key }) => key === (later ?? before))!, { wait: true }); await syncStory(user); });
+                    await phone(async () => { await syncStory(user); expect(loadStory(user).wish?.after === story().id).toBe(!later); });
+                }
             });
         });
         it('云端不收的一集不会卡住后面的', async () => {
