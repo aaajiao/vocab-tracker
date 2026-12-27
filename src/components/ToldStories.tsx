@@ -10,14 +10,14 @@ const BOX = 'rounded-2xl border border-slate-200 dark:border-slate-700 bg-white 
 const SUMMARY = 'px-4 py-3 cursor-pointer text-sm text-slate-600 dark:text-slate-300';
 
 /** 读过的几集，点开再看。 */
-export function EpisodeList({ id, episodes, ...text }: TextProps & { id: string; episodes: StoryEpisode[] }) {
+export function EpisodeList({ id, episodes, preparing, ...text }: TextProps & { id: string; episodes: StoryEpisode[]; preparing?: boolean }) {
     return (
         <ol className="space-y-2">
             {episodes.map(({ number, language, content }) => (
                 <li key={number}>
                     <details className={BOX}>
                         <summary className={SUMMARY}>第 {number} 集：{content.title}</summary>
-                        <div className="px-4 pb-3"><StoryText id={`${id}-${number}-again`} language={language} content={content} count={content.sentences.length} {...text} /></div>
+                        <div className="px-4 pb-3"><StoryText id={`${id}-${number}-again`} language={language} content={content} count={content.sentences.length} preparing={preparing} {...text} /></div>
                     </details>
                 </li>
             ))}
