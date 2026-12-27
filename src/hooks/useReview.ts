@@ -111,6 +111,8 @@ interface UseReviewReturn {
     states: CachedReviewState[];
     /** 学习时区里的今天。 */
     day: string;
+    /** 学习时区。 */
+    timezone: string;
     legacyPendingCount: number;
     failedEventCount: number;
 }
@@ -640,7 +642,7 @@ export function useReview({ userId, words, sentences = NO_SENTENCES, pendingWord
     }, [userId, apiKey, isOnline, loading, wordsLoading, words, sentences, pendingWordIds, states, today, timezone, shelf]);
 
     const currentGroup = useMemo(() => session ? pageOf(session) : [], [session]);
-    return { loading, totalTracked, today: todayView, session, currentQuestion: currentGroup[0] ?? null, currentGroup, startSession, startExtraSession, endSession, gradeQuestion, gradeGroup, gradeWord, states, day: today, home: session ? null : home, holdHome, skipHome, quietHome, rejectSentence: shelf.reject, refreshFromServer,
+    return { loading, totalTracked, today: todayView, session, currentQuestion: currentGroup[0] ?? null, currentGroup, startSession, startExtraSession, endSession, gradeQuestion, gradeGroup, gradeWord, states, day: today, timezone, home: session ? null : home, holdHome, skipHome, quietHome, rejectSentence: shelf.reject, refreshFromServer,
         legacyPendingCount, failedEventCount: failedView.userId === userId ? failedView.count : 0 };
 }
 

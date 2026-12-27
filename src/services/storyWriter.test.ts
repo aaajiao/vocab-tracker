@@ -5,7 +5,7 @@ import { STORY_SCRIPTS } from './storyScripts';
 
 const word = (id: string, name: string, meaning: string): Word => ({ id, word: name, meaning, language: 'de', example: '', exampleCn: '', category: '', date: '2026-01-01', timestamp: 0 });
 const offered = [word('a', 'anklopfen', '敲门'), word('b', 'zuverlässig', '可靠的')];
-const request = { script: STORY_SCRIPTS[0], number: 2, language: 'de' as const, plot: 'Milo knocks at nine sharp.', told: ['Gestern kam Milo zu spät.'], offered, planned: [{ word: offered[0], use: 'Milo at the door' }], met: [word('c', 'Pfütze', 'die Pfütze; 水坑')] };
+const request = { script: STORY_SCRIPTS[0], number: 2, language: 'de' as const, plot: 'Milo knocks at nine sharp.', told: ['Gestern kam Milo zu spät.'], offered, planned: [{ word: offered[0], use: 'Milo at the door' }], met: [word('c', 'Pfütze', 'die Pfütze; 水坑')], level: 'same' as const };
 const draft: EpisodeDraft = { title: '敲门', sentences: [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft leise an.', cn: '他轻轻敲门。' }, { text: 'Milo ist zuverlässig.', cn: '米洛很守时。' }],
     gaps: [{ word: 'anklopfen', sentence: 1, parts: ['klopft', 'an'], cn: '敲门' }, { word: 'zuverlässig', sentence: 2, parts: ['zuverlässig'], cn: '守时' }] };
 const reply = (...answers: unknown[]) => {
@@ -26,13 +26,24 @@ describe('把词织进剧情', () => {
 });
 
 describe('写一集', () => {
+    it('原文只有引语时，去掉译文自己添的「某某说」；原文说了是谁说的就留着', async () => {
+        reply({ title: '沙发', sentences: [{ text: '„Das hatten wir uns versprochen.“', cn: '“我们都答应过，”奥特太太说。' }, { text: '„Und dann?“', cn: '“然后呢？”本问。' }, { text: '„Nein“, sagt Ben.', cn: '“不，”本说。' }, { text: 'Ich nicke.', cn: '我点头，嘴里“嗯，”地说。' }], gaps: [] });
+        expect((await writeEpisode(request, 'sk-test'))?.sentences.map(({ cn }) => cn)).toEqual(['“我们都答应过。”', '“然后呢？”', '“不，”本说。', '我点头，嘴里“嗯，”地说。']);
+    });
     it('读出句子和空，去掉汉字中间多出来的空格；织好的剧情、定下的词、前情和见过的词都在提示词里', async () => {
         const { send, prompt } = reply({ title: '敲门', sentences: [{ text: 'Es ist\nneun.', cn: '九点 了。' }, { text: 'Er klopft an.', cn: '他敲 Milo 的门。' }], gaps: [{ word: 'anklopfen', sentence: 2, text: ['klopft', 'an'], cn: '敲门' }, { word: 'zuverlässig', sentence: '?', text: 'x' }, { word: '', sentence: 1, text: 'neun' }] });
         expect(await writeEpisode(request, 'sk-test')).toEqual({ title: '敲门', sentences: [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft an.', cn: '他敲 Milo 的门。' }], gaps: [{ word: 'anklopfen', sentence: 1, parts: ['klopft', 'an'], cn: '敲门' }] });
         for (const part of ['anklopfen = 敲门 (Milo at the door)', 'Gestern kam Milo zu spät.', 'THIS EPISODE: Milo knocks at nine sharp.', 'Pfütze = die Pfütze; 水坑']) expect(prompt()).toContain(part);
         expect(prompt()).not.toContain(STORY_SCRIPTS[0].beats[1]);
+        expect(prompt()).toContain('together 100 to 140 words'); expect(prompt()).toContain('CEFR A2 to B1');
         // 思考也算在里面，默认的上限有时不够用，整集就白写了
         expect(JSON.parse(String(send.mock.calls[0][1]!.body)).max_completion_tokens).toBe(16_384);
+    });
+    it('最近读得很顺就写长一点、难一点，吃力就短一点、简单一点', async () => {
+        for (const [level, length, everyday, sample] of [['harder', '130 to 165 words', 'CEFR B1)', 'obwohl ich die Antwort schon ahne'], ['same', '100 to 140 words', 'CEFR A2 to B1)', 'Der Kuchen ist immer perfekt.'], ['easier', '70 to 95 words', 'CEFR A2)', 'Der Kuchen ist perfekt.']] as const) {
+            vi.restoreAllMocks(); const { prompt } = reply({ title: 'x', sentences: draft.sentences, gaps: [] });
+            await writeEpisode({ ...request, level }, 'sk-test'); for (const part of [length, everyday, sample]) expect(prompt()).toContain(part);
+        }
     });
     it('有一句读不出来就整集不要，免得空对错句子', async () => {
         reply({ title: '', sentences: [{ text: 'Es ist neun.', cn: '九点了。' }, { text: 'Er klopft an.' }], gaps: [] });
@@ -138,7 +149,7 @@ describe('点词看的释义', () => {
 });
 
 describe('把一句话变成剧本', () => {
-    const { key: _, ...plan } = STORY_SCRIPTS[1];
+    const { key: _, ...plan } = { ...STORY_SCRIPTS[1], cast: ['Britta (布丽塔): the boss', 'Milo (米洛, 猫): a cat'] };
     it('写完再按读者的眼光改一次；改的那次没成时用第一稿', async () => {
         const { send, prompt } = reply(plan, { ...plan, title: '《改好的》' });
         expect(await writeScript('会说话的电梯', 'sk-test')).toEqual({ ...plan, key: '', title: '改好的' });
@@ -157,7 +168,14 @@ describe('把一句话变成剧本', () => {
     it('不足十集的不要；太长的截到云端收得下的长度', async () => {
         const { send } = reply({ ...plan, beats: plan.beats.slice(1) }, { ...plan, beats: plan.beats.slice(1) });
         expect(await writeScript('会说话的电梯', 'sk-test')).toBeNull(); expect(send).toHaveBeenCalledTimes(2);
-        vi.restoreAllMocks(); reply({ ...plan, title: '长'.repeat(200), cast: Array.from({ length: 20 }, () => 'Milo') }, {});
+        vi.restoreAllMocks(); reply({ ...plan, title: '长'.repeat(200), cast: Array.from({ length: 20 }, () => 'Milo (米洛)') }, {});
         const script = await writeScript('会说话的电梯', 'sk-test'); expect(script!.title).toHaveLength(60); expect(script!.cast).toHaveLength(8);
+    });
+    it('有人没给中文名时补上，免得每一集各译各的；补不成就照旧', async () => {
+        const cast = ['Britta (布丽塔): the boss', 'Frau Ott, 70: she says 你好', 'Milo: a cat'];
+        const { prompt } = reply(plan, { ...plan, cast }, { names: ['奥特太太', '米洛'] });
+        expect((await writeScript('会说话的电梯', 'sk-test'))!.cast).toEqual([cast[0], 'Frau Ott (奥特太太), 70: she says 你好', 'Milo (米洛): a cat']);
+        expect(prompt(2)).toContain('1. Frau Ott, 70'); expect(prompt(2)).not.toContain('Britta');
+        for (const names of [['奥特太太'], ['奥特太太', 'Milo'], undefined]) { vi.restoreAllMocks(); reply(plan, { ...plan, cast }, { names }); expect((await writeScript('会说话的电梯', 'sk-test'))!.cast).toEqual(cast); }
     });
 });

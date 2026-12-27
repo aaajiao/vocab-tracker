@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, memo } from 'react';
 import type { ReviewGrade, StoryScript, Word } from '../types';
 import StoryCard from './StoryCard';
+import StoryNext from './StoryNext';
 import StoryPicker from './StoryPicker';
 import ToldStories, { EpisodeList } from './ToldStories';
 import type { SaveWordProps } from './StoryText';
@@ -35,7 +36,7 @@ const NOT_YET: Record<NonNullable<StoryView['blocked']>, string> = {
 
 // 「故事」页：今天这一集、正在写或明天再来、讲完了接下一个，下面是读过的几集和讲过的故事。
 function StorySection({ view, words, gradeWord, ...text }: StorySectionProps) {
-    const { phase, story, episode, answers, wish, wishReady, wishFailed, draft, past, blocked, trouble } = view;
+    const { phase, story, episode, answers, wish, wishReady, wishFailed, draft, next, past, blocked, trouble } = view;
     const [changing, setChanging] = useState<false | 'pick' | 'write'>(false);
     const storyId = story?.id, title = story?.script.title;
     useEffect(() => { setChanging(false); }, [storyId]);
@@ -109,6 +110,7 @@ function StorySection({ view, words, gradeWord, ...text }: StorySectionProps) {
                     key={`${storyId}-${episode.number}`}
                     story={story!} episode={episode} answers={answers} words={words}
                     gradeWord={gradeWord} onAnswer={view.answer} onFinish={() => move(view.finish)} preparing={preparing}
+                    forgettable={view.forgettable} looked={view.looked} onLook={view.look}
                     {...text}
                 />
             </> : phase === 'next' && story ? (
@@ -125,6 +127,8 @@ function StorySection({ view, words, gradeWord, ...text }: StorySectionProps) {
             ) : line && <div role="status" className={LINE}>{line}</div>}
             {wishLine && <div role="status" className={`${LINE} flex-wrap`}>{wishLine}</div>}
             {!picking && <>
+                {story && next && !wish &&
+                    <StoryNext current={{ key: story.script.key, title: story.script.title, left: story.script.beats.length - read.length }} past={past} picked={next.picked} onPick={view.pick} />}
                 {story && phase !== 'next' && <div className="flex items-center min-h-11">
                     {read.length > 0 && <h2 className={HEADING}>{phase === 'ended' ? `再看一遍《${title}》` : '读过的几集'}</h2>}
                     {phase !== 'ended' && !blocked && !wish && <button type="button" className={`${LINK} ml-auto`} onClick={() => move(() => setChanging('pick'))}>换个故事</button>}

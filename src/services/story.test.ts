@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoryGap, StoryWord, Word } from '../types';
 import type { ReviewState } from './srs';
-import { acceptEpisode, composeEpisode, gapOptions, hasStoryWords, nextScript, offerStoryWords, planEpisode, sentencePieces, shortMeaning, storyToday, type Story, type StoryEpisode } from './story';
+import { acceptEpisode, composeEpisode, forgettable, gapOptions, hasStoryWords, levelOf, nextLines, nextScript, offerStoryWords, planEpisode, sentencePieces, shortMeaning, storyToday, type Story, type StoryEpisode } from './story';
 import { STORY_SCRIPTS } from './storyScripts';
 import type { EpisodeDraft } from './storyWriter';
 
@@ -65,6 +65,12 @@ describe('写好的一集能不能用', () => {
         expect(accept({ sentences })).toBeNull();
         sentences[3] = { text: 'Der Schlüssel fehlt.', cn: '钥匙不见了。' };
         expect(accept({ sentences, gaps: [...draft().gaps, { word: 'Schlüssel', sentence: 3, parts: ['Schlüssel'], cn: '' }] })!.gaps[2].cn).toBe('钥匙');
+    });
+    it('存的词够多时要四个空，写得简单一点的那种三个也行', () => {
+        const three = draft({ sentences: draft().sentences.map((entry, at) => at === 3 ? { text: 'Der Schlüssel fehlt.', cn: '钥匙不见了。' } : entry), gaps: [...draft().gaps, { word: 'Schlüssel', sentence: 3, parts: ['Schlüssel'], cn: '钥匙' }] });
+        const words = [knock, quiet, key, ...many(60)];
+        expect([undefined, 'harder' as const, 'easier' as const].map((level) => acceptEpisode(three, words, level)?.gaps.length)).toEqual([undefined, undefined, 3]);
+        expect(acceptEpisode(draft(), words, 'easier')).toBeNull();
     });
     it('变了形也认得出来的、中文里照写外文的空也不要；后面才出现的形式不要紧', () => {
         const mean = make('d', 'klopfen', '敲'), sentences = draft().sentences.slice(), gaps = [draft().gaps[0], { word: 'klopfen', sentence: 1, parts: ['klopft'], cn: '敲' }];
@@ -165,6 +171,51 @@ describe('今天读哪一集', () => {
         expect(after('a')).toBe('b'); expect(after('b', 'a', 'c')).toBe('d'); expect(after('d')).toBe('a'); expect(after('c', 'a')).toBe('d');
         // 自己写的那句不在里面，从头找
         expect(after('', 'a')).toBe('b'); expect(after('a', 'd', 'b', 'c')).toBe('c'); expect(after('a', 'c', 'd', 'b', 'c')).toBe('b');
+    });
+});
+
+describe('下一个故事给哪三句', () => {
+    const scripts = ['a', 'b', 'c', 'd'].map((key) => ({ ...STORY_SCRIPTS[0], key })), lines = (current: string, past: string[]) => nextLines(scripts, current, past.map((key) => ({ key }))).map(({ key }) => key);
+    it('按次序拿没看过的；都看过了，从最久以前看的那个重新来，三句也不重复', () => {
+        expect(lines('a', [])).toEqual(['b', 'c', 'd']); expect(lines('', ['a'])).toEqual(['b', 'c', 'd']); expect(lines('d', ['c', 'b', 'a'])).toEqual(['a', 'b', 'c']);
+        // 第一句就是没点时会接的那个
+        expect(lines('b', ['c'])[0]).toBe(nextScript(scripts, 'b', [{ key: 'c' }]).key);
+    });
+});
+
+describe('难一点还是容易一点', () => {
+    const ids = ['a', 'b', 'c', 'd', 'e'], asked = (number: number, readOn: string | null) => ({ ...episode(number, readOn), content: { ...episode(number).content, gaps: ids.map((id) => ({ wordId: `${id}${number}`, word: id, sentence: 0, parts: [id], cn: id })) } });
+    const read = [asked(1, '2027-03-05'), asked(2, '2027-03-06'), asked(3, '2027-03-07'), asked(4, null)];
+    /** 每一集的五个词里，前几个没想起来。 */
+    const level = (missed: number[], change: Partial<ReviewState> = {}, episodes = read) => levelOf(episodes, [1, 2, 3].flatMap((number) => ids.map((id, index) => state(`${id}${number}`, index < missed[number - 1] ? { reps: 0, lastReviewedAt: `2027-03-0${number + 4}T12:00:00`, ...change } : {}))));
+    it('连着三集都顺就难一点，一半以上没想起来就容易一点，其余不变', () => {
+        expect(level([0, 0, 0])).toBe('harder'); expect(level([1, 0, 0])).toBe('same'); expect(level([3, 2, 2])).toBe('same'); expect(level([3, 3, 3])).toBe('easier');
+    });
+    it('还没读到三集、词都删掉了时不变', () => { expect(level([0, 0, 0], {}, read.slice(1))).toBe('same'); expect(levelOf(read, [])).toBe('same'); });
+    it('后来又复习过的，只对了一次说明那天没想起来，连着对的算那天也对', () => {
+        expect(level([3, 3, 3], { reps: 1, lastReviewedAt: '2027-03-09T12:00:00' })).toBe('easier'); expect(level([3, 3, 3], { reps: 2, lastReviewedAt: '2027-03-09T12:00:00' })).toBe('harder');
+        // 那天以前的记录：还没到期，那天答对了没有再记
+        expect(level([3, 3, 3], { reps: 1, lastReviewedAt: '2027-03-01T12:00:00' })).toBe('harder');
+    });
+    it('前一天晚上填的空，过了午夜才点读完：没想起来的照样算', () => {
+        const nightBefore = (missed: number) => [1, 2, 3].flatMap((number) => ids.map((id, index) => state(`${id}${number}`, number === 3 && index < missed ? { reps: 0, lapses: 1, lastReviewedAt: '2027-03-06T23:50:00' } : {})));
+        expect(levelOf(read, nightBefore(5))).toBe('same'); expect(levelOf(read, nightBefore(0))).toBe('harder');
+    });
+    it('哪天答的按学习时区算，不看这台设备在哪', () => {
+        // 读完的第二天凌晨（柏林）又答对一次：那天多半没想起来。在纽约还是读的那天，算那天答对了
+        const again = read.slice(0, 3).flatMap(({ content, readOn }) => content.gaps.map(({ wordId }) => state(wordId, { reps: 1, lapses: 1, lastReviewedAt: `${readOn}T23:30:00Z` })));
+        expect(levelOf(read, again, 'Europe/Berlin')).toBe('easier'); expect(levelOf(read, again, 'America/New_York')).toBe('harder');
+    });
+});
+
+describe('点开就算没想起来的词', () => {
+    it('今天以前存的、今天还没答过的才算', () => {
+        const words = [make('old', 'a'), make('done', 'b'), { ...make('new', 'c'), timestamp: Date.parse(`${today}T08:00:00`) }, make('untracked', 'd'), make('before', 'e')];
+        const states = [state('old'), state('done', { lastReviewedAt: `${today}T08:00:00` }), state('new'), state('before', { lastReviewedAt: '2027-03-09T08:00:00' })];
+        expect([...forgettable(words, states, today)]).toEqual(['old', 'before']);
+        const midnight = [state('old', { lastReviewedAt: `${today}T03:00:00Z` })]; expect(forgettable(words, midnight, today, 'Europe/Berlin').has('old')).toBe(false); expect(forgettable(words, midnight, today, 'America/New_York').has('old')).toBe(true);
+        // 存的那天也按学习时区算：柏林过了午夜，这台设备上还是前一天
+        const late = [{ ...make('late', 'f'), date: '2027-03-09', timestamp: Date.parse('2027-03-09T23:30:00Z') }]; expect(forgettable(late, [state('late')], '2027-03-10', 'Europe/Berlin').size).toBe(0); expect(forgettable(late, [state('late')], '2027-03-10', 'UTC').size).toBe(1);
     });
 });
 

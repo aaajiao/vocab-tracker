@@ -3,9 +3,10 @@
 import type { EpisodeContent, StoryGap, StoryScript, StoryWord, Word } from '../types';
 import type { ReviewState } from './srs';
 import { addDays } from './srs';
+import { dayFormatter } from './dailyPlan';
 import { CLAUSE_END, findTargets, inLatinText, locateParts, withoutArticle, type Span } from './cloze';
 import { AI_CONTENT_ERROR } from './openai';
-import { checkEpisode, explainWords, findOffered, proofread, stageEpisode, writeEpisode, type EpisodeDraft } from './storyWriter';
+import { checkEpisode, explainWords, findOffered, proofread, stageEpisode, writeEpisode, type EpisodeDraft, type EpisodeLevel } from './storyWriter';
 
 export interface StoryEpisode {
     number: number;
@@ -34,6 +35,8 @@ const SAY_AFTER = 3;
 /** 一集少于这么多个空就重写。存的词还不多时挑不出那么多，放宽些。 */
 const MIN_GAPS = 4;
 const MIN_GAPS_FEW = 2;
+/** 给多半没想起来的人写得短、简单，也就少问一个；照四个卡，短的十回有几回要整集重写。 */
+const MIN_GAPS_EASIER = 3;
 const MAX_CN = 12;
 /** 前几集问过的词拿最近几集的，请模型让其中几个再出现一次。 */
 const MET_EPISODES = 3;
@@ -61,6 +64,8 @@ export interface OfferInput {
     words: Word[];
     states: ReviewState[];
     today: string;
+    /** today 是哪个时区的今天。 */
+    timezone?: string;
     /** 还没读的一集里已经用上的词。 */
     exclude: Set<string>;
     random?: () => number;
@@ -97,7 +102,7 @@ export function planEpisode(number: number, input: OfferInput): { language: 'en'
 }
 
 /** 代码能查的部分：每个空都找得到、答案没有露在别处。空太少或句子不像样时返回 null。 */
-export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered: Word[]): EpisodeContent | null {
+export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered: Word[], level: EpisodeLevel = 'same'): EpisodeContent | null {
     if (sentences.length < 4 || sentences.length > 20 || sentences.some(({ text, cn }) => text.length > 400 || cn.length > 400 || !/\p{Script=Han}/u.test(cn))) return null;
     const accepted: StoryGap[] = [];
     for (const gap of gaps) {
@@ -118,7 +123,7 @@ export function acceptEpisode({ title, sentences, gaps }: EpisodeDraft, offered:
         if ([title, sentence.cn, cn].some((text) => inLatinText(text, withoutArticle(word.word)) || inLatinText(text, longest))) continue;
         accepted.push({ wordId: word.id, word: word.word, sentence: gap.sentence, parts: gap.parts, cn });
     }
-    if (accepted.length < (offered.length < OFFERED / 2 ? MIN_GAPS_FEW : MIN_GAPS)) return null;
+    if (accepted.length < (offered.length < OFFERED / 2 ? MIN_GAPS_FEW : level === 'easier' ? MIN_GAPS_EASIER : MIN_GAPS)) return null;
     return { title: title.slice(0, 40) || '无题', sentences, gaps: accepted.sort((a, b) => a.sentence - b.sentence) };
 }
 /** 可分前缀，长的在前。后面剩下的还得像个动词；碰巧这样开头的几个除外。 */
@@ -176,6 +181,35 @@ export function shortMeaning(word: Pick<Word, 'meaning'>): string {
     return (parts.find((part) => /\p{Script=Han}/u.test(part)) || parts[0] || '').slice(0, 20);
 }
 
+/** 看最近这么多集答得怎样，来定下一集的难易。故事刚开头、还没读到这么多集时不变。 */
+const LEVEL_EPISODES = 3;
+/** 每一集都答对这么多就难一点；三集合起来还不到一半就容易一点。 */
+const SMOOTH = 0.9;
+const ROUGH = 0.5;
+/**
+ * 下一集写得难一点还是容易一点。由代码数，不让模型自己定：试过，读者一直全对它也没有加难。
+ * 每个空当天答得怎样从排期里看，在哪台设备上读的都算：答错的一定会记下，连着对的次数回到 0；后来又复习过的，连着对两次以上才算那天也对。
+ * 填完隔了午夜才点「读完了」的，答错记在前一天，也一样看得出来：答错的第二天就到期，之后答对过就不会还是 0。
+ * readOn 是学习时区里的日期，排期里的时刻也要按学习时区算成哪一天。
+ */
+export function levelOf(episodes: StoryEpisode[], states: ReviewState[], timezone?: string): EpisodeLevel {
+    const recent = episodes.filter(({ readOn }) => readOn).slice(-LEVEL_EPISODES);
+    if (recent.length < LEVEL_EPISODES) return 'same';
+    const stateById = new Map(states.map((state) => [state.wordId, state])), dayOf = dayFormatter(timezone);
+    const shares = recent.map(({ content, readOn }) => {
+        const asked = content.gaps.flatMap(({ wordId }) => stateById.get(wordId) ?? []);
+        const right = asked.filter(({ reps, lastReviewedAt }) => {
+            const day = lastReviewedAt && dayOf(lastReviewedAt);
+            return !day || reps > (day > readOn! ? 1 : 0);
+        });
+        return { asked: asked.length, right: right.length };
+    });
+    if (shares.some(({ asked }) => asked < MIN_GAPS_FEW)) return 'same';
+    if (shares.every(({ asked, right }) => right / asked >= SMOOTH)) return 'harder';
+    const sum = (key: 'asked' | 'right') => shares.reduce((total, share) => total + share[key], 0);
+    return sum('right') / sum('asked') < ROUGH ? 'easier' : 'same';
+}
+
 /** unfit 写得不合格；unavailable 服务或网络有问题，先停下来；stopped 中途不需要了。 */
 export type ComposedEpisode = StoryEpisode | 'unfit' | 'unavailable' | 'stopped';
 /**
@@ -194,7 +228,7 @@ export async function composeEpisode(story: Pick<Story, 'script' | 'episodes'>, 
     let failure: ComposedEpisode = 'unavailable';
     const fail = (message: string) => { failure = message === AI_CONTENT_ERROR ? 'unfit' : 'unavailable'; onError?.(message); };
     const told = story.episodes.map(({ content }) => content.sentences.map(({ text }) => text).join(' '));
-    const base = { script: story.script, number, language, told, offered };
+    const level = levelOf(story.episodes, input.states, input.timezone), base = { script: story.script, number, language, told, offered, level };
     const staged = await stageEpisode(base, first, apiKey, fail);
     if (!wanted()) return 'stopped';
     if (!staged) return failure;
@@ -205,16 +239,16 @@ export async function composeEpisode(story: Pick<Story, 'script' | 'episodes'>, 
     const draft = await writeEpisode(request, apiKey, fail, wanted);
     if (!wanted()) return 'stopped';
     if (!draft) return failure;
-    if (!acceptEpisode(draft, offered)) return 'unfit';
+    if (!acceptEpisode(draft, offered, level)) return 'unfit';
     const checked = await checkEpisode(request, draft, apiKey, fail);
     if (!wanted()) return 'stopped';
     if (!checked) return failure;
-    const accepted = acceptEpisode({ ...draft, ...checked }, offered);
+    const accepted = acceptEpisode({ ...draft, ...checked }, offered, level);
     if (!accepted) return 'unfit';
     const proofed = await proofread(request, accepted, apiKey, fail, wanted);
     if (!wanted()) return 'stopped';
     if (!proofed) return failure;
-    const content = acceptEpisode({ ...accepted, ...proofed }, offered);
+    const content = acceptEpisode({ ...accepted, ...proofed }, offered, level);
     if (!content) return 'unfit';
     // 释义没写成不耽误读，之后再补
     const gloss = await explainWords(content.sentences, language, apiKey);
@@ -252,6 +286,21 @@ export function nextScript(scripts: readonly StoryScript[], current: string, pas
     // 最近的在前，找不到的（-1）是没看过
     const since = ({ key }: StoryScript) => past.findIndex((entry) => entry.key === key);
     return others.find((script) => since(script) < 0) ?? others.reduce((oldest, script) => since(script) > since(oldest) ? script : oldest);
+}
+
+/** 在今天这一集里点开看了意思，就算没想起来、要早点再考的词：今天以前存的，今天还没答过。 */
+export function forgettable(words: Word[], states: ReviewState[], day: string, timezone?: string): Set<string> {
+    const dayOf = dayFormatter(timezone), asked = new Map(states.map(({ wordId, lastReviewedAt }) => [wordId, lastReviewedAt]));
+    return new Set(words.flatMap(({ id, timestamp }) => { const last = asked.get(id); return dayOf(timestamp) < day && last !== undefined && (!last || dayOf(last) < day) ? [id] : []; }));
+}
+
+/** 快讲完时给几句话挑。 */
+const LINES = 3;
+/** 接下来能讲哪几个，按次序拿还没看过的。第一个是没点时会接着讲的。 */
+export function nextLines(scripts: readonly StoryScript[], current: string, past: { key: string }[]): StoryScript[] {
+    const lines: StoryScript[] = [];
+    while (lines.length < LINES) lines.push(nextScript(scripts, current, [...lines, ...past]));
+    return lines;
 }
 
 /** 一句话里的一段。word 是点它看第几个词；blank 是正在问的空（第一处写中文意思，拆开的其余几处是空字符串）；都没有就是普通文字。 */

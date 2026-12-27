@@ -15,6 +15,31 @@ const VOICE = {
     en: 'My neighbour bakes a cake for her husband every Sunday. The cake is always perfect. There is only one problem: her husband does not eat cake. “Then who eats it?” I ask. She looks at me for a long time. Then she hands me a plate.',
 } as const;
 
+export type EpisodeLevel = 'easier' | 'same' | 'harder';
+/**
+ * 难易各给一段样子。只写「短一点、简单一点」时模型不照做：同一段剧情各写六回，长短几乎没差；
+ * 换成样子以后平均 83、107、145 个词，从句 0、0.3、4.7 个。织词那一步不分难易：要它把场景也写短，四回里三回想到字数用完还没答。
+ */
+const LEVELS: Record<EpisodeLevel, { voice: { de: string; en: string }; form: string; everyday: (language: string) => string }> = {
+    easier: {
+        voice: {
+            de: 'Meine Nachbarin backt einen Kuchen. Sie backt ihn für ihren Mann. Der Kuchen ist perfekt. Aber ihr Mann isst keinen Kuchen. „Wer isst ihn dann?“, frage ich. Sie sieht mich lange an. Dann gibt sie mir einen Teller.',
+            en: 'My neighbour bakes a cake. She bakes it for her husband. The cake is perfect. But her husband does not eat cake. “Then who eats it?” I ask. She looks at me for a long time. Then she gives me a plate.',
+        },
+        form: 'This reader found the last episodes too hard. Write like the sample: short main clauses of 4 to 8 words, no subordinate and no relative clauses. 9 to 11 sentences, together 70 to 95 words. Tell only what the last line needs and leave the rest of the plot out.',
+        everyday: (language) => `the simplest everyday ${language} (CEFR A2)`,
+    },
+    same: { voice: VOICE, form: '10 to 13 sentences, together 100 to 140 words. One thought per sentence, most of them under 13 words.', everyday: (language) => `everyday ${language} (CEFR A2 to B1)` },
+    harder: {
+        voice: {
+            de: 'Seit ich hier wohne, backt meine Nachbarin jeden Sonntag einen Kuchen für ihren Mann, und jedes Mal ist er perfekt. Das einzige Problem ist, dass ihr Mann keinen Kuchen isst. „Und wer isst ihn dann?“, frage ich, obwohl ich die Antwort schon ahne. Sie sieht mich lange an, bevor sie mir einen Teller gibt.',
+            en: 'Ever since I moved in, my neighbour has baked a cake for her husband every Sunday, and every time it is perfect. The only problem is that her husband does not eat cake. “Then who eats it?” I ask, although I can already guess. She looks at me for a long time before she hands me a plate.',
+        },
+        form: 'This reader found the last episodes too easy. Write like the sample: longer, connected sentences, about half of them with a subordinate or relative clause. 11 to 14 sentences, together 130 to 165 words.',
+        everyday: (language) => `everyday ${language} (CEFR B1), with two or three less common but useful words`,
+    },
+};
+
 export interface EpisodeRequest {
     script: StoryScript;
     /** 第几集，从 1 开始。 */
@@ -29,6 +54,8 @@ export interface EpisodeRequest {
     planned: { word: Word; use: string }[];
     /** 前几集问过的词。再出现一次就记得更牢，不拿来问。 */
     met: Word[];
+    /** 难一点还是容易一点。 */
+    level: EpisodeLevel;
 }
 /** 模型写的一集，还没核对过填空的位置。 */
 export interface EpisodeDraft { title: string; sentences: StorySentence[]; gaps: Omit<StoryGap, 'wordId'>[] }
@@ -48,10 +75,15 @@ export const findOffered = (name: string, offered: Word[]): Word | undefined => 
 const PLACEHOLDER = /[[\]{}<>【】［］]|_{2,}/;
 /** 一问一答写成一句时中间会换行。 */
 const oneLine = (value: unknown) => text(value).replace(/\s*\n\s*/g, ' ');
+/** 整句是一段引语，外面没有「他说」。 */
+const onlyQuoted = (sentence: string) => /^(„[^„“]+“|“[^“”]+”)$/.test(sentence);
+/** 原文只有引语时，译文偶尔自己添上「，”奥特太太说。」，一连几句都是。去掉，和原文一样。 */
+const SAYS = /^(“[^“”]+?)([，？！。…]?)”[^“”，。？！]{1,8}(?:说|问|回答)[。：]?$/u;
+const untagged = (_: string, said: string, end: string) => `${said}${!end || end === '，' ? '。' : end}”`;
 const readSentence = (item: Record<string, unknown>): StorySentence | null => {
     // 汉字中间偶尔多出一个空格
     const sentence = oneLine(item.text), cn = oneLine(item.cn).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '');
-    return sentence && cn && !PLACEHOLDER.test(sentence + cn) ? { text: sentence, cn } : null;
+    return sentence && cn && !PLACEHOLDER.test(sentence + cn) ? { text: sentence, cn: onlyQuoted(sentence) ? cn.replace(SAYS, untagged) : cn } : null;
 };
 const readGap = (item: Record<string, unknown>): EpisodeDraft['gaps'][number] | null => {
     const word = text(item.word), sentence = Number(item.sentence) - 1;
@@ -64,7 +96,7 @@ const readGap = (item: Record<string, unknown>): EpisodeDraft['gaps'][number] | 
  * 只让模型多用几个词时，多出来的几句是为了用词硬凑的；词先成了剧情里的东西，一集放六七个也读得顺。核对和校对去掉勉强的，平均剩五个。
  * 盲比过放七八个的：剩六个，但硬塞的词多一倍，还出了用错的词。
  */
-export function stageEpisode({ script, number, language, told, offered }: Omit<EpisodeRequest, 'plot' | 'planned' | 'met'>, first: Word[], apiKey: string, onError?: (message: string) => void): Promise<Pick<EpisodeRequest, 'plot' | 'planned'> | null> {
+export function stageEpisode({ script, number, language, told, offered }: Omit<EpisodeRequest, 'plot' | 'planned' | 'met' | 'level'>, first: Word[], apiKey: string, onError?: (message: string) => void): Promise<Pick<EpisodeRequest, 'plot' | 'planned'> | null> {
     const total = script.beats.length, later = script.beats.slice(number);
     return callOpenAI<Pick<EpisodeRequest, 'plot' | 'planned'>>([{ role: 'system', content: 'You are an experienced author of short, funny serial fiction who writes for language learners. Always respond with valid JSON only.' }, { role: 'user', content: `A serial story in ${total} one-minute episodes.
 Narrator: ${script.narrator}
@@ -88,7 +120,7 @@ JSON: {"scene":"","words":[{"word":"","use":"what it names in this scene"}]}` }]
 }
 
 /** 正文由更强的模型写：盲读八个故事，它写的平均 7.9 分，默认的 6.8 分，要改的错也少一半，一集多花不到一美分。连不上时退回默认的。 */
-export async function writeEpisode({ script, number, language, plot, told, offered, planned, met }: EpisodeRequest, apiKey: string, onError?: (message: string) => void, wanted: () => boolean = () => true): Promise<EpisodeDraft | null> {
+export async function writeEpisode({ script, number, language, plot, told, offered, planned, met, level }: EpisodeRequest, apiKey: string, onError?: (message: string) => void, wanted: () => boolean = () => true): Promise<EpisodeDraft | null> {
     const langName = getLanguageName(language), total = script.beats.length;
     const ask = (model?: string) => callOpenAI<EpisodeDraft>([{ role: 'system', content: WRITER }, { role: 'user', content: `Write episode ${number} of ${total} of the serial "${script.title}" in ${langName}. The reader learns ${langName} and fills in some of their saved words while reading.
 
@@ -103,12 +135,12 @@ ${planned.length ? `Saved words planned for this episode:\n${planned.map(({ word
 ${met.length ? `\nWords the reader met in earlier episodes: ${listed(met)}\n` : ''}
 How to write:
 - Tell exactly this plot, in this order, and end on its last point. Lines given in quotes are the jokes: keep them, almost word for word, but as a native ${langName} speaker would say them. No new mysteries or people. You may show more of the scene than the plot says: what somebody holds, does with the hands, how they look or speak, what stands around, a short exchange. Every such detail must be something one would really see there, and it must make the scene clearer or funnier. Whoever or whatever appears for the first time is introduced in passing; never write as if the reader already knew them.
-- Voice: a friend tells you something odd that happened, dry and deadpan, never explaining the joke. Like this: ${VOICE[language]}
-- 10 to 13 sentences, together 100 to 140 words. Present tense; what happened before the story in the past tense. One thought per sentence, most of them under 13 words, and vary their openings.
+- Voice: a friend tells you something odd that happened, dry and deadpan, never explaining the joke. Like this: ${LEVELS[level].voice[language]}
+- ${LEVELS[level].form} Present tense; what happened before the story in the past tense. Vary the openings of the sentences.
 - ${number > 1 ? 'Pick the thread up in the first sentence. Do not introduce the place, the people or the situation again.' : 'The first two sentences say who is speaking and where, in passing. Take from the setting and the narrator only what this plot needs, do not list it.'}
 - Work 6 or 7 of the saved words in, each exactly once, in the meaning given and in its usual construction, each in a different sentence, none in the first one. Prefer nouns and verbs. Adverbs, particles and set phrases (such as eigentlich, immerhin, ausgerechnet, offensichtlich, vermutlich, auf jeden Fall, so far) are what most often goes wrong: at most one of that kind, and only in a kind of sentence where it can stand. Test each word: would a native author who has never seen this list write exactly this word here, with this verb, this preposition, this object? If another word comes to mind first, leave the saved word out. A sentence that is only there to house a word goes: smells, silence, light, noise, keys, drawers or the narrator's embarrassment or surprise are not filler. 5 words that fit are better than 7 that do not.
 ${met.length ? '- One to three of the words from earlier episodes may come up again, in any form, where this scene has a place for them anyway, in a new situation; never repeat an object, a gesture or a sentence of an earlier episode for their sake. They are not gaps.\n' : ''}- Every he, she, it, this and "the ..." refers to somebody or something that this episode has already named in ${langName}, not only in the Chinese.
-- Everything else is everyday ${langName} (CEFR A2 to B1).
+- Everything else is ${LEVELS[level].everyday(langName)}.
 - Flawless grammar: gender, case, endings, verb position, tense, prepositions, punctuation${language === 'de' ? '; „…“ for quotes, Schein (not Note) for a banknote' : '; “…” for quotes'}. A quotation stays within one entry, even if it has several sentences.
 - cn: 每句对应的中文，像中文小说一样自然，不增不减。要填的词在译文里要看得出它本来的意思，不能为了通顺换成别的意思。
 - gaps: the saved words you used: "word" copied from the list without its meaning, "sentence" the number of the sentence (from 1), "text" the word as it stands in the sentence, copied exactly, without article or infinitive "to" (a separable verb or a phrase may be split: list every part in order), "cn" its dictionary meaning that fits here, in 1 to 6 Chinese characters; never a meaning the word does not have.
@@ -282,6 +314,23 @@ const readScript = (data: Record<string, unknown>): StoryScript | null => {
     return script.title && script.narrator && script.setting && script.truth && script.beats.length === EPISODES ? script : null;
 };
 
+/** 每个人的中文名先定好：没定时每一集各译各的，同一个人会换三个名字。模型五次里有一次漏掉，补不上就照旧。 */
+async function nameCast(script: StoryScript, apiKey: string): Promise<StoryScript> {
+    const missing = script.cast.filter((entry) => !/\p{Script=Han}/u.test(entry.split(':')[0]));
+    if (!missing.length) return script;
+    const names = await callOpenAI<string[]>([{ role: 'system', content: EDITOR }, { role: 'user', content: `People in a story that is set here: ${script.setting}
+${missing.map((entry, index) => `${index + 1}. ${entry}`).join('\n')}
+
+Give each the Chinese name a translator would use: 人名按通行的音译，两三个字最好；称呼一起译（Frau Ott 是 奥特太太）；动物也要有名字。
+
+JSON: {"names":["one for each, in the same order"]}` }], apiKey, 'low', (data) => {
+        const found = (Array.isArray(data.names) ? data.names : []).map(text);
+        return found.length === missing.length && found.every((name) => /^[\p{Script=Han}·]{1,12}$/u.test(name)) ? found : null;
+    });
+    if (!names) return script;
+    return { ...script, cast: script.cast.map((entry) => { const at = missing.indexOf(entry); return at < 0 ? entry : entry.replace(/^[^:,(]*/, (name) => `${name.trim()} (${names[at]})`).slice(0, 500); }) };
+}
+
 /**
  * 把用户的一句话变成十集的剧本：先写，再请求一次按读者的眼光改。改的那次没成时用第一稿。wanted 在两次请求之间再问一遍。
  * 用更强的模型：十天的好坏都在这一步。盲读时同一个点子由它编的平均 7.8 分，默认的 6.1 分。连不上时退回默认的。
@@ -331,5 +380,6 @@ ${rules}
 Read it as that reader, who gets one beat a day and does not know "truth": would you open the app tomorrow? Find the days that only repeat or wait, what is unclear or illogical, the last lines that are flat, and what is quieter than it could be. Then return the whole plan written once more and better, in the same form and length (title and tease in Chinese, the rest in English). Keep what the reader wished for and what already works.
 
 JSON: ${SCRIPT_SHAPE}`);
-    return better ?? draft;
+    const script = better ?? draft;
+    return wanted() ? nameCast(script, apiKey) : script;
 }
