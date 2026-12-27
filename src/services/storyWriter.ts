@@ -44,12 +44,14 @@ const readTitle = (value: unknown): string => {
 const nameOf = (word: string) => withoutArticle(word.replace(/\s*[=(（].*$/s, '')).toLowerCase();
 /** 模型说的是给它的哪一个词。 */
 export const findOffered = (name: string, offered: Word[]): Word | undefined => offered.find(({ word }) => word === name) ?? offered.find(({ word }) => nameOf(word) === nameOf(name));
+/** 模型留着没填的空：「[Name der gemeinten Person] ist noch nicht drin.」 */
+const PLACEHOLDER = /[[\]{}<>【】［］]|_{2,}/;
 /** 一问一答写成一句时中间会换行。 */
 const oneLine = (value: unknown) => text(value).replace(/\s*\n\s*/g, ' ');
 const readSentence = (item: Record<string, unknown>): StorySentence | null => {
     // 汉字中间偶尔多出一个空格
     const sentence = oneLine(item.text), cn = oneLine(item.cn).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '');
-    return sentence && cn ? { text: sentence, cn } : null;
+    return sentence && cn && !PLACEHOLDER.test(sentence + cn) ? { text: sentence, cn } : null;
 };
 const readGap = (item: Record<string, unknown>): EpisodeDraft['gaps'][number] | null => {
     const word = text(item.word), sentence = Number(item.sentence) - 1;
@@ -162,7 +164,7 @@ JSON: {"words":[{"word":"","usual":"","here":"","ok":true,"hint":""}],"defects":
         for (const { index, fixed } of list(data.defects, (item) => ({ index: Number(item.sentence) - 1, fixed: { text: oneLine(item.text), cn: oneLine(item.cn) } }))) {
             // 同一句可能报了两处：各改各的，照抄原文的那一半不能把前一处的改动冲掉
             const before = draft.sentences[index];
-            if (before) sentences[index] = { text: fixed.text && fixed.text !== before.text ? fixed.text : sentences[index].text, cn: fixed.cn && fixed.cn !== before.cn ? fixed.cn : sentences[index].cn };
+            if (before && !PLACEHOLDER.test(fixed.text + fixed.cn)) sentences[index] = { text: fixed.text && fixed.text !== before.text ? fixed.text : sentences[index].text, cn: fixed.cn && fixed.cn !== before.cn ? fixed.cn : sentences[index].cn };
         }
         // 用得勉强的词留在句子里也不拿来考；没有评到的照旧
         const verdicts = new Map(list(data.words, (item) => ({ word: findOffered(text(item.word), offered)?.word ?? '', ok: item.ok !== false, hint: text(item.hint) })).map((entry) => [entry.word, entry]));
@@ -201,9 +203,9 @@ JSON: {"words":[{"n":1,"native":"","kind":"","why":"","cn":"","text":""}],"defec
         if (!Array.isArray(data.words) || !Array.isArray(data.defects)) return null;
         const fixed = sentences.slice();
         const apply = (index: number, sentence: string, cn: string) => {
-            // 中文里偶尔混进一个外文词；宁可不改
+            // 中文里偶尔混进一个外文词；不知道说的是谁时，还会留个空让人填。宁可不改
             const before = sentences[index], latin = cn.match(/[\p{Script=Latin}\p{M}]{2,}/gu) ?? [];
-            if (before && sentence && /\p{Script=Han}/u.test(cn) && latin.every((word) => before.cn.includes(word))) fixed[index] = { text: sentence, cn };
+            if (before && sentence && !PLACEHOLDER.test(sentence + cn) && /\p{Script=Han}/u.test(cn) && latin.every((word) => before.cn.includes(word))) fixed[index] = { text: sentence, cn };
         };
         for (const item of list(data.defects, (entry) => ({ index: Number(entry.sentence) - 1, sentence: oneLine(entry.text), cn: oneLine(entry.cn) }))) apply(item.index, item.sentence, item.cn);
         // 用错的词不再问；那一句换成不用它的说法，换不成就留着
