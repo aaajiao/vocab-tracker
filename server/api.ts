@@ -3,7 +3,7 @@ import { getServiceClient } from './client.js';
 import { authenticate, newToken, requireScope, requireSession, TOKEN_COLUMNS, type Identity } from './auth.js';
 import { ApiError, DEFAULT_PREFERENCES, calendarDate, choice, createdTimestamp, dbError, integer, invalid, jsonBody, keys, sentenceAnnotations, str, strings, timezone, tokenScopes, uuid, validateEvent, validateSentenceEvent } from './validation.js';
 import { listSentenceReviews, recordSentenceEvent } from './sentenceReview.js';
-import { MAX_EPISODES, currentStory, markEpisodeRead, saveEpisode, saveStory, toldStory, validateEpisode, validateStory } from './story.js';
+import { MAX_EPISODES, currentStory, markEpisodeRead, saveEpisode, saveNext, saveStory, toldStory, validateEpisode, validateNext, validateStory } from './story.js';
 
 const WORD_COLUMNS = 'id,word,meaning,language,example,example_cn,category,date,created_at,etymology';
 const SENTENCE_COLUMNS = 'id,sentence,sentence_cn,language,scene,source_type,source_words,keywords,grammar,created_at';
@@ -207,6 +207,7 @@ export async function route(request: Request, db: SupabaseClient, identity: Iden
         if (path === 'stories' && method === 'POST') return result(await saveStory(db, userId, validateStory(await jsonBody(request))));
         if (/^stories\/[^/]+$/.test(path) && method === 'GET') return result(await toldStory(db, userId, uuid(storyId)));
         if (/^stories\/[^/]+\/episodes$/.test(path) && method === 'POST') return result(await saveEpisode(db, userId, uuid(storyId), validateEpisode(await jsonBody(request))));
+        if (/^stories\/[^/]+\/next$/.test(path) && method === 'POST') return result(await saveNext(db, userId, uuid(storyId), validateNext(await jsonBody(request))));
         if (kind === 'episodes' && /^stories\/[^/]+\/episodes\/\d+$/.test(path) && method === 'PATCH') {
             const body = await jsonBody(request); keys(body, ['read_on']);
             return result(await markEpisodeRead(db, userId, uuid(storyId), integer(number, 'number', 1, MAX_EPISODES), calendarDate(body.read_on)));

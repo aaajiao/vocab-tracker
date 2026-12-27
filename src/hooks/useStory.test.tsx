@@ -213,6 +213,43 @@ describe('useStory', () => {
         await until(() => count() === 2); expect(compose).toHaveBeenCalledTimes(2); expect(current).toMatchObject({ phase: 'next', episode: null });
         await show({ day: '2027-03-11' }); expect(current).toMatchObject({ phase: 'reading', episode: { number: 1 } });
     });
+    it('还剩三集起问一声接着想看哪个；点过的留着，都读完了就不再问', async () => {
+        await nearlyDone(4); await show(); expect(current.next).toBeNull(); await act(async () => current.finish()); expect(current.next).toEqual({ picked: null });
+        await act(async () => current.pick(STORY_SCRIPTS[4].key)); expect(current.next).toEqual({ picked: STORY_SCRIPTS[4].key }); await until(() => request.mock.calls.some(([path]) => path.endsWith('/next')));
+        expect(request.mock.calls.filter(([path]) => path.endsWith('/next')).map(([, { body }]) => body)).toEqual([{ pick: STORY_SCRIPTS[4].key, at: expect.any(String) }]);
+        for (const day of ['11', '12']) { await show({ day: `2027-03-${day}` }); await act(async () => current.finish()); }
+        await until(() => loadStory('user-a').prepared?.script.key === STORY_SCRIPTS[4].key); await show({ day: '2027-03-13' }); await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current).toMatchObject({ next: null, story: { script: { key: STORY_SCRIPTS[4].key } } });
+    });
+    it('点了一句就接那句，写到一半改了主意，备着的那一集不要', async () => {
+        let finish!: (value: StoryEpisode) => void; compose.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+        await nearlyDone(1); await show(); await until(() => compose.mock.calls.length > 0); expect(compose.mock.calls[0][0].script.key).toBe(colleague.key); const wanted = compose.mock.calls[0][3] as () => boolean;
+        await act(async () => current.pick(colleague.key)); expect(wanted()).toBe(true); await act(async () => current.pick(STORY_SCRIPTS[3].key)); expect(wanted()).toBe(false); expect(current.next).toEqual({ picked: STORY_SCRIPTS[3].key });
+        await act(async () => finish(episode(1))); await until(() => loadStory('user-a').prepared !== null); expect(loadStory('user-a').prepared!.script.key).toBe(STORY_SCRIPTS[3].key);
+        // 备好以后再改，重新备
+        await act(async () => current.pick(STORY_SCRIPTS[2].key)); await until(() => loadStory('user-a').prepared?.script.key === STORY_SCRIPTS[2].key);
+        await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current.story!.script.key).toBe(STORY_SCRIPTS[2].key);
+    });
+    it('服务出了问题时讲完了，照样接下一个；写的先停着', async () => {
+        compose.mockImplementation(async (_story: unknown, _input: unknown, _key: string, _wanted: unknown, onError: (message: string) => void) => { onError('请求太多了，请稍后再试'); return 'unavailable'; });
+        await nearlyDone(1); await show(); await until(() => current.trouble !== null); await rest(); expect(compose).toHaveBeenCalledOnce(); expect(loadStory('user-a').writing.count).toBe(0);
+        await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current).toMatchObject({ story: { script: { key: colleague.key } }, trouble: '请求太多了，请稍后再试' }); await rest(); expect(compose).toHaveBeenCalledOnce(); expect(loadStory('user-a').unsent.story).toBeNull();
+    });
+    it('点的那句在这个版本里找不到：不反复去问云端，备好第一句，讲完接着讲', async () => {
+        await nearlyDone(1); await act(async () => updateStory('user-a', (record) => ({ ...record, next: { after: record.story!.id, picked: 'later' } }))); request.mockClear();
+        await show(); await until(() => loadStory('user-a').prepared !== null); await rest(); expect(compose).toHaveBeenCalledOnce(); expect(request.mock.calls.length).toBeLessThan(8);
+        await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current.story!.script.key).toBe(colleague.key);
+    });
+    it('今天写到上限以后讲完，照样接下一个', async () => {
+        await nearlyDone(1); await act(async () => updateStory('user-a', (record) => ({ ...record, writing: { day: new Date().toDateString(), count: 10 } }))); await show(); await rest(); await act(async () => current.finish()); await until(() => current.phase === 'next'); expect(current.blocked).toBe('limit'); expect(compose).not.toHaveBeenCalled();
+    });
+    it('点开看过的旧词记在今天这一集里', async () => {
+        await show(); await act(async () => current.choose(cat)); await until(() => count() === 2); expect(current.forgettable.has('w3')).toBe(true); expect(current.looked).toEqual({});
+        act(() => { current.look('w3', true); current.look('w4', true); current.look('w4', false); }); expect(current.looked).toEqual({ w3: true, w4: false });
+        // 点开以后又在复习里答过的，以那次答的为准；点开以前答的不影响
+        const asked = (time: number) => states.map((state) => state.wordId === 'w3' ? { ...state, lastReviewedAt: new Date(time).toISOString() } : state);
+        await show({ states: asked(Date.now() - 60_000) }); expect(current.looked).toEqual({ w3: true, w4: false }); await show({ states: asked(Date.now() + 60_000) }); expect(current.looked).toEqual({ w4: false });
+        await act(async () => current.finish()); expect(current.looked).toEqual({});
+    });
     it('接上的下一个可以现在就看，也可以换一个；换了也还是明天开讲', async () => {
         await nearlyDone(1); await show(); await until(() => loadStory('user-a').prepared !== null); await act(async () => current.finish()); await until(() => current.phase === 'next' && count() === 2);
         await act(async () => current.choose(STORY_SCRIPTS[3])); expect(current).toMatchObject({ phase: 'next', story: { script: { key: STORY_SCRIPTS[3].key } } }); await until(() => count() === 2);

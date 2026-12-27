@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import StorySection from './StorySection';
 import type { StoryView } from '../hooks/useStory';
-import type { Story } from '../services/story';
+import { nextLines, type Story } from '../services/story';
 import { STORY_SCRIPTS } from '../services/storyScripts';
 import type { StoryWord, Word } from '../types';
 
@@ -22,7 +22,7 @@ const story: Story = { id: 'story-a', script, episodes: [
 
 describe('连载小故事', () => {
     let host: HTMLDivElement, root: Root;
-    const calls = { choose: vi.fn(), wishFor: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), dismiss: vi.fn(), keepDraft: vi.fn(), startNow: vi.fn(), readTold: vi.fn() }, grade = vi.fn(async () => true), save = vi.fn(), remove = vi.fn();
+    const calls = { choose: vi.fn(), wishFor: vi.fn(), finish: vi.fn(), cancelWish: vi.fn(), startWish: vi.fn(), dismiss: vi.fn(), keepDraft: vi.fn(), startNow: vi.fn(), readTold: vi.fn(), pick: vi.fn() }, grade = vi.fn(async () => true), save = vi.fn(), remove = vi.fn();
     beforeEach(() => {
         vi.clearAllMocks(); vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,8 +30,8 @@ describe('连载小故事', () => {
     });
     afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
     function Harness({ view = {}, library = words, status }: { view?: Partial<StoryView>; library?: Word[]; status?: (word: string) => 'saved' | null }) {
-        const [answers, setAnswers] = useState<Record<number, boolean>>({});
-        const full: StoryView = { phase: 'reading', story, episode: story.episodes[1], answers, wish: null, wishReady: null, wishFailed: false, draft: '', past: [], blocked: null, trouble: null, ...calls, answer: (gap, right) => setAnswers((before) => ({ ...before, [gap]: right })), ...view };
+        const [answers, setAnswers] = useState<Record<number, boolean>>({}), [looked, setLooked] = useState<Record<string, boolean>>({});
+        const full: StoryView = { phase: 'reading', story, episode: story.episodes[1], answers, wish: null, wishReady: null, wishFailed: false, draft: '', next: null, past: [], forgettable: new Set(), looked, look: (id, forgot) => setLooked((before) => forgot && before[id] === false ? before : { ...before, [id]: forgot }), blocked: null, trouble: null, ...calls, answer: (gap, right) => setAnswers((before) => ({ ...before, [gap]: right })), ...view };
         return <StorySection view={full} words={library} gradeWord={grade} keywordStatus={status ?? ((word) => library.some((item) => word.endsWith(item.word)) ? 'saved' : null)} saveWord={save} savedFrom={(word, language, sentence) => library.find((item) => item.word === word && item.language === language && item.example === sentence)?.id ?? null} removeWord={remove} savingKeywords={[]} speakingId={null} setSpeakingId={() => {}} apiKey="" cachedKeys={new Set()} setCachedKeys={() => {}} />;
     }
     const show = async (props: Parameters<typeof Harness>[0] = {}) => { await act(async () => root.render(<Harness {...props} />)); await act(async () => { await import('../services/storyScripts'); }); };
@@ -162,6 +162,25 @@ describe('连载小故事', () => {
             // 读完时列出来
             await click('ausgerechnet'); await click('flüstern'); await click('auffallen'); expect(host.textContent).toContain('这一集存下的：Telefon 电话。明天起会在复习里问到');
         });
+        it('点开早就学过的词，早点再考；其实记得可以说一声；读完时才记进复习', async () => {
+            const old = { ...make('t', 'Telefon', 'das Telefon; 电话') }, room = make('z', 'Zimmer', 'das Zimmer; 房间'), library = [...words, old, room], status = (text: string) => /Telefon|Zimmer/.test(text) ? 'saved' as const : null;
+            const props = { view: { ...view, forgettable: new Set(['t', 'z', 'b', 'a', 'c']) }, library, status };
+            await show(props); await tap('Telefon'); expect(host.textContent).toContain('学过的词，会早点再考你'); await tap('Zimmer'); expect(host.textContent).toContain('学过的词，会早点再考你');
+            await click('其实记得'); expect(host.textContent).not.toContain('早点再考你'); expect(host.textContent).toContain('已在生词本'); expect(document.activeElement).toBe(word('Zimmer'));
+            // 说过记得的，再点开也不算；没存过的和填空问过的词不算
+            await tap('Zimmer'); await tap('Zimmer'); expect(host.textContent).not.toContain('早点再考你'); await tap('klingelt'); expect(host.textContent).not.toContain('早点再考你');
+            await click('ausgerechnet'); await tap('ausgerechnet'); expect(host.textContent).not.toContain('早点再考你'); await click('flüstern'); await click('auffallen');
+            expect(host.textContent).toContain('没想起来的：Telefon 电话'); expect(grade).toHaveBeenCalledTimes(3); expect(grade).toHaveBeenLastCalledWith('c', 'known');
+            // 没存下来就先不收起来，再点一次
+            grade.mockResolvedValueOnce(false); await click('读完了，明天接着讲'); expect(calls.finish).not.toHaveBeenCalled();
+            await click('读完了，明天接着讲'); expect(grade).toHaveBeenLastCalledWith('t', 'forgot'); expect(grade).toHaveBeenCalledTimes(5); expect(calls.finish).toHaveBeenCalledOnce();
+        });
+        it('刚存的、今天已经答过的，点开不再问；翻回去看以前的几集也不算', async () => {
+            const library = [...words, make('t', 'Telefon', 'das Telefon; 电话')], status = (text: string) => /Telefon/.test(text) ? 'saved' as const : null;
+            await show({ view, library, status }); await tap('Telefon'); expect(host.textContent).toContain('已在生词本'); expect(host.textContent).not.toContain('早点再考你');
+            const read = { ...view.episode, readOn: '2027-03-10' }; await show({ view: { phase: 'tomorrow', episode: null, story: { ...story, episodes: [read] }, forgettable: new Set(['t']) }, library, status });
+            await act(async () => { host.querySelectorAll('details').forEach((item) => { item.open = true; item.dispatchEvent(new Event('toggle')); }); }); await tap('Telefon'); expect(host.textContent).toContain('已在生词本'); expect(host.textContent).not.toContain('早点再考你');
+        });
         it('开头说明点一下能做什么；没有逐词的意思时照实说', async () => {
             await show({ view }); expect(host.textContent).toContain('不认识的词点一下，看意思，也能存进生词本。');
             await show(); expect(host.textContent).toContain('点一句话看中文。逐个词的意思正在准备');
@@ -197,10 +216,28 @@ describe('连载小故事', () => {
             await show({ view: { episode: { ...view.episode, content: bare } } }); await click('ausgerechnet'); await tap('ausgerechnet'); expect(host.textContent).toContain('已在生词本');
             await show({ view }); expect(host.querySelector('[data-meaning]')).toBeNull(); await tap('Telefon'); await show({ view: { episode: structuredClone(view.episode) } }); expect(host.querySelector('[data-meaning]')).not.toBeNull();
         });
+        it('德语里只差大小写的不是一个词：点了 morgen（明天），存过的 der Morgen 不算忘了', async () => {
+            const morning = make('m', 'Morgen', 'der Morgen; 早晨'), props = (base: string, cn: string) => ({ view: { ...view, forgettable: new Set(['m']), episode: { ...view.episode, content: { ...view.episode.content, gloss: [[entry(base, cn, ['Telefon'])], [], [], [], []] } } }, library: [...words, morning], status: () => 'saved' as const });
+            await show(props('morgen', '明天')); await tap('Telefon'); expect(host.textContent).not.toContain('早点再考你');
+            await show(props('der Morgen', '早晨')); await tap('Telefon'); await tap('Telefon'); expect(host.textContent).toContain('早点再考你');
+        });
         it('有两个冠词的名词，存过以后认得出', async () => {
             await show({ view: { episode: { ...view.episode, content: { ...view.episode.content, gloss: [[entry('der/das Telefon', '电话', ['Telefon'])], [], [], [], []] } } }, library: [...words, make('t', 'Telefon', 'der/das Telefon; 电话')] });
             await tap('Telefon'); expect(host.textContent).toContain('已在生词本');
         });
+    });
+    it('快讲完时给三句话，点一句就接着讲它，讲完之前能改；不点也说清楚', async () => {
+        const eight = { ...story, episodes: Array.from({ length: 9 }, (_, index) => ({ ...story.episodes[0], number: index + 1, readOn: index < 8 ? '2027-03-09' : null })) };
+        const view: Partial<StoryView> = { phase: 'tomorrow', story: eight, episode: null, next: { picked: null } }, [first, second] = nextLines(STORY_SCRIPTS, eight.script.key, []);
+        const lines = () => Array.from(host.querySelectorAll('section[aria-label=接下来讲哪个] li button'));
+        await show({ view }); expect(lines()).toHaveLength(3); expect(host.textContent).toContain('《没有12号房》还有 2 集，接下来想看哪个？'); expect(host.textContent).toContain('不点也行，到时候会自己挑一个。');
+        expect(lines()[0].textContent).toBe(`${first.title}${first.tease}`); expect(lines().every((line) => line.getAttribute('aria-pressed') === 'false')).toBe(true); await click(second.title); expect(calls.pick).toHaveBeenCalledWith(second.key);
+        await show({ view: { ...view, next: { picked: second.key } } }); expect(lines()[1].getAttribute('aria-pressed')).toBe('true'); expect(host.textContent).toContain(`好，讲完就接着讲《${second.title}》。在那之前随时能改。`);
+        // 今天这一集正摊开着时也在下面
+        await show({ view: { ...view, phase: 'reading', episode: eight.episodes[8] } }); expect(lines()).toHaveLength(3);
+        // 还没到时候、正要换成自己写的那句、正在挑着换：不问
+        for (const hidden of [{ next: null }, { wish: '电梯会说话' }]) { await show({ view: { ...view, ...hidden } }); expect(lines()).toHaveLength(0); }
+        await show({ view }); await click('换个故事'); expect(lines()).toHaveLength(0);
     });
     it('换掉自己写的那个之前说一声：换掉就找不回来了', async () => {
         await show({ view: { phase: 'next', episode: null, story: { id: 'own', script: { ...script, key: '', title: '机器人面包店' }, episodes: [] }, past: [] } }); await click('换一个'); expect(host.textContent).toContain('《机器人面包店》是照你写的那句编的，换掉以后就找不回来了');

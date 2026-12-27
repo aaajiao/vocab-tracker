@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { LearningApiError } from './learningApi';
-import { addEpisode, addGloss, answerGap, chooseStory, countStoryWriting, draftWish, dropWish, finishEpisode, forgetFailure, loadStory, mayWriteStory, prepareStory, readTold, startStory, syncStory, watchStory, wishStory } from './storyStore';
+import { addEpisode, addGloss, answerGap, chooseStory, countStoryWriting, draftWish, dropWish, finishEpisode, forgetFailure, loadStory, lookUpWord, mayWriteStory, pickNext, prepareStory, readTold, startStory, syncStory, updateStory, watchStory, wishStory } from './storyStore';
 import { STORY_SCRIPTS } from './storyScripts';
 import { STORAGE_KEYS } from '../constants';
 import type { StoryEpisode } from './story';
@@ -13,15 +13,16 @@ const user = 'user-a', [cat, colleague] = STORY_SCRIPTS;
 const episode = (number: number, title = `第${number}集`, readOn: string | null = null): StoryEpisode => ({ number, language: 'de', readOn, content: { title, sentences: [{ text: 'Hallo.', cn: '你好。' }], gaps: [] } });
 /** 一个够用的云端：同一集以先存进来的为准，哪天读完的也是。 */
 type Row = { number: number; language: 'de' | 'en'; content: StoryEpisode['content']; read_on: string | null };
-let cloud: { id: string; key: string; title: string; script: unknown; episodes: Row[] }[];
+let cloud: { id: string; key: string; title: string; script: unknown; episodes: Row[]; pick?: string }[];
 const refuse = (status: number) => new LearningApiError('x', '不行', status);
 const server = async (path: string, { method = 'GET', body = {} }: { method?: string; body?: unknown } = {}) => {
-    const [, , id, , number] = path.split('/'), story = cloud.find((entry) => entry.id === id);
+    const [, , id, part, number] = path.split('/'), story = cloud.find((entry) => entry.id === id);
     if (path === '/stories' && method === 'POST') {
         const { id: added, after } = body as { id: string; after: string | null }; if (cloud[0]?.id !== added && (cloud[0]?.id ?? null) !== after) throw refuse(409);
         if (!cloud.some((entry) => entry.id === added)) cloud.unshift({ ...body as typeof cloud[0], episodes: [] }); return { data: {} };
     }
-    if (path === '/stories') return { data: { story: cloud[0] ?? null, past: cloud.slice(1).filter(({ episodes }) => episodes[0]?.read_on).map(({ id, key, title, episodes }) => ({ id, key, title, read: episodes.filter(({ read_on }) => read_on).length })),
+    if (part === 'next' && story) { story.pick = (body as { pick: string }).pick; return { data: { picked: story.pick } }; }
+    if (path === '/stories') return { data: { story: cloud[0] ?? null, next: cloud[0]?.pick ? { picked: cloud[0].pick } : null, past: cloud.slice(1).filter(({ episodes }) => episodes[0]?.read_on).map(({ id, key, title, episodes }) => ({ id, key, title, read: episodes.filter(({ read_on }) => read_on).length })),
         last_read_on: cloud.slice(1).flatMap(({ episodes }) => episodes.map(({ read_on }) => read_on ?? '')).sort().at(-1) || null } };
     if (!story) throw refuse(404);
     if (method === 'GET') return { data: { ...story, episodes: story.episodes.filter(({ read_on }) => read_on) } };
@@ -57,6 +58,18 @@ describe('小故事的保存', () => {
         chooseStory(user, STORY_SCRIPTS[2], { wait: true }); expect(loadStory(user)).toMatchObject({ prepared: null, eager: null, story: { episodes: [] }, unsent: { episodes: [] } });
         prepareStory(user, story().id, colleague, episode(1)); chooseStory(user, colleague, { wait: true }); expect(loadStory(user)).toMatchObject({ prepared: null, eager: null, story: { script: colleague, episodes: [{ number: 1 }] }, unsent: { episodes: [1] } });
         startStory(user); expect(loadStory(user).eager).toBe(story().id);
+    });
+    it('点了接着讲哪个，讲完之前都能改；备好的不是那个就不要', () => {
+        pickNext(user, cat.key); expect(loadStory(user).next).toBeNull(); chooseStory(user, cat); const { id } = story();
+        prepareStory(user, id, colleague, episode(1)); pickNext(user, colleague.key); expect(loadStory(user)).toMatchObject({ next: { after: id, picked: colleague.key }, prepared: { script: colleague }, unsent: { pick: expect.stringMatching(/^2\d{3}-.*Z$/) } });
+        pickNext(user, 'taxi'); expect(loadStory(user)).toMatchObject({ next: { picked: 'taxi' }, prepared: null });
+        chooseStory(user, colleague); expect(loadStory(user).next).toBeNull(); expect(loadStory(user).unsent).not.toHaveProperty('pick');
+    });
+    it('点开看过的旧词记在这一集里；说了其实记得，再点开也不算', () => {
+        chooseStory(user, cat); addEpisode(user, story().id, episode(1)); answerGap(user, 1, 0, true);
+        lookUpWord(user, 1, 'a', true); lookUpWord(user, 1, 'b', true); lookUpWord(user, 1, 'b', false); lookUpWord(user, 1, 'b', true);
+        expect(loadStory(user).progress).toMatchObject({ answers: { 0: true }, looked: { a: expect.stringContaining('T'), b: false } }); const { a } = loadStory(user).progress!.looked!; lookUpWord(user, 1, 'a', true); expect(loadStory(user).progress!.looked!.a).toBe(a); answerGap(user, 1, 1, false); expect(loadStory(user).progress).toMatchObject({ answers: { 0: true, 1: false }, looked: { a } });
+        lookUpWord(user, 2, 'c', true); expect(loadStory(user).progress).toEqual({ storyId: story().id, number: 2, answers: {}, looked: { c: expect.any(String) } });
     });
     it('本机存储写不进去时，这次打开期间照样有效', () => {
         const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
@@ -156,6 +169,36 @@ describe('小故事的保存', () => {
                 await mac(async () => { await syncStory(user); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, colleague, { wait: true }); await syncStory(user); chooseStory(user, chosen, { wait: true }); await syncStory(user); });
                 await phone(async () => { await syncStory(user); expect(story().script.title).toBe(chosen.title); expect(loadStory(user).wish?.after).not.toBe(story().id); });
             }
+        });
+        describe('讲完接着讲哪个', () => {
+            it('一台点了一句，另一台也看到；断网时点的，连上以后再传；后点的算数', async () => {
+                const phone = device(), mac = device();
+                await phone(async () => { chooseStory(user, cat); await syncStory(user); }); await mac(() => syncStory(user));
+                await phone(async () => { pickNext(user, colleague.key); request.mockRejectedValueOnce(new TypeError('offline')); await expect(syncStory(user)).rejects.toThrow(); expect(loadStory(user).unsent.pick).toBeTruthy(); await syncStory(user); expect(loadStory(user).unsent).toEqual({ story: null, episodes: [], read: [] }); });
+                await mac(async () => { await syncStory(user); expect(loadStory(user).next).toEqual({ after: story().id, picked: colleague.key }); prepareStory(user, story().id, colleague, episode(1)); pickNext(user, 'taxi'); await syncStory(user); });
+                await phone(async () => { prepareStory(user, story().id, colleague, episode(1)); await syncStory(user); expect(loadStory(user)).toMatchObject({ next: { picked: 'taxi' }, prepared: null }); });
+                // 换到下一个以后，点过的就过去了
+                await mac(async () => { chooseStory(user, colleague); await syncStory(user); expect(loadStory(user).next).toBeNull(); }); await phone(async () => { await syncStory(user); expect(loadStory(user)).toMatchObject({ next: null, story: { script: colleague } }); });
+            });
+            it('传的时候又改点了别的一句，下次再传；服务端退回旧版本时留着，更新以后再传', async () => {
+                chooseStory(user, cat); pickNext(user, colleague.key); let changed = false;
+                request.mockImplementation(async (path: string, options?: { body?: { pick?: string } }) => { const reply = await server(path, options as never); if (options?.body?.pick && !changed) { changed = true; pickNext(user, 'taxi'); } return reply; });
+                await syncStory(user); expect(loadStory(user)).toMatchObject({ next: { picked: 'taxi' }, unsent: { pick: expect.any(String) } }); await syncStory(user); expect(cloud[0].pick).toBe('taxi'); expect(loadStory(user).unsent.pick).toBeUndefined();
+                request.mockImplementation(async (path: string, options?: { method?: string }) => { if (path.endsWith('/next')) throw refuse(404); const reply = await server(path, options as never) as { data: { next?: unknown } }; delete reply.data.next; return reply; });
+                pickNext(user, colleague.key); await syncStory(user); expect(loadStory(user)).toMatchObject({ next: { picked: colleague.key }, unsent: { pick: expect.any(String) } });
+                request.mockImplementation(server); await syncStory(user); expect(cloud[0].pick).toBe(colleague.key); expect(loadStory(user).next!.picked).toBe(colleague.key); expect(loadStory(user).unsent.pick).toBeUndefined();
+            });
+            it('旧版本的网页备下的不是点的那个：对的时候去掉；点的那句这里找不到时备的留着', async () => {
+                chooseStory(user, cat); pickNext(user, colleague.key); await syncStory(user);
+                updateStory(user, (record) => ({ ...record, prepared: { after: story().id, script: STORY_SCRIPTS[4], episode: episode(1) } })); await syncStory(user); expect(loadStory(user).prepared).toBeNull();
+                pickNext(user, 'later'); prepareStory(user, story().id, STORY_SCRIPTS[4], episode(1)); await syncStory(user); expect(loadStory(user)).toMatchObject({ next: { picked: 'later' }, prepared: { script: STORY_SCRIPTS[4] } });
+            });
+            it('写了一句又点过别的：别的设备上接的是点的那句，这边写的就作废', async () => {
+                const phone = device(), mac = device();
+                await phone(async () => { chooseStory(user, { ...cat, beats: ['一'] }); addEpisode(user, story().id, episode(1)); pickNext(user, colleague.key); await syncStory(user); wishStory(user, '电梯会说话'); });
+                await mac(async () => { await syncStory(user); finishEpisode(user, 1, '2027-03-10'); await syncStory(user); chooseStory(user, colleague, { wait: true }); await syncStory(user); });
+                await phone(async () => { await syncStory(user); expect(loadStory(user).wish?.after).not.toBe(story().id); });
+            });
         });
         it('云端不收的一集不会卡住后面的', async () => {
             chooseStory(user, cat); await syncStory(user); addEpisode(user, story().id, episode(1));

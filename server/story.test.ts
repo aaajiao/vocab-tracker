@@ -33,7 +33,7 @@ describe('连载小故事接口', () => {
                 if (init?.method === 'POST') {
                     const row = JSON.parse(String(init.body)) as Row;
                     expect(new Headers(init.headers).get('prefer')).toContain('resolution=ignore-duplicates');
-                    if (!tables[table].some((item) => primary[table].every((key) => item[key] === row[key]))) tables[table].push({ read_on: null, ...row, created_at: new Date(clock += 1000).toISOString() });
+                    if (!tables[table].some((item) => primary[table].every((key) => item[key] === row[key]))) tables[table].push({ read_on: null, created_at: new Date(clock += 1000).toISOString(), ...row });
                     return new Response(null, { status: 201 });
                 }
                 let rows = tables[table].slice();
@@ -64,7 +64,7 @@ describe('连载小故事接口', () => {
     const episode = (overrides: Row = {}) => ({ number: 1, language: 'de', content: { title: '早晨', sentences: [{ text: 'Der Kater geht zur Arbeit.', cn: '猫去上班。' }], gaps: [{ wordId: WORD, word: 'Arbeit', sentence: 0, parts: ['Arbeit'], cn: '工作' }] }, ...overrides });
 
     it('选故事、存一集、记下读完，再读出来是同一份', async () => {
-        expect((await call('stories')).data).toEqual({ story: null, past: [], last_read_on: null });
+        expect((await call('stories')).data).toEqual({ story: null, past: [], last_read_on: null, next: null });
         expect(await call('stories', 'POST', story())).toMatchObject({ status: 200, data: { id: STORY, key: 'cat', script } });
         expect(await call(`stories/${STORY}/episodes`, 'POST', episode())).toMatchObject({ status: 200, data: { number: 1, read_on: null } });
         expect((await call(`stories/${STORY}/episodes/1`, 'PATCH', { read_on: '2027-01-02' })).data.read_on).toBe('2027-01-02');
@@ -111,6 +111,23 @@ describe('连载小故事接口', () => {
         await call('stories', 'POST', story()); await call(`stories/${STORY}/episodes`, 'POST', episode()); await call(`stories/${STORY}/episodes`, 'POST', episode({ number: 2 }));
         expect((await call(`stories/${STORY}/episodes/1`, 'PATCH', { read_on: '2031-05-01' })).data.read_on).toBe('2027-01-03');
         vi.setSystemTime(new Date('2027-01-03T11:00:00Z')); expect((await call(`stories/${STORY}/episodes/2`, 'PATCH', { read_on: '2027-01-04' })).data.read_on).toBe('2027-01-04');
+    });
+    it('讲完接着讲哪个：点的那句随时能改；不会被当成正在读的故事', async () => {
+        const next = (body: unknown, id = STORY) => call(`stories/${id}/next`, 'POST', body);
+        await call('stories', 'POST', story()); expect((await call('stories')).data.next).toBeNull();
+        for (const pick of ['taxi', 'taxi', 'key', 'taxi', 'key']) { vi.advanceTimersByTime(1); expect((await next({ pick })).data).toEqual({ picked: pick }); }
+        // 同一句再点一次不多记一行
+        expect(tables.stories).toHaveLength(5); expect((await call('stories')).data).toMatchObject({ story: { id: STORY }, past: [], next: { picked: 'key' } });
+        // 离线时早就点过的，晚传上来也盖不掉后点的；日期走快了的按现在算
+        expect((await next({ pick: 'taxi', at: '2026-01-01T00:00:00Z' })).data.picked).toBe('key'); vi.advanceTimersByTime(1);
+        expect((await next({ pick: 'taxi', at: '2031-01-01T00:00:00Z' })).data.picked).toBe('taxi'); vi.advanceTimersByTime(1); expect((await next({ pick: 'key' })).data.picked).toBe('key');
+        expect(tables.stories.every(({ id, created_at }) => id === STORY || String(created_at).startsWith('1970-01-'))).toBe(true);
+        // 换到下一个以后重新来过，以前那几行也不影响
+        expect((await call('stories', 'POST', story({ id: uuid(2), key: 'key', after: STORY }))).status).toBe(200);
+        expect((await call('stories')).data).toMatchObject({ story: { id: uuid(2) }, past: [], next: null });
+        for (const wrong of [{}, { pick: '' }, { pick: 'x'.repeat(41) }, { pick: 'x', at: '昨天' }, { pick: 'x', at: 5 }, { pick: 'x', extra: 1 }]) expect((await next(wrong)).status).toBe(400);
+        expect((await next({ pick: 'key' }, uuid(9))).status).toBe(404); expect((await call(`stories/${STORY}/next`, 'POST', { pick: 'key' }, PAT)).status).toBe(403);
+        tables.stories.forEach((row) => { row.user_id = OTHER; }); expect((await next({ pick: 'key' })).status).toBe(404);
     });
     it('别人的故事不能读也不能写', async () => {
         await call('stories', 'POST', story());

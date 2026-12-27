@@ -13,6 +13,8 @@ export interface SaveWordProps {
     savedFrom: (word: string, language: 'en' | 'de', sentence: string) => string | null;
     removeWord: (id: string) => void;
 }
+/** 今天这一集里，点开一个早就存过的词看意思，就算没想起来。idOf 找出是哪个词，不算的返回空。 */
+export interface LookUp { idOf: (word: string) => string | undefined; marks: Record<string, boolean>; mark: (id: string, forgot: boolean) => void }
 export interface GapState { gap: StoryGap; right: boolean | undefined; note?: string }
 interface StoryTextProps extends SpeechProps, SaveWordProps {
     /** 区分同一页上的几段文字。 */
@@ -28,6 +30,8 @@ interface StoryTextProps extends SpeechProps, SaveWordProps {
     solved?: number;
     /** 这一集还没有逐词的意思，正在后台准备。 */
     preparing?: boolean;
+    /** 翻回去看以前的几集时没有。 */
+    look?: LookUp;
 }
 const SMALL = 'min-h-11 px-2 rounded-lg text-sm text-slate-500 hover:text-slate-700 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-700 transition-all';
 /** 德语名词查词时存的是不带冠词的，冠词写在释义开头。这里照样存，同一个词不会有两种写法。 */
@@ -48,6 +52,7 @@ interface SentenceProps extends SpeechProps, SaveWordProps {
     state?: GapState;
     /** 正在问的词，不管空在哪一句。 */
     secret?: string;
+    look?: LookUp;
     boxRef?: React.Ref<HTMLDivElement>;
     /** 点开的是这句里的第几个词。 */
     open?: number;
@@ -55,7 +60,7 @@ interface SentenceProps extends SpeechProps, SaveWordProps {
     onOpen: (word: number | undefined, element?: Element) => void;
 }
 // 一句话：点词看它的意思，点别处看整句中文。正在问的词挖空，它的意思写在空里，点不开
-function Sentence({ id, language, text, cn, gloss, state, secret, boxRef, open, onOpen, keywordStatus, saveWord, savingKeywords, savedFrom, removeWord, ...speech }: SentenceProps) {
+function Sentence({ id, language, text, cn, gloss, state, secret, look, boxRef, open, onOpen, keywordStatus, saveWord, savingKeywords, savedFrom, removeWord, ...speech }: SentenceProps) {
     const [whole, setWhole] = useState(false);
     const { pieces, words } = useMemo(() => sentencePieces(text, gloss, state, secret), [text, gloss, state?.gap, state?.right, secret]);
     // 一句话只占一个 Tab 停靠点，左右键在词之间走
@@ -63,7 +68,13 @@ function Sentence({ id, language, text, cn, gloss, state, secret, boxRef, open, 
     const rootRef = useRef<HTMLDivElement>(null);
     const asking = state && state.right === undefined;
     const wordAt = (word: number | undefined) => rootRef.current?.querySelector<HTMLElement>(`[data-word="${word}"]`) ?? undefined;
-    const toggle = (word: number) => { setStop(word); onOpen(open === word ? undefined : word, wordAt(word)); };
+    /** 点开就算没想起来的那个词。从这一句存下的不算，那是刚学的。 */
+    const oldId = ({ small, asked, ...word }: StoryWord & { asked?: boolean }) => small || asked || savedFrom(lookupOf(word, language), language, text) ? undefined : look?.idOf(lookupOf(word, language));
+    const toggle = (word: number) => {
+        setStop(word); onOpen(open === word ? undefined : word, wordAt(word));
+        const id = open === word ? undefined : oldId(words[word]);
+        if (id) look!.mark(id, true);
+    };
     const onKeyDown = (event: React.KeyboardEvent) => {
         const word = Number((event.target as HTMLElement).dataset.word);
         if (Number.isNaN(word)) return;
@@ -86,6 +97,7 @@ function Sentence({ id, language, text, cn, gloss, state, secret, boxRef, open, 
     const keptId = shown && !shown.asked && savedFrom(lookupOf(shown, language), language, text);
     // 存过动词 essen，再存「Essen」会被当成同一个词，什么也存不进去：这时连冠词一起存
     const keyword = shown && !status && keywordStatus(bare!.word, language) ? { word: shown.base, meaning: shown.cn } : bare;
+    const forgotId = shown && oldId(shown), forgot = !!forgotId && look!.marks[forgotId];
     const translation = <button type="button" className={SMALL} aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? '收起中文' : '看整句中文'}</button>;
     return (
         <div ref={rootRef} className="animate-slide-up">
@@ -113,7 +125,8 @@ function Sentence({ id, language, text, cn, gloss, state, secret, boxRef, open, 
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 -mx-2">
                         {shown.small ? null : status ? <>
-                            <span className="px-2 text-sm text-slate-500 dark:text-slate-400">{status === 'pending' ? '已加入，待同步' : keptId ? '已存进生词本' : '已在生词本'}</span>
+                            <span className="px-2 text-sm text-slate-500 dark:text-slate-400">{forgot ? '学过的词，会早点再考你' : status === 'pending' ? '已加入，待同步' : keptId ? '已存进生词本' : '已在生词本'}</span>
+                            {forgot && <button type="button" className={SMALL} onClick={() => { wordAt(open)?.focus({ preventScroll: true }); look!.mark(forgotId, false); }}>其实记得</button>}
                             {keptId && <button type="button" className={SMALL} onClick={() => { wordAt(open)?.focus({ preventScroll: true }); removeWord(keptId); }}>移出</button>}
                         </>
                             : <button type="button" disabled={savingKeywords.includes(keyword.word)} className="min-h-11 px-2 rounded-lg text-sm font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 disabled:opacity-50 transition-all" onClick={() => {
@@ -137,7 +150,7 @@ function Sentence({ id, language, text, cn, gloss, state, secret, boxRef, open, 
 }
 
 /** 故事正文，一句一行。 */
-function StoryText({ id, content, count, gaps, solved, solvedRef, preparing, ...rest }: StoryTextProps) {
+function StoryText({ id, content, count, gaps, solved, solvedRef, preparing, look, ...rest }: StoryTextProps) {
     // 只开着一个词：看下一个时前一个自己收起来
     const [open, setOpen] = useState<{ sentence: number; word: number }>();
     // 填好一个空就往下讲了，前面点开的收起来；释义刚补上时也收起来，第几个词已经变了
@@ -163,7 +176,7 @@ function StoryText({ id, content, count, gaps, solved, solvedRef, preparing, ...
             <p className="text-sm text-slate-500 dark:text-slate-400">{glossed ? <>不认识的<span className="mx-0.5 px-1 py-0.5 rounded bg-blue-100 dark:bg-blue-900/50 text-slate-700 dark:text-slate-200">词</span>点一下，看意思，也能存进生词本。</>
                 : preparing ? '点一句话看中文。逐个词的意思正在准备，好了就能点。' : '点一句话看中文。'}</p>
             {content.sentences.slice(0, count).map(({ text, cn }, index) => (
-                <Sentence key={index} id={`${id}-${index}`} text={text} cn={cn} gloss={content.gloss?.[index]} state={gaps?.get(index)} secret={secret}
+                <Sentence key={index} id={`${id}-${index}`} text={text} cn={cn} gloss={content.gloss?.[index]} state={gaps?.get(index)} secret={secret} look={look}
                     boxRef={index === solved ? solvedRef : undefined}
                     open={open?.sentence === index ? open.word : undefined} onOpen={(word, element) => {
                         if (element) tapped.current = { element, top: element.getBoundingClientRect().top };

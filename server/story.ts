@@ -25,6 +25,14 @@ export function validateStory(body: Record<string, unknown>): { story: StoryRow;
     } };
 }
 
+/** 讲完以后接着讲哪个：用户点的那一句（剧本的 key）。at 是点的那一刻，离线时点的过后才传上来；不给就算现在点的。 */
+export function validateNext(body: Record<string, unknown>, now = Date.now()): { pick: string; at: number } {
+    keys(body, ['pick', 'at']);
+    const at = body.at === undefined ? now : Date.parse(str(body.at, 'at', 40));
+    if (!(at > 0)) invalid('at 不是有效的时间');
+    return { pick: str(body.pick, 'pick', 40), at: Math.min(at, now) };
+}
+
 export interface EpisodeRow { number: number; language: 'en' | 'de'; content: Record<string, unknown> }
 export function validateEpisode(body: Record<string, unknown>): EpisodeRow {
     keys(body, ['number', 'language', 'content']);
@@ -62,21 +70,41 @@ async function recentStories(db: SupabaseClient, userId: string, count: number):
     return data || [];
 }
 
+// 点了哪一句也存在 stories 里。这张表只能添加、不能改，所以每改一次添一行，后点的那一句算数。
+// 日期记成 1970 年：排在所有故事的后面，旧版本的服务端也不会把它们当成正在读的那个。一毫秒记成一微秒，先后次序还在。
+const nextKey = (storyId: string) => `next:${storyId}`;
+const longAgo = (time: number) => `${new Date(Math.floor(time / 1000)).toISOString().slice(0, -1)}${String(Math.floor(time) % 1000).padStart(3, '0')}Z`;
+async function nextStory(db: SupabaseClient, userId: string, storyId: string): Promise<{ picked: string } | null> {
+    const { data, error } = await db.from('stories').select('script').eq('user_id', userId).eq('key', nextKey(storyId)).order('created_at', { ascending: false }).order('id').limit(1).maybeSingle();
+    dbError(error);
+    return data ? { picked: (data.script as { pick: string }).pick } : null;
+}
+export async function saveNext(db: SupabaseClient, userId: string, storyId: string, { pick, at }: { pick: string; at: number }) {
+    await ownStory(db, userId, storyId);
+    // 回应丢了再发一次的不用再记
+    if ((await nextStory(db, userId, storyId))?.picked !== pick) {
+        const { error } = await db.from('stories').upsert({ id: crypto.randomUUID(), user_id: userId, key: nextKey(storyId), title: 'next', script: { pick }, created_at: longAgo(at) }, { onConflict: 'id', ignoreDuplicates: true });
+        dbError(error);
+    }
+    return nextStory(db, userId, storyId);
+}
+
 /** 一次最多回看这么多集的阅读记录，够八十多个讲完的故事。 */
 const READ_EPISODES = 900;
 /** 最近选的一个故事和它已经写好的几集，另带上以前读过的故事各读到第几集。选了没读就换掉的不算读过。last_read_on 是以前那些故事最后一次读的日期：刚讲完一个的当天不接着讲下一个。 */
 export async function currentStory(db: SupabaseClient, userId: string) {
     const [latest, ...before] = await recentStories(db, userId, 200);
-    if (!latest) return { story: null, past: [], last_read_on: null };
-    const [story, episodes, opened] = await Promise.all([
+    if (!latest) return { story: null, past: [], last_read_on: null, next: null };
+    const [story, episodes, opened, next] = await Promise.all([
         ownStory(db, userId, latest.id),
         db.from('story_episodes').select(EPISODE_COLUMNS).eq('story_id', latest.id).eq('user_id', userId).order('number'),
         db.from('story_episodes').select('story_id,read_on').eq('user_id', userId).neq('story_id', latest.id).not('read_on', 'is', null).order('read_on', { ascending: false }).limit(READ_EPISODES),
+        nextStory(db, userId, latest.id),
     ]);
     dbError(episodes.error); dbError(opened.error);
     const read = new Map<string, number>();
     for (const { story_id } of opened.data || []) read.set(story_id, (read.get(story_id) ?? 0) + 1);
-    return { story: { ...story, episodes: episodes.data || [] }, last_read_on: opened.data?.[0]?.read_on ?? null,
+    return { story: { ...story, episodes: episodes.data || [] }, next, last_read_on: opened.data?.[0]?.read_on ?? null,
         past: before.filter(({ id }) => read.has(id)).map(({ id, key, title }) => ({ id, key, title, read: read.get(id) })) };
 }
 

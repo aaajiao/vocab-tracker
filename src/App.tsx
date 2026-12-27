@@ -134,7 +134,7 @@ function App() {
         session: reviewSession,
         currentGroup: reviewGroup,
         startSession, startExtraSession, endSession, gradeGroup, gradeWord, rejectSentence,
-        states: reviewStates, day: reviewDay,
+        states: reviewStates, day: reviewDay, timezone: reviewTimezone,
         home: homeQuestion, holdHome, skipHome, quietHome,
         refreshFromServer: refreshReviewFromServer, legacyPendingCount, failedEventCount,
     } = useReview({
@@ -149,7 +149,7 @@ function App() {
         onError: message => showToast('error', message)
     });
     const materialsReady = !wordsLoading && !reviewLoading;
-    const storyView = useStory({ userId: user?.id, words, states: reviewStates, day: reviewDay, ready: materialsReady, apiKey, isOnline });
+    const storyView = useStory({ userId: user?.id, words, states: reviewStates, day: reviewDay, timezone: reviewTimezone, ready: materialsReady, apiKey, isOnline });
 
     // Local state
     const [activeTab, setActiveTab] = useState<TabId>('all');
