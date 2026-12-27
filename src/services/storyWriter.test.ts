@@ -85,6 +85,8 @@ describe('最后校对', () => {
     });
     it('没给中文、中文里混进外文的改法不用；原来就有的人名可以有', async () => {
         reply({ words: [], defects: [{ sentence: 1, text: 'Es ist genau neun.', cn: '' }, { sentence: 2, text: 'Er klopft leise gegen die Tür.', cn: '他轻轻 gegen 门。' }] }); expect((await proof())!.sentences).toEqual([first, second, third]);
+        // 不知道说的是谁，留了个空：照原来的
+        vi.restoreAllMocks(); reply({ words: [], defects: [{ sentence: 1, text: '[Name der Person] ist noch nicht da.', cn: '［此处填名字］还没来。' }, { sentence: 2, text: 'Er klopft an ___.', cn: '他敲门。' }] }); expect((await proof())!.sentences).toEqual([first, second, third]);
         vi.restoreAllMocks(); reply({ words: [], defects: [{ sentence: 1, text: 'Kim klopft.', cn: 'Kim敲门。' }] });
         expect((await proofread(request, { ...draft, sentences: [{ text: 'Kim klopfen.', cn: 'Kim 敲门。' }, second, third] }, 'sk-test'))!.sentences[0]).toEqual({ text: 'Kim klopft.', cn: 'Kim敲门。' });
     });
