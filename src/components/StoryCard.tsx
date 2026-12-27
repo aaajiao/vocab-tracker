@@ -14,6 +14,8 @@ interface StoryCardProps extends SpeechProps, SaveWordProps {
     gradeWord: (wordId: string, grade: ReviewGrade) => Promise<boolean>;
     onAnswer: (gap: number, right: boolean) => void;
     onFinish: () => void;
+    /** 还没有逐词意思的一集，后台正在补。 */
+    preparing?: boolean;
 }
 
 const LANG_PILL = {
@@ -83,6 +85,8 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
 
     const before = story.episodes.find((entry) => entry.number === number - 1)?.content.sentences.at(-1)?.cn;
     const last = number === story.script.beats.length;
+    /** 读这一集时从文中存下的词。 */
+    const kept = useMemo(() => { const texts = new Set(content.sentences.map(({ text: sentence }) => sentence)); return words.filter((word) => word.language === language && texts.has(word.example)); }, [content, words, language]);
     const missed = asked.filter(({ index }) => answers[index] === false).map(({ gap }) => words.find(({ id }) => id === gap.wordId)!);
     return (
         <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-sm scroll-mt-24">
@@ -112,14 +116,14 @@ function StoryCard({ story, episode, answers, words, gradeWord, onAnswer, onFini
                                 </button>
                             ))}
                         </div>
-                        <div className="mt-1 -mb-2 flex items-center justify-between text-sm">
-                            <span className="text-xs text-slate-400 dark:text-slate-500">{content.gloss ? '点一个词看意思' : '点一句话可以看中文'}</span>
+                        <div className="mt-1 -mb-2 flex justify-end text-sm">
                             <button type="button" disabled={busy} className="min-h-11 px-2 -mr-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200" onClick={() => void choose(null)}>不知道</button>
                         </div>
                     </>
                 ) : (
                     <>
                         {missed.length > 0 && <p className="mb-3 text-sm text-slate-500 dark:text-slate-400 break-words">没想起来的：{missed.map((word, index) => <span key={word.id}>{index > 0 && '、'}<span lang={language} className="font-medium text-slate-700 dark:text-slate-200">{word.word}</span> {shortMeaning(word)}</span>)}</p>}
+                        {kept.length > 0 && <p className="mb-3 text-sm text-slate-500 dark:text-slate-400 break-words">这一集存下的：{kept.map((word, index) => <span key={word.id}>{index > 0 && '、'}<span lang={language} className="font-medium text-slate-700 dark:text-slate-200">{word.word}</span> {shortMeaning(word)}</span>)}。明天起会在复习里问到，后面的故事也会用上。</p>}
                         <button type="button" className="w-full py-3 rounded-xl bg-slate-800 text-white hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 font-medium active:scale-[0.98] transition-all" onClick={() => { if (Date.now() - changedAt.current >= GRADE_GUARD) onFinish(); }}>
                             {last ? '读完了' : '读完了，明天接着讲'}
                         </button>

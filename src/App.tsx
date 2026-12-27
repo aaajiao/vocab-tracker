@@ -683,6 +683,12 @@ function App() {
     // 从故事里点词存下的，用那句话作例句
     const saveStoryWord = useCallback((kw: SentenceKeyword, source: { language: 'en' | 'de'; sentence: string; sentenceCn: string }) => addKeyword(kw, { ...source, category: '' }), [addKeyword]);
 
+    // 就是从故事里这一句存下的词：例句是这一句。改过例句的，或早就在生词本里的，不从故事里删
+    const savedFromStory = useCallback((word: string, language: 'en' | 'de', sentence: string) => {
+        const known = findWord(word, language);
+        return known?.example === sentence ? known.id : null;
+    }, [findWord]);
+
     // 句子卡片的 draft：sentenceDraft 为空时回退到基于当前输入的占位对象。
     // 用 useMemo 稳定引用，避免每次渲染都新建对象字面量导致 memo(SentenceCard) 失效。
     const sentenceCardDraft = useMemo<SentenceAnalysis>(
@@ -1630,6 +1636,8 @@ function App() {
                         gradeWord={gradeStoryWord}
                         keywordStatus={keywordStatus}
                         saveWord={saveStoryWord}
+                        savedFrom={savedFromStory}
+                        removeWord={handleDeleteWord}
                         savingKeywords={savingKeywords}
                         speakingId={speakingId}
                         setSpeakingId={setSpeakingId}

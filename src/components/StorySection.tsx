@@ -84,6 +84,8 @@ function StorySection({ view, words, gradeWord, ...text }: StorySectionProps) {
         return null;
     })();
 
+    /** 以前写的几集没有逐词的意思，能写的时候后台会补上。 */
+    const preparing = !blocked && !trouble;
     /** 刚讲完的那个，或今天读了一集就换掉的那个。 */
     const told = past[0];
     return (
@@ -106,7 +108,7 @@ function StorySection({ view, words, gradeWord, ...text }: StorySectionProps) {
                 <StoryCard
                     key={`${storyId}-${episode.number}`}
                     story={story!} episode={episode} answers={answers} words={words}
-                    gradeWord={gradeWord} onAnswer={view.answer} onFinish={() => move(view.finish)}
+                    gradeWord={gradeWord} onAnswer={view.answer} onFinish={() => move(view.finish)} preparing={preparing}
                     {...text}
                 />
             </> : phase === 'next' && story ? (
@@ -127,7 +129,7 @@ function StorySection({ view, words, gradeWord, ...text }: StorySectionProps) {
                     {read.length > 0 && <h2 className={HEADING}>{phase === 'ended' ? `再看一遍《${title}》` : '读过的几集'}</h2>}
                     {phase !== 'ended' && !blocked && !wish && <button type="button" className={`${LINK} ml-auto`} onClick={() => move(() => setChanging('pick'))}>换个故事</button>}
                 </div>}
-                {read.length > 0 && <EpisodeList id={storyId!} episodes={read} {...text} />}
+                {read.length > 0 && <EpisodeList id={storyId!} episodes={read} preparing={preparing} {...text} />}
                 <ToldStories past={past} readTold={view.readTold} {...text} />
             </>}
         </section>
